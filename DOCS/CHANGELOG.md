@@ -91,3 +91,10 @@ server change adds `completeness`/`partialReason`.
 - **Harness (#28 #29, PR #34):** diff-harness classifies third-party/unresolved symbols instead of counting them GRAPH-MISSING; legacy benchmark runner scores exact-match when `expected_answer_contains` exists, LLM judge only as recorded fallback.
 - **Closed:** #23 (silent ConfirmModal usages — fixed by the 2026-12-05 engine close; probe evidence in the issue).
 - **Post-merge regression:** tuned suite macro 0.95 / hard 1.00 / silent 0% (no regression); evergreen hard 0.89 (−0.01 vs pre-merge: the StackingOrder re-export barrel is no longer counted as a usage — recorded in VERDICT.md as the `uses ≠ references` contract backlog).
+
+## 2026-12-06 — Publish readiness (all @nexiq/* packages)
+
+- Version-aligned all five publishable packages to `1.1.0`; `@nexiq/analyser` is no longer `private`.
+- Every package: `files: ["dist"]`, `engines: {node: ">=20"}`, `prepublishOnly` guard (typecheck where available, then build); `@nexiq/server` gained an `exports` map with `types`.
+- Tarball smoke: `pnpm pack` verified — each package ships `dist/` only.
+- Publishing uses `pnpm -r publish` (it converts `workspace:*` deps to real versions); dependency order shared → extension-sdk → analyser → server → cli is resolved by pnpm automatically. Actual publish is a manual, OTP-protected action.
