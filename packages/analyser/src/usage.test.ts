@@ -135,4 +135,59 @@ describe("usage extraction", () => {
       if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
     }
   });
+
+  it("records module-level calls of imported bindings as usages", async () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "nexiq-usage-test-3-"),
+    );
+    const pkgJsonPath = path.resolve(tempDir, "package.json");
+    fs.writeFileSync(
+      pkgJsonPath,
+      JSON.stringify({ name: "usage-test-3", version: "1.0.0" }),
+    );
+
+    const fileName = "UsageHocTest.jsx";
+    const filePath = path.resolve(tempDir, fileName);
+
+    const source = [
+      'import { connect } from "react-redux";',
+      "",
+      "function Comp() {",
+      "  return <div />;",
+      "}",
+      "",
+      "export default connect()(Comp);",
+    ].join("\n");
+    fs.writeFileSync(filePath, source);
+
+    try {
+      const packageJson = new PackageJson(tempDir);
+      const graph = await analyzeFiles(tempDir, null, [fileName], packageJson);
+
+      const file = graph.files[`/${fileName}`];
+      expect(file?.relations).toBeDefined();
+
+      const connectCall = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-call" &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "displayLabel" in relation.data_json &&
+          relation.data_json.displayLabel === "connect",
+      );
+      expect(connectCall).toBeDefined();
+      expect(connectCall?.line).toBe(7);
+      expect(connectCall?.to_id).toBe(`symbol:import:/${fileName}:connect`);
+      expect(connectCall?.data_json).toMatchObject({
+        displayLabel: "connect",
+        ownerKind: "module",
+        filePath: `/${fileName}`,
+        line: 7,
+      });
+    } finally {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      if (fs.existsSync(pkgJsonPath)) fs.unlinkSync(pkgJsonPath);
+      if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
+    }
+  });
 });

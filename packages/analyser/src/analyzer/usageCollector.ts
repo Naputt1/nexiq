@@ -391,6 +391,15 @@ export function createUsageCollector(
   const fileDb = componentDB.getFile(fileName);
   const seen = new Set<string>();
 
+  // Module-level call sites (e.g. `export default connect()(App)`) have no
+  // enclosing component/variable to own the usage. They still carry the
+  // cross-file signal `get_symbol_info` needs, so attribute them to the
+  // file's module scope instead of dropping them.
+  const moduleOwner = {
+    id: `scope:module:${fileName}`,
+    kind: "module",
+  } as unknown as Variable;
+
   const emitRelation = (
     kind: UsageRelationKind,
     fromId: string,
@@ -444,9 +453,28 @@ export function createUsageCollector(
     if (!loc) return;
 
     const owner = getOwnerVariable(path, fileDb);
-    if (!owner) return;
 
     const callee = path.node.callee;
+
+    if (!owner) {
+      // Only module-level calls of imported bindings are recorded here (e.g. a
+      // HOC applied at export time). Recording every top-level call would add
+      // noise to `get_symbol_info` without cross-file meaning.
+      if (!t.isIdentifier(callee) || !fileDb.import.has(callee.name)) return;
+      const target = resolveIdentifierTarget(
+        fileDb,
+        undefined,
+        callee.name,
+        loc,
+      );
+      if (!target || !target.id.startsWith("symbol:import:")) return;
+      emitRelation("usage-call", moduleOwner.id, target.id, loc, moduleOwner, {
+        hiddenIntermediate: target.hiddenIntermediate,
+        displayLabel: callee.name,
+      });
+      return;
+    }
+
     if (t.isIdentifier(callee)) {
       const target = resolveIdentifierTarget(fileDb, owner, callee.name, loc);
       if (!target || target.id === owner.id) return;
