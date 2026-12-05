@@ -25,6 +25,7 @@ import type {
   ComponentInfoRender,
   RouteRow,
   RouteLinkRow,
+  Completeness,
 } from "@nexiq/shared";
 
 // Re-exporting these from shared for convenience if needed by extensions
@@ -50,6 +51,21 @@ export type {
   RouteLinkType,
   RouteData,
 } from "@nexiq/shared";
+
+export type { Completeness, CompletenessFields } from "@nexiq/shared";
+
+/**
+ * Result returned by an MCP tool. Graph query tools may carry the completeness
+ * contract (`completeness` + `partialReason`) in `structuredContent`; WebSocket
+ * clients also receive it mirrored on the tool_result envelope.
+ */
+export interface ToolResult {
+  content?: unknown;
+  structuredContent?: Record<string, unknown>;
+  completeness?: Completeness;
+  partialReason?: string;
+  [key: string]: unknown;
+}
 
 export interface UsageOccurrence {
   usageId: string;

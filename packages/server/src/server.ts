@@ -391,7 +391,7 @@ export class BackendServer {
         },
         {
           name: "trace_data_flow",
-          description: "Trace a prop/field from a component through its parent chain. Walks up render hierarchy to find how a field is passed as a prop. Each step shows which parent component passes what expression as the prop value. Returns completeness:'partial' with partialReason when the trace stops before resolving the field; treat partial answers as a cue to verify with grep.",
+          description: "Trace a prop/field from a component through its parent chain. Walks up render hierarchy across the root DB and analysed workspace package DBs to find how a field is passed as a prop. Each step shows which parent component passes what expression as the prop value. Returns completeness:'partial' with partialReason when the trace stops before resolving the field; treat partial answers as a cue to verify with grep.",
           outputSchema: { type: "object", properties: { chain: { type: "array" }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
@@ -497,8 +497,16 @@ export class BackendServer {
         },
         {
           name: "get_component_hierarchy",
-          description: "Get component render hierarchy. Returns completeness:'partial' with partialReason when the component is package-local or renderers were unioned across packages; treat partial answers as a cue to verify with grep.",
-          outputSchema: { type: "object" },
+          description: "Get component render hierarchy. Children are resolved across the root DB and every analysed workspace package DB, so app-local children of package-local components are included. Returns completeness:'verified' when every locally defined child was resolved; completeness:'partial' with partialReason only when a rendered component is outside all analysed packages.",
+          outputSchema: {
+            type: "object",
+            properties: {
+              hierarchies: { type: "array" },
+              renderedBy: { type: "array" },
+              completeness: { type: "string", enum: ["verified", "partial"] },
+              partialReason: { type: "string" },
+            },
+          },
           inputSchema: {
             type: "object",
             properties: {
@@ -1348,6 +1356,31 @@ export class BackendServer {
     return projectPath;
   }
 
+  /**
+   * Mirror the completeness contract onto the WebSocket envelope. Tool results
+   * keep the fields in `structuredContent`; clients that only read the envelope
+   * can use these top-level copies without losing the original payload.
+   */
+  private withCompleteness<T extends Record<string, unknown>>(
+    result: T,
+  ): T & { completeness?: "verified" | "partial"; partialReason?: string } {
+    const structured = result.structuredContent;
+    const source =
+      structured && typeof structured === "object"
+        ? (structured as Record<string, unknown>)
+        : result;
+    const completeness = source.completeness;
+    const partialReason = source.partialReason;
+    const hasCompleteness =
+      completeness === "verified" || completeness === "partial";
+    if (!hasCompleteness && typeof partialReason !== "string") return result;
+    return {
+      ...result,
+      ...(hasCompleteness ? { completeness } : {}),
+      ...(typeof partialReason === "string" ? { partialReason } : {}),
+    };
+  }
+
   private sendResponse<K extends BackendMessageType>(
     ws: WebSocket,
     type: string,
@@ -1533,7 +1566,12 @@ export class BackendServer {
                   projectPath,
                   nodeId,
                 );
-                this.sendResponse(ws, "node_detail", detail, data.requestId);
+                this.sendResponse(
+                  ws,
+                  "node_detail",
+                  detail ? this.withCompleteness(detail) : detail,
+                  data.requestId,
+                );
                 break;
               }
               case "call_tool": {
@@ -1542,12 +1580,14 @@ export class BackendServer {
                   name: name as keyof ToolArgsMap,
                   args: args as unknown as ToolArgsMap[keyof ToolArgsMap],
                 } as ToolCall);
-                ws.send(
-                  JSON.stringify({
-                    type: "tool_result",
-                    payload: result,
-                    requestId: data.requestId,
-                  }),
+                const payload = this.withCompleteness(
+                  result as Record<string, unknown>,
+                );
+                this.sendChunkedResponse<"call_tool">(
+                  ws,
+                  "tool_result",
+                  payload,
+                  data.requestId,
                 );
                 break;
               }

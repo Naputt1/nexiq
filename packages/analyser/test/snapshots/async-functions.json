@@ -967,22 +967,30 @@
     {
       "from": "3c1c2c7b2aead5f7",
       "to": "7cc97a23e626856d",
-      "label": "render"
+      "label": "render",
+      "line": 5,
+      "column": 9
     },
     {
       "from": "3c1c2c7b2aead5f7",
       "to": "311c554b828f67a5",
-      "label": "render"
+      "label": "render",
+      "line": 36,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "c2e2d8f518b587e3",
-      "label": "render"
+      "label": "render",
+      "line": 35,
+      "column": 4
     },
     {
       "from": "311c554b828f67a5",
       "to": "f84cb808f29e98dc",
-      "label": "render"
+      "label": "render",
+      "line": 36,
+      "column": 6
     },
     {
       "from": "c2e2d8f518b587e3",

@@ -6,6 +6,29 @@ import type {
   NexiqConfig,
 } from "./index.js";
 
+export type Completeness = "verified" | "partial";
+
+/** Completeness contract carried by graph query results. */
+export interface CompletenessFields {
+  completeness?: Completeness;
+  partialReason?: string;
+}
+
+/**
+ * Result of an MCP tool call. The completeness contract travels in
+ * `structuredContent` (and is mirrored onto the WebSocket envelope so clients
+ * can read it without decoding the tool payload).
+ */
+export interface BackendToolResult extends CompletenessFields {
+  content?: unknown;
+  structuredContent?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface BackendNodeDetail extends CompletenessFields {
+  [key: string]: unknown;
+}
+
 export interface BackendRequestMap {
   check_project_status: {
     payload: { projectPath: string };
@@ -56,7 +79,7 @@ export interface BackendRequestMap {
   };
   call_tool: {
     payload: { name: string; arguments: Record<string, unknown> };
-    response: unknown;
+    response: BackendToolResult;
   };
   chunked_response: {
     payload: {
@@ -69,7 +92,7 @@ export interface BackendRequestMap {
   };
   get_node_detail: {
     payload: { projectPath: string; nodeId: string };
-    response: unknown;
+    response: BackendNodeDetail | null;
   };
 }
 

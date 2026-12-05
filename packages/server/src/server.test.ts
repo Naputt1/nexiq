@@ -668,6 +668,121 @@ describe("BackendServer", () => {
       );
     });
 
+    it("should pass completeness through call_tool results", async () => {
+      const messageHandler = mockWs.on.mock.calls.find(
+        (args) => args[0] === "message",
+      )![1] as (msg: string) => Promise<void>;
+
+      const toolResult = {
+        content: [{ type: "text", text: "{}" }],
+        structuredContent: {
+          hierarchies: [],
+          completeness: "partial",
+          partialReason:
+            'Child component "External" is not defined in analysed packages; results may be incomplete.',
+        },
+      };
+      vi.spyOn(server, "handleCallTool").mockResolvedValue(
+        toolResult as unknown as Awaited<
+          ReturnType<BackendServer["handleCallTool"]>
+        >,
+      );
+
+      await messageHandler(
+        JSON.stringify({
+          type: "call_tool",
+          payload: {
+            name: "get_component_hierarchy",
+            arguments: { projectPath: "/test", componentName: "App" },
+          },
+          requestId: "req-completeness",
+        }),
+      );
+
+      const messages = mockWs.send.mock.calls.map((call) =>
+        JSON.parse(String(call[0])),
+      );
+      const result = messages.find((message) => message.type === "tool_result");
+      expect(result.requestId).toBe("req-completeness");
+      expect(result.payload.completeness).toBe("partial");
+      expect(result.payload.partialReason).toContain("may be incomplete");
+      // The original structured content is passed through unchanged.
+      expect(result.payload.structuredContent).toEqual(
+        toolResult.structuredContent,
+      );
+    });
+
+    it("should preserve completeness across chunked tool results", async () => {
+      const messageHandler = mockWs.on.mock.calls.find(
+        (args) => args[0] === "message",
+      )![1] as (msg: string) => Promise<void>;
+
+      const toolResult = {
+        content: [{ type: "text", text: "x".repeat(1024 * 1024 + 128) }],
+        structuredContent: {
+          completeness: "verified",
+          renderedBy: [],
+        },
+      };
+      vi.spyOn(server, "handleCallTool").mockResolvedValue(
+        toolResult as unknown as Awaited<
+          ReturnType<BackendServer["handleCallTool"]>
+        >,
+      );
+
+      await messageHandler(
+        JSON.stringify({
+          type: "call_tool",
+          payload: {
+            name: "get_component_hierarchy",
+            arguments: { projectPath: "/test", componentName: "App" },
+          },
+          requestId: "req-chunked",
+        }),
+      );
+
+      const chunks = mockWs.send.mock.calls
+        .map((call) => JSON.parse(String(call[0])))
+        .filter((message) => message.type === "chunked_response")
+        .sort((a, b) => a.payload.index - b.payload.index);
+      expect(chunks.length).toBeGreaterThan(1);
+      const reassembled = chunks
+        .map((message) => message.payload.chunk)
+        .join("");
+      const payload = JSON.parse(reassembled);
+      expect(payload.completeness).toBe("verified");
+      expect(payload.structuredContent.completeness).toBe("verified");
+      expect(chunks[0]!.payload.originalType).toBe("tool_result");
+      expect(chunks[0]!.requestId).toBe("req-chunked");
+    });
+
+    it("should pass completeness through node_detail", async () => {
+      const messageHandler = mockWs.on.mock.calls.find(
+        (args) => args[0] === "message",
+      )![1] as (msg: string) => Promise<void>;
+
+      vi.mocked(mockProjectManager.getNodeDetail).mockResolvedValue({
+        id: "ent-1",
+        name: "App",
+        completeness: "partial",
+        partialReason: "results may be incomplete",
+      });
+
+      await messageHandler(
+        JSON.stringify({
+          type: "get_node_detail",
+          payload: { projectPath: "/test", nodeId: "ent-1" },
+          requestId: "req-detail",
+        }),
+      );
+
+      const detail = mockWs.send.mock.calls
+        .map((call) => JSON.parse(String(call[0])))
+        .find((message) => message.type === "node_detail");
+      expect(detail.payload.completeness).toBe("partial");
+      expect(detail.payload.partialReason).toBe("results may be incomplete");
+    });
+
     it("should handle unknown message type", async () => {
       const messageHandler = mockWs.on.mock.calls.find(
         (args) => args[0] === "message",

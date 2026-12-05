@@ -13,6 +13,9 @@ export type DataEdge = {
   from: string;
   to: string;
   label: string;
+  /** Source location of the edge (the render site for render edges). */
+  line?: number;
+  column?: number;
 };
 
 export interface PackageRow {

@@ -1120,6 +1120,8 @@ export class ComponentDB {
           from: targetId,
           to: pId,
           label: "render",
+          line: render.loc.line,
+          column: render.loc.column,
         });
       }
 
@@ -1154,6 +1156,8 @@ export class ComponentDB {
               from: returnVar.srcId,
               to: variable.id,
               label: "render",
+              line: returnVar.loc.line,
+              column: returnVar.loc.column,
             });
           }
           resolveRenders(returnVar.render, variable.id);
@@ -1174,6 +1178,8 @@ export class ComponentDB {
               from: refId,
               to: variable.id,
               label: "render",
+              line: variable.loc.line,
+              column: variable.loc.column,
             });
 
             const targetVar = this.files
@@ -1206,6 +1212,8 @@ export class ComponentDB {
               from: parent,
               to: returnVar.id,
               label: "render",
+              line: returnVar.loc.line,
+              column: returnVar.loc.column,
             });
           }
         }
@@ -1216,6 +1224,8 @@ export class ComponentDB {
           from: parent,
           to: variable.id,
           label: "render",
+          line: variable.loc.line,
+          column: variable.loc.column,
         });
         // Walk the render tree (identical across modes via serialized data)
         // rather than variable.children, which is only populated when render is
@@ -1255,7 +1265,7 @@ export class ComponentDB {
     const seen = new Set<string>();
     const edges: DataEdge[] = [];
     const push = (edge: DataEdge) => {
-      const key = `${edge.label}:${edge.from}:${edge.to}`;
+      const key = `${edge.label}:${edge.from}:${edge.to}:${edge.line ?? 0}:${edge.column ?? 0}`;
       if (!seen.has(key)) {
         seen.add(key);
         edges.push(edge);

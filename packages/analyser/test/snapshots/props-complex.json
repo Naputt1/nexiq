@@ -1454,7 +1454,9 @@
     {
       "from": "c03f8e59d14c727c",
       "to": "486f8c03b42afb2f",
-      "label": "render"
+      "label": "render",
+      "line": 57,
+      "column": 4
     },
     {
       "from": "486f8c03b42afb2f",

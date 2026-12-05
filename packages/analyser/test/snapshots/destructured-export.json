@@ -719,7 +719,9 @@
     {
       "from": "311c554b828f67a5",
       "to": "7cc97a23e626856d",
-      "label": "render"
+      "label": "render",
+      "line": 5,
+      "column": 9
     },
     {
       "from": "311c554b828f67a5:callhook:useUser:4:8",

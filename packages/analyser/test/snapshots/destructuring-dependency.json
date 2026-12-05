@@ -947,7 +947,9 @@
     {
       "from": "cecd7885fd3615f5",
       "to": "d237a37ed9af4342",
-      "label": "render"
+      "label": "render",
+      "line": 28,
+      "column": 9
     },
     {
       "from": "cecd7885fd3615f5:callhook:useSelector:15:8",
