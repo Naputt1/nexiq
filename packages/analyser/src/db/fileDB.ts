@@ -298,7 +298,7 @@ export class File {
         // differ from the traversal-built set (the `state = {...}` container is
         // a state member but is not itself a state). Restore the serialized
         // set so reconstruction matches the serial/in-place output exactly.
-        if (variable.states && Array.isArray(variable.states)) {
+        if ("states" in variable && Array.isArray(variable.states)) {
           scopedVar.states = new Set(variable.states);
         }
       }
@@ -953,7 +953,13 @@ export class File {
     if (v.kind === "component") return;
     assert(v != null, "Parent variable not found");
 
-    v.dependencies[dependency.id] = dependency;
+    const existing = v.dependencies[dependency.id];
+    const valuePath = dependency.valuePath ?? existing?.valuePath;
+    v.dependencies[dependency.id] = {
+      id: dependency.id,
+      name: dependency.name,
+      ...(valuePath != null ? { valuePath } : {}),
+    };
   }
 
   private _getDependenciesIds(
@@ -1049,6 +1055,10 @@ export class File {
 
     const depMap: Record<string, number[]> = {};
     for (const [i, dep] of dependencies.entries()) {
+      // Already linked by the producer (e.g. a .map callback parameter linked
+      // to the iterated expression). Do not clobber that with a name lookup.
+      if (dep.valueId) continue;
+
       let valueName: string | null = null;
       if (typeof dep.value === "string") {
         valueName = dep.value;
@@ -2392,7 +2402,8 @@ export class FileDB {
       }
       if (typeDeclare) {
         if (typeDeclare.type === "interface") {
-          const props = typeDeclare.body
+          const props: { name: string; type: string; loc: VariableLoc }[] =
+            typeDeclare.body
             .filter(
               (b): b is TypeDataLiteralBodyProperty =>
                 b.signatureType === "property",
