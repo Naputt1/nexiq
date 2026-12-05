@@ -736,6 +736,7 @@ describe("TSParameterProperty (constructor shorthand)", () => {
       // Should have name and count as properties
       const propertyIds = Object.keys(appVar.var).filter((key) => {
         const v = appVar.var[key];
+        if (!v) return false;
         return v.kind === "property" || v.type === "data";
       });
       expect(propertyIds.length).toBeGreaterThanOrEqual(2);
