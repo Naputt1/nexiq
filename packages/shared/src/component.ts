@@ -42,6 +42,8 @@ export type ComponentInfoRenderDependency = {
   name: string;
   value: PropDataType;
   valueId?: string;
+  /** Member path below valueId, e.g. ["comments"] for `article.comments`. */
+  valuePath?: string[];
 };
 
 export interface ComponentInfoRender extends ComponentLoc {
@@ -105,6 +107,7 @@ export interface ComponentInfoBase {
 export interface FunctionComponentInfo
   extends ReactFunctionInfoBase, ComponentInfoBase {
   componentType: "Function";
+  typeParams?: { name: string }[] | undefined;
 }
 
 export interface ClassComponentInfo
@@ -118,6 +121,7 @@ export type ComponentInfo = FunctionComponentInfo | ClassComponentInfo;
 export interface ComponentFileVarDependency {
   id: string;
   name: string;
+  valuePath?: string[];
 }
 
 export type UsageRelationKind =
@@ -277,6 +281,7 @@ export interface ComponentFileVarBaseTypeFunction<
   var: Record<string, ComponentFileVar>;
   return?: FunctionReturn | undefined;
   superClass?: { id?: string; name: string } | undefined;
+  children?: Record<string, ComponentInfoRender>;
 }
 
 export interface ComponentFileVarBaseTypeData<
