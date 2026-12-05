@@ -4,3 +4,4 @@ export * from "./types.ts";
 export { PackageMaster } from "./packageMaster.ts";
 export { CentralMaster } from "./centralMaster.ts";
 export * from "./workspace.ts";
+export { readMemoryBudget } from "./memory.ts";

@@ -1,0 +1,159 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import os from "node:os";
+
+vi.mock("node:os", () => ({
+  default: {
+    totalmem: vi.fn(),
+    cpus: vi.fn(),
+  },
+}));
+
+import { readMemoryBudget, planWorkers } from "./memory.ts";
+
+const GB = 1024 * 1024 * 1024;
+const ENV_KEYS = [
+  "NEXIQ_TOTAL_WORKERS",
+  "NEXIQ_ANALYSIS_HEAP_MB",
+  "NEXIQ_WORKER_HEAP_MB",
+  "NEXIQ_GC_INTERVAL",
+];
+
+const mockedOs = os as unknown as {
+  totalmem: ReturnType<typeof vi.fn>;
+  cpus: ReturnType<typeof vi.fn>;
+};
+
+function machine(totalGB: number, cpuCount: number) {
+  mockedOs.totalmem.mockReturnValue(totalGB * GB);
+  mockedOs.cpus.mockReturnValue(
+    Array.from({ length: cpuCount }, () => ({})),
+  );
+}
+
+describe("readMemoryBudget", () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    for (const key of ENV_KEYS) {
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("scales defaults for an 8 GB / 8 CPU machine", () => {
+    machine(8, 8);
+
+    expect(readMemoryBudget()).toEqual({
+      totalMB: 8192,
+      totalWorkers: 4,
+      parentHeapMB: 512,
+      workerHeapMB: 256,
+      gcInterval: 128,
+    });
+  });
+
+  it("scales defaults for a 16 GB machine", () => {
+    machine(16, 8);
+
+    const budget = readMemoryBudget();
+
+    expect(budget.parentHeapMB).toBe(1024);
+    expect(budget.workerHeapMB).toBe(384);
+  });
+
+  it("caps defaults for a 32 GB machine", () => {
+    machine(32, 16);
+
+    const budget = readMemoryBudget();
+
+    expect(budget.totalWorkers).toBe(4);
+    expect(budget.parentHeapMB).toBe(1536);
+    expect(budget.workerHeapMB).toBe(384);
+  });
+
+  it("holds clamp floors on 4 GB and 2 GB machines", () => {
+    machine(4, 4);
+    const small = readMemoryBudget();
+    expect(small.parentHeapMB).toBe(512);
+    expect(small.workerHeapMB).toBe(192);
+
+    machine(2, 2);
+    const tiny = readMemoryBudget();
+    expect(tiny.totalWorkers).toBe(2);
+    expect(tiny.parentHeapMB).toBe(512);
+    expect(tiny.workerHeapMB).toBe(192);
+  });
+
+  it("lets environment overrides win over defaults", () => {
+    machine(8, 8);
+    vi.stubEnv("NEXIQ_TOTAL_WORKERS", "2");
+    vi.stubEnv("NEXIQ_ANALYSIS_HEAP_MB", "700");
+    vi.stubEnv("NEXIQ_WORKER_HEAP_MB", "200");
+    vi.stubEnv("NEXIQ_GC_INTERVAL", "0");
+
+    expect(readMemoryBudget()).toEqual({
+      totalMB: 8192,
+      totalWorkers: 2,
+      parentHeapMB: 700,
+      workerHeapMB: 200,
+      gcInterval: 0,
+    });
+  });
+});
+
+describe("planWorkers", () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    for (const key of ENV_KEYS) {
+      delete process.env[key];
+    }
+    machine(8, 8);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("never oversubscribes the worker budget", () => {
+    for (let packageCount = 1; packageCount <= 20; packageCount++) {
+      const plan = planWorkers(packageCount);
+      expect(plan.packageConcurrency).toBeGreaterThanOrEqual(1);
+      expect(plan.fileWorkerThreads).toBeGreaterThanOrEqual(1);
+      expect(
+        plan.packageConcurrency * plan.fileWorkerThreads,
+      ).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("lets explicit options win over the plan", () => {
+    expect(
+      planWorkers(10, { packageConcurrency: 3, fileWorkerThreads: 5 }),
+    ).toEqual({ packageConcurrency: 3, fileWorkerThreads: 5 });
+  });
+
+  it("honours a single explicit option", () => {
+    expect(planWorkers(10, { packageConcurrency: 1 })).toEqual({
+      packageConcurrency: 1,
+      fileWorkerThreads: 4,
+    });
+    expect(planWorkers(10, { fileWorkerThreads: 1 })).toEqual({
+      packageConcurrency: 2,
+      fileWorkerThreads: 1,
+    });
+  });
+
+  it("respects an environment worker override", () => {
+    vi.stubEnv("NEXIQ_TOTAL_WORKERS", "8");
+
+    expect(planWorkers(1)).toEqual({
+      packageConcurrency: 1,
+      fileWorkerThreads: 8,
+    });
+    expect(planWorkers(20)).toEqual({
+      packageConcurrency: 4,
+      fileWorkerThreads: 2,
+    });
+  });
+});

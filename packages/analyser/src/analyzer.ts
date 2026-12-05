@@ -6,6 +6,7 @@ import analyzeFiles from "./analyzer/index.ts";
 import { getFiles, getViteConfig } from "./analyzer/utils.ts";
 import minimist from "minimist";
 import { SqliteDB } from "./db/sqlite.ts";
+import { ensureAnalysisRuntime } from "./runtime.ts";
 
 const args = minimist(process.argv.slice(2));
 
@@ -17,6 +18,8 @@ const CACHE_FILE = args.cache || OUT_FILE;
 const CACHE = args.cache ?? true;
 
 export async function main() {
+  ensureAnalysisRuntime();
+
   const packageJson = new PackageJson(SRC_DIR);
 
   const viteConfigPath = getViteConfig(SRC_DIR);

@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
+import { readMemoryBudget } from "./memory.ts";
 import type {
   AnalyzerWorkerMessage,
   AnalyzerWorkerRequest,
@@ -24,7 +25,9 @@ import type {
  */
 const TASK_TIMEOUT_MS = 60_000;
 /** Bound each analyzer thread so one huge file cannot balloon the process. */
-const WORKER_HEAP_MB = Number(process.env.NEXIQ_WORKER_HEAP_MB || 1024);
+const WORKER_HEAP_MB = Number(
+  process.env.NEXIQ_WORKER_HEAP_MB || readMemoryBudget().workerHeapMB,
+);
 const isDev = process.env.MODE === "development";
 
 function log(...args: unknown[]) {

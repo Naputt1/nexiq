@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import analyzeFiles from "./analyzer/index.ts";
 import { analyzeProject } from "./lib.ts";
 import { PackageJson } from "./db/packageJson.ts";
@@ -10,6 +10,10 @@ import { RouterParser } from "./routerParser/index.ts";
 import { ReactRouterParser } from "./routerParser/react-router.ts";
 import * as analyzerCli from "./analyzer.ts";
 import * as snapshotCli from "./snapshot.ts";
+
+vi.mock("./runtime.ts", () => ({
+  ensureAnalysisRuntime: vi.fn(),
+}));
 
 describe("analyser coverage expansion", () => {
   const createTmpProject = (files: Record<string, string>) => {

@@ -4,6 +4,7 @@ import os from "node:os";
 import { analyzeProject } from "./lib.ts";
 import { getViteConfig } from "./analyzer/utils.ts";
 import minimist from "minimist";
+import { ensureAnalysisRuntime } from "./runtime.ts";
 
 const args = minimist(process.argv.slice(2));
 
@@ -12,8 +13,11 @@ const OUT_FILE = args._[1] || "./out/graph.json";
 const SQLITE_FILE = args.sqlite;
 
 const CACHE_FILE = args.cache || OUT_FILE;
+const PRETTY = Boolean(args.pretty);
 
 export async function main() {
+  ensureAnalysisRuntime();
+
   const viteConfigPath = getViteConfig(SRC_DIR);
   console.log("viteConfigPath", viteConfigPath);
   console.log(`Analyzing project at ${SRC_DIR} using analyzeProject...`);
@@ -29,7 +33,10 @@ export async function main() {
   });
 
   fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-  fs.writeFileSync(OUT_FILE, JSON.stringify(graph, null, 2));
+  fs.writeFileSync(
+    OUT_FILE,
+    PRETTY ? JSON.stringify(graph, null, 2) : JSON.stringify(graph),
+  );
   console.log(`Graph written to ${OUT_FILE}`);
 }
 

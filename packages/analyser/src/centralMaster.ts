@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import type {
@@ -17,6 +16,7 @@ import { discoverWorkspacePackages } from "./workspace.ts";
 import { getFiles, getViteConfig } from "./analyzer/utils.ts";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
+import { planWorkers } from "./memory.ts";
 import { PackageMaster } from "./packageMaster.ts";
 import type {
   AnalyzeProjectOptions,
@@ -74,16 +74,6 @@ async function runWithConcurrency<T>(
     }
   });
   await Promise.all(runners);
-}
-
-function getEffectiveFileWorkerThreads(
-  requestedThreads: number | undefined,
-  packageConcurrency: number,
-) {
-  const cpuCount = Math.max(1, os.cpus().length);
-  const requested = requestedThreads ?? cpuCount;
-  const concurrencyCap = Math.max(1, Math.floor(cpuCount / packageConcurrency));
-  return Math.max(1, Math.min(requested, concurrencyCap));
 }
 
 function getPackageDbPath(packageDbDir: string, packagePath: string) {
@@ -1037,6 +1027,24 @@ export class CentralMaster {
     this.onPhase = options.onPhase;
   }
 
+  /**
+   * Reads the workspace graph cache for the single-package fallback. Mirrors
+   * the semantics of the single-package path in lib.ts: missing file is
+   * silently skipped, malformed JSON warns and continues without a cache.
+   */
+  private loadFallbackCacheData(): JsonData | undefined {
+    const cacheFile = this.options.cacheFile;
+    if (!cacheFile || !fs.existsSync(cacheFile)) {
+      return undefined;
+    }
+    try {
+      return JSON.parse(fs.readFileSync(cacheFile, "utf-8"));
+    } catch (e) {
+      console.warn("Failed to load cache", e);
+      return undefined;
+    }
+  }
+
   private mergePackageGraphs(
     summaries: PackageAnalysisSummary[],
     packageDirById: Map<string, string>,
@@ -1163,7 +1171,11 @@ export class CentralMaster {
           viteConfigPath: getViteConfig(rootDir),
           files: getFiles(rootDir, this.options.ignorePatterns || []),
           packageJson,
-          cacheData: this.options.cacheData,
+          // The fallback runs a real single-package analysis, so it needs the
+          // workspace graph cache. lib.ts deliberately skips reading it in
+          // monorepo mode (workspace packages use per-package SQLite caching),
+          // so load it lazily here, only when this fallback actually runs.
+          cacheData: this.loadFallbackCacheData(),
           sqlite,
           threads: this.options.fileWorkerThreads,
           onPhase: this.onPhase,
@@ -1197,12 +1209,12 @@ export class CentralMaster {
       }
     >();
     const workspaceScopes = getWorkspaceScopes(packages.map((pkg) => pkg.name));
-    const packageConcurrency =
-      this.options.packageConcurrency ||
-      Math.max(1, Math.floor(os.cpus().length / 2));
-    const effectiveFileWorkerThreads = getEffectiveFileWorkerThreads(
-      this.options.fileWorkerThreads,
-      packageConcurrency,
+    const { packageConcurrency, fileWorkerThreads } = planWorkers(
+      packages.length,
+      {
+        packageConcurrency: this.options.packageConcurrency,
+        fileWorkerThreads: this.options.fileWorkerThreads,
+      },
     );
 
     // Build list of sub-package directories to exclude from root scanning
@@ -1235,7 +1247,7 @@ export class CentralMaster {
               packageJson,
               cacheData: undefined,
               sqlite,
-              threads: effectiveFileWorkerThreads,
+              threads: fileWorkerThreads,
               onPhase: this.onPhase,
             });
             const summary = await master.analyzePackage();

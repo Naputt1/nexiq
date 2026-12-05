@@ -55,15 +55,6 @@ export async function analyzeProject(
       return undefined;
     })();
 
-  let cacheData = undefined;
-  if (options.cacheFile && fs.existsSync(options.cacheFile)) {
-    try {
-      cacheData = JSON.parse(fs.readFileSync(options.cacheFile, "utf-8"));
-    } catch (e) {
-      console.warn("Failed to load cache", e);
-    }
-  }
-
   const isMonorepo =
     options.monorepo ?? getWorkspacePatterns(srcDir).length > 0;
 
@@ -71,10 +62,20 @@ export async function analyzeProject(
     const master = new CentralMaster({
       ...options,
       srcDir,
-      cacheData,
       ignorePatterns: activeIgnorePatterns || [],
     });
     return master.analyzeWorkspace();
+  }
+
+  // Workspace packages use per-package SQLite caching, so the workspace graph
+  // cache is only meaningful (and only read) for single-package analysis.
+  let cacheData = undefined;
+  if (options.cacheFile && fs.existsSync(options.cacheFile)) {
+    try {
+      cacheData = JSON.parse(fs.readFileSync(options.cacheFile, "utf-8"));
+    } catch (e) {
+      console.warn("Failed to load cache", e);
+    }
   }
 
   const packageJson = new PackageJson(srcDir);

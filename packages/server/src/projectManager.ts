@@ -4,7 +4,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { minimatch } from "minimatch";
 import * as watcher from "@parcel/watcher";
-import { analyzeProject } from "@nexiq/analyser";
+import { analyzeProject, readMemoryBudget } from "@nexiq/analyser";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
 import Database from "better-sqlite3";
 import {
@@ -489,9 +489,16 @@ export class ProjectManager {
     const workerPath = fileURLToPath(
       new URL("analysis-worker.js", import.meta.url),
     );
+    const execArgv = [
+      `--max-old-space-size=${readMemoryBudget().parentHeapMB}`,
+      "--expose-gc",
+    ];
+    console.error(
+      `Spawning analysis worker with execArgv: ${execArgv.join(" ")}`,
+    );
     const child = fork(workerPath, [], {
       stdio: ["pipe", "ignore", "pipe", "ipc"],
-      execArgv: [],
+      execArgv,
     });
     this.activeChildren.add(child);
 

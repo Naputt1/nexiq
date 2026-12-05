@@ -9,11 +9,17 @@ import * as watcher from "@parcel/watcher";
 import { analyzeProject } from "@nexiq/analyser";
 import "@nexiq/extension-sdk";
 import type { JsonData } from "@nexiq/shared";
+import { EventEmitter } from "node:events";
+import { fork } from "node:child_process";
 
 import Database from "better-sqlite3";
 
 vi.mock("node:fs");
 vi.mock("@parcel/watcher");
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, fork: vi.fn() };
+});
 vi.mock("@nexiq/test-extension", () => ({
   default: { id: "test-ext" },
 }));
@@ -50,6 +56,13 @@ const mockDb = {
 
 vi.mock("@nexiq/analyser", () => ({
   analyzeProject: vi.fn(),
+  readMemoryBudget: vi.fn(() => ({
+    totalMB: 8192,
+    totalWorkers: 4,
+    parentHeapMB: 512,
+    workerHeapMB: 1024,
+    gcInterval: 0,
+  })),
 }));
 
 vi.mock("@nexiq/analyser/db/sqlite", () => ({
@@ -137,6 +150,39 @@ describe("ProjectManager", () => {
       }),
     );
     expect(watcher.subscribe).toHaveBeenCalled();
+  });
+
+  it("should fork the analysis worker with a capped heap and --expose-gc", async () => {
+    const child = new EventEmitter() as EventEmitter & {
+      stdin: { write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+      stderr: EventEmitter & { setEncoding: ReturnType<typeof vi.fn> };
+    };
+    child.stdin = { write: vi.fn(), end: vi.fn() };
+    const stderr = new EventEmitter() as EventEmitter & {
+      setEncoding: ReturnType<typeof vi.fn>;
+    };
+    stderr.setEncoding = vi.fn();
+    child.stderr = stderr;
+    vi.mocked(fork).mockImplementation((() => {
+      queueMicrotask(() => child.emit("exit", 0));
+      return child;
+    }) as unknown as typeof fork);
+
+    vi.stubEnv("VITEST", "");
+    try {
+      await projectManager.openProject("/test/fork-project");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    expect(fork).toHaveBeenCalledTimes(1);
+    const [modulePath, forkArgs, forkOptions] = vi.mocked(fork).mock
+      .calls[0]!;
+    expect(String(modulePath)).toContain("analysis-worker");
+    expect(forkArgs).toEqual([]);
+    expect(forkOptions).toMatchObject({
+      execArgv: ["--max-old-space-size=512", "--expose-gc"],
+    });
   });
 
   it("should not write a JSON graph cache by default", async () => {

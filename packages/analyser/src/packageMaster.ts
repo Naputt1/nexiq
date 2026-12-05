@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
@@ -15,6 +14,7 @@ import { TsConfigManager } from "./tsconfig.ts";
 import type { PackageJson as PackageJsonStore } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
 import { WorkerPool } from "./workerPool.ts";
+import { maybeGc, readMemoryBudget } from "./memory.ts";
 import { parseCode } from "./analyzer/utils.ts";
 import { File as AnalyserFile } from "./db/fileDB.ts";
 import type { File } from "@babel/types";
@@ -277,6 +277,7 @@ export class PackageMaster {
   private readonly cacheData: JsonData | undefined;
   private readonly sqlite: SqliteDB | undefined;
   private readonly threads: number;
+  private readonly gcState = { n: 0 };
   private readonly onPhase: PhaseCallback | undefined;
   private mainReconstructMs = 0;
   private sqliteWriteMs = 0;
@@ -302,7 +303,9 @@ export class PackageMaster {
     this.onPhase = options.onPhase;
     this.threads =
       options.threads ??
-      (process.env.VITEST || process.env.SNAPSHOT ? 1 : Math.min(os.cpus().length, 4));
+      (process.env.VITEST || process.env.SNAPSHOT
+        ? 1
+        : readMemoryBudget().totalWorkers);
     this.viteAliases = {
       ...getViteAliases(this.viteConfigPath),
       ...getTsConfigAliases(this.srcDir),
@@ -681,7 +684,7 @@ export class PackageMaster {
 
   private getBatchSize(fileCount: number, workerCount: number) {
     const target = Math.ceil(fileCount / Math.max(workerCount * 2, 1));
-    return Math.max(4, Math.min(100, target));
+    return Math.max(4, Math.min(32, target));
   }
 
   private processAnalyzedFileResult(
@@ -945,6 +948,7 @@ export class PackageMaster {
             stage === "parse" ? "failed_parse" : "failed_extract",
           );
         }
+        maybeGc(this.gcState);
       }
     }
     });

@@ -54,8 +54,10 @@ import { resolvePath } from "./utils/path.ts";
 import AssignmentExpression from "./analyzer/assignmentExpression.ts";
 import BlockScope from "./analyzer/blockScope.ts";
 import { TsConfigManager } from "./tsconfig.ts";
+import { maybeGc } from "./memory.ts";
 
 const sessionConfig = (workerData || {}) as WorkerSessionConfig;
+const gcState = { n: 0 };
 
 // Signal that the module graph (babel parser, analyser visitors) has finished
 // loading so the pool can measure worker startup overhead.
@@ -294,6 +296,8 @@ if (parentPort) {
         results.push(message);
       }
     }
+
+    maybeGc(gcState);
 
     try {
       const response: AnalyzerWorkerResponse = {
