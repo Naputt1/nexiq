@@ -180,9 +180,18 @@ export interface SymbolSearchResult {
   usages?: SymbolSearchResult[]; // Grouped usages
 }
 
+export type Completeness = "verified" | "partial";
+
+export interface CompletenessFields {
+  completeness: Completeness;
+  partialReason?: string;
+}
+
 export interface SymbolInfo {
   definitions: SymbolSearchResult[];
   externalUsages?: SymbolSearchResult[];
+  completeness?: Completeness;
+  partialReason?: string;
 }
 
 export interface FieldAccessResult {
@@ -1136,7 +1145,32 @@ export class ProjectManager {
       }
     }
 
-    return { definitions: definitions_results, externalUsages };
+    if (definitions_results.length === 0) {
+      // A symbol missing from the local (root package) index may still be
+      // exported by a workspace sibling, where usages are not visible here.
+      const owningPackage = this.findExportingPackage(
+        project,
+        projectPath,
+        subProject,
+        query,
+      );
+      if (owningPackage) {
+        return {
+          definitions: definitions_results,
+          externalUsages,
+          completeness: "partial",
+          partialReason:
+            `Symbol "${query}" was not found in the local analysis but is exported by workspace package "${owningPackage}"; ` +
+            `definitions and usages may be incomplete. Use 'search_workspace_symbol' or 'grep_search' to verify.`,
+        };
+      }
+    }
+
+    return {
+      definitions: definitions_results,
+      externalUsages,
+      completeness: "verified",
+    };
   }
 
   async getSymbolUsagesWithContext(
@@ -1199,7 +1233,13 @@ export class ProjectManager {
       });
     }
 
-    return results;
+    return {
+      items: results,
+      completeness: symbolInfo.completeness ?? "verified",
+      ...(symbolInfo.partialReason
+        ? { partialReason: symbolInfo.partialReason }
+        : {}),
+    };
   }
 
   async getFieldAccesses(
@@ -1208,11 +1248,13 @@ export class ProjectManager {
     fieldPath: string,
     subProject?: string,
     contextLines: number = 2,
-  ): Promise<{
-    symbol: string;
-    fieldPath: string;
-    results: FieldAccessResult[];
-  }> {
+  ): Promise<
+    {
+      symbol: string;
+      fieldPath: string;
+      results: FieldAccessResult[];
+    } & CompletenessFields
+  > {
     const project = await this.openProject(projectPath, subProject);
     const analysisPath = this.getAnalysisPath(projectPath, subProject);
 
@@ -1299,7 +1341,30 @@ export class ProjectManager {
       }
     }
 
-    return { symbol: query, fieldPath, results };
+    let completeness: Completeness = "verified";
+    let partialReason: string | undefined;
+    if (queryEntityIds.size === 0) {
+      // Without a local definition the query cannot be owner-filtered; the
+      // symbol may live in a workspace package whose accesses are elsewhere.
+      const owningPackage = this.findExportingPackage(
+        project,
+        projectPath,
+        subProject,
+        query,
+      );
+      completeness = "partial";
+      partialReason = owningPackage
+        ? `Symbol "${query}" is exported by workspace package "${owningPackage}", not the local analysis; field accesses may be incomplete.`
+        : `Symbol "${query}" was not found in the local analysis; field accesses may be incomplete.`;
+    }
+
+    return {
+      symbol: query,
+      fieldPath,
+      results,
+      completeness,
+      ...(partialReason ? { partialReason } : {}),
+    };
   }
 
   async getPropDefinitions(
@@ -1334,7 +1399,14 @@ export class ProjectManager {
       results.push({ name: def.name, file: def.file, props });
     }
 
-    return results;
+    return {
+      component: query,
+      definitions: results,
+      completeness: symbolInfo.completeness ?? "verified",
+      ...(symbolInfo.partialReason
+        ? { partialReason: symbolInfo.partialReason }
+        : {}),
+    };
   }
 
   async findFiles(projectPath: string, pattern: string, subProject?: string) {
@@ -1467,6 +1539,38 @@ export class ProjectManager {
     }
   }
 
+  /**
+   * Find the workspace package that exports `symbol`, from the central
+   * package_export_index. Read-only: opens only existing DBs and never runs
+   * an analysis. Returns null when the index is unavailable or has no match.
+   */
+  private findExportingPackage(
+    project: ProjectInfo,
+    projectPath: string,
+    subProject: string | undefined,
+    symbol: string,
+  ): string | null {
+    const workspaceDbPath =
+      project.workspaceDbPath ?? this._findWorkspaceDb(projectPath, subProject);
+    if (!workspaceDbPath || !fs.existsSync(workspaceDbPath)) return null;
+    let db: Database.Database | null = null;
+    try {
+      db = new Database(workspaceDbPath, { readonly: true });
+      const row = db
+        .prepare(
+          `SELECT package_name FROM package_export_index
+           WHERE export_name = ? AND export_kind != 'type'
+           ORDER BY package_name LIMIT 1`,
+        )
+        .get(symbol) as { package_name?: string } | undefined;
+      return row?.package_name ?? null;
+    } catch {
+      return null;
+    } finally {
+      db?.close();
+    }
+  }
+
   /** Map a package-relative file path to a workspace-relative path. */
   private mapPackageFile(
     projectPath: string,
@@ -1500,11 +1604,11 @@ export class ProjectManager {
     subProject?: string,
     depth: number = 2,
   ): Promise<
-    | {
+    | ({
         component: string;
         hierarchies: ComponentHierarchyNode[];
         renderedBy: { id: string; name: string; file: string }[];
-      }
+      } & CompletenessFields)
     | { error: string; hint?: string }
   > {
     const project = await this.openProject(projectPath, subProject);
@@ -1540,6 +1644,9 @@ export class ProjectManager {
       packagePath && file
         ? this.mapPackageFile(projectPath, packagePath, file)
         : file;
+
+    // Read-only handles for package DBs opened just to union renderers.
+    const extraHandles: Database.Database[] = [];
 
     try {
       const buildHierarchy = (
@@ -1624,20 +1731,58 @@ export class ProjectManager {
       // `usage-render-call` is the reliable signal when render relations are
       // missing or point at JSX owners. Resolve each owner to its enclosing
       // component through the scope chain.
-      const usageParents: RenderedByRow[] = [];
-      const usageDbs: Database.Database[] = [queryDb];
-      if (packageHandle) {
-        usageDbs.push(project.db!.db);
+      interface UsageDb {
+        db: Database.Database;
+        mapFile: (file: string) => string;
       }
-      for (const db of usageDbs) {
-        const usageOwnerStmt = db.prepare(`
+
+      const usageDbs: UsageDb[] = [
+        {
+          db: queryDb,
+          mapFile: packageHandle ? mapFile : (file) => file,
+        },
+      ];
+      const openedDbPaths = new Set<string>();
+
+      // Renderers can live in a different DB than the component: package-local
+      // components are rendered by app/root files, and root components can be
+      // rendered inside a package. Union every existing package DB read-only;
+      // never trigger an analysis from a query.
+      const shouldSearchAllPackages =
+        packageHandle !== null || relationParents.length === 0;
+      if (shouldSearchAllPackages) {
+        if (packageHandle) {
+          usageDbs.push({ db: project.db!.db, mapFile: (file) => file });
+        }
+        for (const pkg of project.workspacePackageRows ?? []) {
+          if (!pkg.db_path || !fs.existsSync(pkg.db_path)) continue;
+          if (pkg.path === packagePath) continue;
+          if (pkg.db_path === project.sqlitePath) continue;
+          if (openedDbPaths.has(pkg.db_path)) continue;
+          openedDbPaths.add(pkg.db_path);
+          try {
+            const db = new Database(pkg.db_path, { readonly: true });
+            extraHandles.push(db);
+            usageDbs.push({
+              db,
+              mapFile: (file) =>
+                this.mapPackageFile(projectPath, pkg.path, file),
+            });
+          } catch {
+            // Skip unreadable/incomplete package DBs.
+          }
+        }
+      }
+
+      const usageParents: RenderedByRow[] = [];
+      for (const source of usageDbs) {
+        const usageOwnerStmt = source.db.prepare(`
           SELECT DISTINCT from_id
           FROM relations
           WHERE kind = 'usage-render-call'
             AND json_extract(data_json, '$.displayLabel') = ?
         `);
-        const resolveOwnerStmt = db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL);
-        const isPackageDb = db === packageHandle;
+        const resolveOwnerStmt = source.db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL);
         const owners = usageOwnerStmt.all(componentName) as {
           from_id: string;
         }[];
@@ -1655,14 +1800,24 @@ export class ProjectManager {
           usageParents.push({
             id: resolved.id,
             name: resolved.name,
-            file: isPackageDb ? mapFile(resolved.file) : resolved.file,
+            file: source.mapFile(resolved.file),
           });
         }
       }
 
+      // A package-local component needs both signals: its own package's render
+      // relations and the cross-package usage union.
       const renderedBy = this.dedupeRenderedBy(
-        relationParents.length > 0 ? relationParents : usageParents,
+        packageHandle
+          ? [...relationParents, ...usageParents]
+          : relationParents.length > 0
+            ? relationParents
+            : usageParents,
       );
+
+      const packageRelative = packagePath
+        ? path.relative(projectPath, packagePath).replace(/\\/g, "/")
+        : null;
 
       return {
         component: componentName,
@@ -1670,8 +1825,17 @@ export class ProjectManager {
           buildHierarchy(c.id, 0, new Set()),
         ),
         renderedBy,
+        completeness: packagePath ? "partial" : "verified",
+        ...(packagePath
+          ? {
+              partialReason:
+                `Component "${componentName}" is defined in workspace package "${packageRelative || packagePath}" rather than the root package; ` +
+                `renderers were unioned across workspace package databases, but results may be incomplete for files outside the analysed packages.`,
+            }
+          : {}),
       };
     } finally {
+      for (const handle of extraHandles) handle.close();
       packageHandle?.close();
     }
   }
@@ -1916,6 +2080,7 @@ export class ProjectManager {
         }[];
         depth: number;
         fieldFound: boolean;
+        stopped?: { step: number; component: string; reason: string };
       }
 
       const traceFrom = (startEntity: {
@@ -1930,16 +2095,25 @@ export class ProjectManager {
         let currentField = fieldPath;
         let currentDepth = 0;
         let fieldFound = false;
+        let stopped: TraceResult["stopped"];
 
         while (currentDepth < maxDepth) {
           const parent = findNextParent(currentEntityId, currentName, visited);
 
           if (!parent) {
+            const stoppedStep = currentDepth + 1;
             chain.push({
-              step: currentDepth + 1,
+              step: stoppedStep,
               component: currentName,
               file: currentEntityFile,
             });
+            if (currentDepth < maxDepth && !fieldFound) {
+              stopped = {
+                step: stoppedStep,
+                component: currentName,
+                reason: `no matching render relation or usage-render-call row was found for "${currentName}"`,
+              };
+            }
             break;
           }
 
@@ -2005,7 +2179,7 @@ export class ProjectManager {
           currentDepth++;
         }
 
-        return { chain, depth: currentDepth, fieldFound };
+        return { chain, depth: currentDepth, fieldFound, stopped };
       };
 
       const results = entities.map((entity) => traceFrom(entity));
@@ -2014,7 +2188,28 @@ export class ProjectManager {
         return b.depth - a.depth;
       });
 
-      const best = results[0] || { chain: [], depth: 0, fieldFound: false };
+      const best: TraceResult = results[0] ?? {
+        chain: [],
+        depth: 0,
+        fieldFound: false,
+      };
+
+      let completeness: Completeness = "verified";
+      let partialReason: string | undefined;
+      if (best.stopped && !best.fieldFound) {
+        completeness = "partial";
+        partialReason =
+          `Data-flow trace stopped at step ${best.stopped.step} ("${best.stopped.component}") because ${best.stopped.reason}; ` +
+          `the field "${fieldPath}" was not resolved further and results may be incomplete.`;
+      } else if (packagePath) {
+        const packageRelative = path
+          .relative(projectPath, packagePath)
+          .replace(/\\/g, "/");
+        completeness = "partial";
+        partialReason =
+          `Component "${componentName}" is defined in workspace package "${packageRelative || packagePath}" rather than the root package; ` +
+          `the trace spans only analysed packages and results may be incomplete.`;
+      }
 
       return {
         component: componentName,
@@ -2024,6 +2219,8 @@ export class ProjectManager {
           best.chain.length > 0
             ? "Further resolution may require reading source at the final render location."
             : "No render parent chain found for this component.",
+        completeness,
+        partialReason,
       };
     } finally {
       packageHandle?.close();

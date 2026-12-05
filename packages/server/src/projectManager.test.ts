@@ -1236,6 +1236,38 @@ describe("ProjectManager", () => {
       );
       expect(result.chain!.map((step) => step.component)).toEqual(["A", "B"]);
     });
+
+    it("should flag partial completeness when the trace stops early", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ? AND e.kind = 'component'")
+        ) {
+          s.all.mockReturnValue([
+            { id: "sym-a", entity_id: "ent-a", name: "A", file: "/src/a.tsx" },
+          ]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const result = await projectManager.traceDataFlow(
+        projectPath,
+        "A",
+        "field",
+        undefined,
+        3,
+      );
+      if ("error" in result) throw new Error(result.error);
+      expect(result.completeness).toBe("partial");
+      expect(result.partialReason).toContain("may be incomplete");
+      expect(result.partialReason).toContain("step 1");
+      expect(result.chain.map((step) => step.component)).toEqual(["A"]);
+    });
   });
 
   describe("render graph fallbacks", () => {
@@ -1424,14 +1456,93 @@ describe("ProjectManager", () => {
       )) as {
         component: string;
         hierarchies: ComponentHierarchyNode[];
+        completeness: string;
+        partialReason?: string;
       };
 
       expect(result.component).toBe("GenericModal");
       expect(result.hierarchies[0].name).toBe("GenericModal");
+      expect(result.completeness).toBe("partial");
+      expect(result.partialReason).toContain("may be incomplete");
       expect(vi.mocked(Database)).toHaveBeenCalledWith(
         "/test/workspace/.nexiq/packages/components.sqlite",
         { readonly: true },
       );
+    });
+
+    it("should union root-DB usage renderers for a package-local component", async () => {
+      const workspacePath = "/test/workspace";
+      let startCalls = 0;
+      let usagePreparations = 0;
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("sqlite_master")) {
+          s.get.mockReturnValue({ name: "workspace_packages" });
+        } else if (sql.includes("FROM workspace_packages")) {
+          s.all.mockReturnValue([
+            {
+              name: "@pkg/components",
+              path: "/test/workspace/packages/components",
+              db_path: "/test/workspace/.nexiq/packages/components.sqlite",
+            },
+          ]);
+        } else if (sql.includes("package_export_index")) {
+          s.all.mockReturnValue([{ package_name: "@pkg/components" }]);
+        } else if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          startCalls++;
+          s.all.mockReturnValue(
+            startCalls === 1
+              ? []
+              : [
+                  {
+                    id: "sym-loading",
+                    entity_id: "ent-loading",
+                    name: "LoadingScreen",
+                    file: "/src/loading_screen.tsx",
+                  },
+                ],
+          );
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-loading", name: "LoadingScreen" });
+        } else if (sql.includes("FROM renders r")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          usagePreparations++;
+          // The owning package DB has no app files; the root DB does.
+          s.all.mockReturnValue(
+            usagePreparations === 1 ? [] : [{ from_id: "owner-app" }],
+          );
+        } else if (sql.includes("WITH RECURSIVE ancestry")) {
+          s.get.mockReturnValue({
+            id: "ent-app",
+            name: "App",
+            file: "/app/src/App.tsx",
+          });
+        }
+        return s as unknown as Database.Statement;
+      });
+      vi.mocked(fs.existsSync).mockImplementation((candidate: unknown) =>
+        String(candidate).includes(".nexiq"),
+      );
+      await projectManager.openProject(workspacePath);
+
+      const result = (await projectManager.getComponentHierarchy(
+        workspacePath,
+        "LoadingScreen",
+      )) as {
+        renderedBy: { id: string; name: string; file: string }[];
+        completeness: string;
+      };
+
+      expect(result.renderedBy).toEqual([
+        { id: "ent-app", name: "App", file: "/app/src/App.tsx" },
+      ]);
+      expect(result.completeness).toBe("partial");
     });
   });
 

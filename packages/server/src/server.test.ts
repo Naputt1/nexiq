@@ -457,7 +457,12 @@ describe("BackendServer", () => {
     });
 
     it("should handle get_component_hierarchy tool", async () => {
-      const mockResult = { component: "App", hierarchies: [], renderedBy: [] };
+      const mockResult = {
+        component: "App",
+        hierarchies: [],
+        renderedBy: [],
+        completeness: "verified" as const,
+      };
       vi.mocked(mockProjectManager.getComponentHierarchy).mockResolvedValue(
         mockResult,
       );

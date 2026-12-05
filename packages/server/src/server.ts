@@ -314,12 +314,14 @@ export class BackendServer {
       const baseTools = [
         {
           name: "get_symbol_info",
-          description: "Get symbol definitions and usages.",
+          description: "Get symbol definitions and usages. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package; treat partial answers as a cue to verify with grep.",
           outputSchema: {
             type: "object",
             properties: {
               definitions: { type: "array", items: { type: "object" } },
               externalUsages: { type: "array", items: { type: "object" } },
+              completeness: { type: "string", enum: ["verified", "partial"] },
+              partialReason: { type: "string" },
             },
           },
           inputSchema: {
@@ -340,8 +342,8 @@ export class BackendServer {
         },
         {
           name: "get_field_accesses",
-          description: "Find field accesses on a hook/component.",
-          outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object" } } } },
+          description: "Find field accesses on a hook/component. Returns completeness:'partial' with partialReason when the symbol is not defined in the local analysis; treat partial answers as a cue to verify with grep.",
+          outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object" } }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
             properties: {
@@ -357,8 +359,8 @@ export class BackendServer {
         },
         {
           name: "get_prop_definitions",
-          description: "Get component prop definitions.",
-          outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object" } } } },
+          description: "Get component prop definitions. Returns completeness:'partial' with partialReason when the component resolves only via a workspace package; treat partial answers as a cue to verify with grep.",
+          outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object" } }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
             properties: {
@@ -389,8 +391,8 @@ export class BackendServer {
         },
         {
           name: "trace_data_flow",
-          description: "Trace a prop/field from a component through its parent chain. Walks up render hierarchy to find how a field is passed as a prop. Each step shows which parent component passes what expression as the prop value.",
-          outputSchema: { type: "object", properties: { chain: { type: "array" } } },
+          description: "Trace a prop/field from a component through its parent chain. Walks up render hierarchy to find how a field is passed as a prop. Each step shows which parent component passes what expression as the prop value. Returns completeness:'partial' with partialReason when the trace stops before resolving the field; treat partial answers as a cue to verify with grep.",
+          outputSchema: { type: "object", properties: { chain: { type: "array" }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
             properties: {
@@ -495,7 +497,7 @@ export class BackendServer {
         },
         {
           name: "get_component_hierarchy",
-          description: "Get component render hierarchy.",
+          description: "Get component render hierarchy. Returns completeness:'partial' with partialReason when the component is package-local or renderers were unioned across packages; treat partial answers as a cue to verify with grep.",
           outputSchema: { type: "object" },
           inputSchema: {
             type: "object",
@@ -828,6 +830,10 @@ export class BackendServer {
 
         const result: SymbolInfo = {
           definitions: results.definitions.map((d) => processItem(d)),
+          completeness: results.completeness ?? "verified",
+          ...(results.partialReason
+            ? { partialReason: results.partialReason }
+            : {}),
         };
 
         if (includeUsage) {
@@ -879,12 +885,24 @@ export class BackendServer {
           subProject,
         );
 
-        const sanitized = results.map((r) => ({
+        const sanitized = results.definitions.map((r) => ({
           ...r,
           props: this.sanitizeProps(r.props || []),
         }));
 
-        return this.toStructuredResult(this.filterFields(sanitized, fields));
+        return this.toStructuredResult(
+          this.filterFields(
+            {
+              component: results.component,
+              items: sanitized,
+              completeness: results.completeness ?? "verified",
+              ...(results.partialReason
+                ? { partialReason: results.partialReason }
+                : {}),
+            },
+            fields,
+          ),
+        );
       }
       case "find_files": {
         const { projectPath, subProject, pattern, fields } = knownCall.args;
@@ -1305,6 +1323,14 @@ export class BackendServer {
     }
 
     if (Object.keys(filtered).length === 0) return data;
+
+    // The completeness contract must survive field projection.
+    for (const field of ["completeness", "partialReason"] as const) {
+      if (field in obj && !(field in filtered)) {
+        filtered[field] = obj[field];
+      }
+    }
+
     return filtered as unknown as T;
   }
 
