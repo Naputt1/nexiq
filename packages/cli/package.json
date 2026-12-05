@@ -1,6 +1,6 @@
 {
   "name": "@nexiq/cli",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "CLI for the nexiq React analysis server",
   "type": "module",
   "bin": {
@@ -35,5 +35,13 @@
     "@types/react": "^18.3.23",
     "tsup": "^8.5.1",
     "typescript": "^5.7.3"
-  }
+  },
+  "private": false,
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "prepublishOnly": "pnpm build"
 }
