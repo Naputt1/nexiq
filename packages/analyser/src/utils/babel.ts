@@ -10,7 +10,7 @@ export const generateFn: typeof generate.default = generate.default || generate;
  * the last spread overwrite earlier ones.
  */
 export function mergeVisitors(
-  ...visitorMaps: Record<string, unknown>[]
+  ...visitorMaps: object[]
 ): ReturnType<typeof traverseVisitors.merge> {
   return traverseVisitors.merge(
     visitorMaps as unknown as Parameters<typeof traverseVisitors.merge>[0],

@@ -130,7 +130,6 @@ function analyzeFileInBatch(
         ArrowFunctionExpression: ArrowFunctionExpression(componentDB, fileName),
         FunctionExpression: FunctionExpression(componentDB, fileName),
         ...JSXElement(componentDB, fileName),
-        CallExpression: CallExpression(componentDB, fileName),
         TSTypeAliasDeclaration: TSTypeAliasDeclaration(componentDB, fileName),
         TSInterfaceDeclaration: TSInterfaceDeclaration(componentDB, fileName),
         TSEnumDeclaration: TSEnumDeclaration(componentDB, fileName),
@@ -140,10 +139,11 @@ function analyzeFileInBatch(
         TSExportAssignment: TSExportAssignment(componentDB, fileName),
         TSNamespaceExportDeclaration: TSNamespaceExportDeclaration(componentDB, fileName),
         TSDeclareMethod: TSDeclareMethod(componentDB, fileName),
-        MemberExpression: MemberExpression(componentDB, fileName),
         AssignmentExpression: AssignmentExpression(componentDB, fileName),
         ...BlockScope(componentDB, fileName),
       },
+      MemberExpression(componentDB, fileName),
+      { CallExpression: CallExpression(componentDB, fileName) },
       usage.visitors,
       {
         Program: {
@@ -213,7 +213,13 @@ if (parentPort) {
     }
 
     // PackageJson + TsConfigManager are created once per batch and reused.
-    const { srcDir, viteAliases, packageJsonData, tsConfigMap } = sessionConfig;
+    const {
+      srcDir,
+      viteAliases,
+      packageJsonData,
+      tsConfigMap,
+      tsConfigBaseUrl,
+    } = sessionConfig;
     const packageJson = new PackageJson(srcDir, packageJsonData);
     const tsConfigManager = tsConfigMap
       ? TsConfigManager.fromJSON(tsConfigMap)
@@ -231,6 +237,7 @@ if (parentPort) {
           dir: srcDir,
           sqlite: undefined, // Workers don't write to SQLite
           tsConfigManager,
+          tsConfigBaseUrl,
         });
         const {
           fileData,

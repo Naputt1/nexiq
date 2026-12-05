@@ -23,6 +23,8 @@ import type {
  * retired and, if any surviving workers remain, the task is retried once.
  */
 const TASK_TIMEOUT_MS = 60_000;
+/** Bound each analyzer thread so one huge file cannot balloon the process. */
+const WORKER_HEAP_MB = Number(process.env.NEXIQ_WORKER_HEAP_MB || 1024);
 const isDev = process.env.MODE === "development";
 
 function log(...args: unknown[]) {
@@ -113,6 +115,7 @@ export class WorkerPool {
       execArgv: this.buildExecArgv(),
       env: { ...process.env },
       workerData: this.workerData,
+      resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB },
     });
 
     worker.stdout.on("data", (data) => {
