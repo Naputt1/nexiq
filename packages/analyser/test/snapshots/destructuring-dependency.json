@@ -67,7 +67,40 @@
       "defaultExport": "anonymous",
       "tsTypes": {},
       "var": {},
-      "relations": []
+      "relations": [
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:defineConfig",
+          "kind": "usage-call",
+          "line": 8,
+          "column": 15,
+          "data_json": {
+            "usageId": "dd419f9d0334d37d",
+            "filePath": "/eslint.config.js",
+            "line": 8,
+            "column": 15,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "defineConfig"
+          }
+        },
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:globalIgnores",
+          "kind": "usage-call",
+          "line": 9,
+          "column": 2,
+          "data_json": {
+            "usageId": "593c6e909092762b",
+            "filePath": "/eslint.config.js",
+            "line": 9,
+            "column": 2,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "globalIgnores"
+          }
+        }
+      ]
     },
     "/src/main.tsx": {
       "path": "/src/main.tsx",
@@ -183,6 +216,22 @@
         }
       },
       "relations": [
+        {
+          "from_id": "scope:module:/src/main.tsx",
+          "to_id": "symbol:import:/src/main.tsx:createRoot",
+          "kind": "usage-call",
+          "line": 5,
+          "column": 0,
+          "data_json": {
+            "usageId": "9d9ca7102d5808c1",
+            "filePath": "/src/main.tsx",
+            "line": 5,
+            "column": 0,
+            "ownerId": "scope:module:/src/main.tsx",
+            "ownerKind": "module",
+            "displayLabel": "createRoot"
+          }
+        },
         {
           "from_id": "51d92d1c6d1f1871",
           "to_id": "symbol:import:/src/main.tsx:StrictMode",

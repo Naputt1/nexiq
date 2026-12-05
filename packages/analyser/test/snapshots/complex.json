@@ -67,7 +67,40 @@
       "defaultExport": "anonymous",
       "tsTypes": {},
       "var": {},
-      "relations": []
+      "relations": [
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:defineConfig",
+          "kind": "usage-call",
+          "line": 8,
+          "column": 15,
+          "data_json": {
+            "usageId": "dd419f9d0334d37d",
+            "filePath": "/eslint.config.js",
+            "line": 8,
+            "column": 15,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "defineConfig"
+          }
+        },
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:globalIgnores",
+          "kind": "usage-call",
+          "line": 9,
+          "column": 2,
+          "data_json": {
+            "usageId": "593c6e909092762b",
+            "filePath": "/eslint.config.js",
+            "line": 9,
+            "column": 2,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "globalIgnores"
+          }
+        }
+      ]
     },
     "/src/main.tsx": {
       "path": "/src/main.tsx",
@@ -184,6 +217,22 @@
       },
       "relations": [
         {
+          "from_id": "scope:module:/src/main.tsx",
+          "to_id": "symbol:import:/src/main.tsx:createRoot",
+          "kind": "usage-call",
+          "line": 5,
+          "column": 0,
+          "data_json": {
+            "usageId": "9d9ca7102d5808c1",
+            "filePath": "/src/main.tsx",
+            "line": 5,
+            "column": 0,
+            "ownerId": "scope:module:/src/main.tsx",
+            "ownerKind": "module",
+            "displayLabel": "createRoot"
+          }
+        },
+        {
           "from_id": "51d92d1c6d1f1871",
           "to_id": "symbol:import:/src/main.tsx:StrictMode",
           "kind": "usage-render-call",
@@ -247,13 +296,13 @@
       },
       "export": {
         "AliasedA": {
-          "id": "2a879fb569f27e07",
+          "id": "a32b256a44b5089f",
           "name": "AliasedA",
           "type": "named",
           "exportKind": "value"
         },
         "MainNested": {
-          "id": "ddeaede563e8cb02",
+          "id": "6826ec85ac9962e0",
           "name": "MainNested",
           "type": "default",
           "exportKind": "value"
@@ -1946,6 +1995,16 @@
                 "column": 89
               },
               "hash": "e9ceb2c440128b84"
+            },
+            {
+              "name": "label",
+              "type": "any",
+              "kind": "prop",
+              "loc": {
+                "line": 8,
+                "column": 25
+              },
+              "id": "66105c08a1f70b91:prop:label"
             }
           ],
           "propName": "props",
@@ -2208,6 +2267,27 @@
       },
       "relations": [
         {
+          "from_id": "66105c08a1f70b91:prop:label",
+          "to_id": "66105c08a1f70b91",
+          "kind": "usage-read",
+          "line": 8,
+          "column": 25,
+          "data_json": {
+            "usageId": "bc3f6d101a3e256e",
+            "filePath": "/src/HocForwardRef.tsx",
+            "line": 8,
+            "column": 25,
+            "ownerId": "66105c08a1f70b91",
+            "ownerKind": "component",
+            "accessPath": [
+              "label"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "label"
+          }
+        },
+        {
           "from_id": "7cb39a3350cd7439",
           "to_id": "symbol:import:/src/HocForwardRef.tsx:memo",
           "kind": "usage-call",
@@ -2340,7 +2420,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/Destructuring.tsx",
-          "hash": "ba0eafd4d6a01dfd",
+          "hash": "51e6e46afe65d44b",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -2362,7 +2442,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/Destructuring.tsx",
-              "hash": "202eb758a57c930c",
+              "hash": "a58ec0e379081f14",
               "dependencies": {
                 "74e32c1787539ccd": {
                   "id": "74e32c1787539ccd",
@@ -2423,30 +2503,64 @@
                     "renderIndex": 1,
                     "kind": "jsx",
                     "children": {
-                      "f35c2e07b501af04": {
-                        "id": "/src/Destructuring.tsx:li:9:27",
-                        "instanceId": "f35c2e07b501af04",
-                        "tag": "li",
+                      "975ea7f10bd264d5": {
+                        "id": "/src/Destructuring.tsx:Loop:9:9",
+                        "instanceId": "975ea7f10bd264d5",
+                        "tag": "Loop",
                         "dependencies": [
                           {
-                            "id": "bbea0d63a05165e3",
-                            "name": "key",
+                            "id": "7afe194e60baa1f8",
+                            "name": "items",
                             "value": {
                               "type": "ref",
                               "refType": "named",
-                              "name": "item"
-                            }
+                              "name": "items"
+                            },
+                            "valueId": "1259634e1eafe1c6:prop:items",
+                            "valuePath": [
+                              "items"
+                            ]
                           }
                         ],
                         "isDependency": false,
                         "loc": {
                           "line": 9,
-                          "column": 27
+                          "column": 9
                         },
                         "parentId": "c8591267fbcf0403",
                         "renderIndex": 0,
-                        "kind": "jsx",
-                        "children": {}
+                        "kind": "loop",
+                        "children": {
+                          "f35c2e07b501af04": {
+                            "id": "/src/Destructuring.tsx:li:9:27",
+                            "instanceId": "f35c2e07b501af04",
+                            "tag": "li",
+                            "dependencies": [
+                              {
+                                "id": "bbea0d63a05165e3",
+                                "name": "key",
+                                "value": {
+                                  "type": "ref",
+                                  "refType": "named",
+                                  "name": "item"
+                                },
+                                "valueId": "1259634e1eafe1c6:prop:items",
+                                "valuePath": [
+                                  "items"
+                                ]
+                              }
+                            ],
+                            "isDependency": false,
+                            "loc": {
+                              "line": 9,
+                              "column": 27
+                            },
+                            "parentId": "975ea7f10bd264d5",
+                            "renderIndex": 0,
+                            "kind": "jsx",
+                            "children": {}
+                          }
+                        }
                       }
                     }
                   },
@@ -2539,7 +2653,7 @@
               "kind": "normal",
               "type": "function",
               "file": "/src/Destructuring.tsx",
-              "hash": "e1eff36a8360d289",
+              "hash": "848f62d84ca21b57",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -2563,9 +2677,12 @@
                   "file": "/src/Destructuring.tsx",
                   "hash": "5b4c313475c07e99",
                   "dependencies": {
-                    "6ca8f7b0f03f9e41": {
-                      "id": "6ca8f7b0f03f9e41",
-                      "name": "item"
+                    "1259634e1eafe1c6:prop:items": {
+                      "id": "1259634e1eafe1c6:prop:items",
+                      "name": "child",
+                      "valuePath": [
+                        "items"
+                      ]
                     }
                   },
                   "loc": {
@@ -2667,30 +2784,64 @@
                   "renderIndex": 1,
                   "kind": "jsx",
                   "children": {
-                    "f35c2e07b501af04": {
-                      "id": "/src/Destructuring.tsx:li:9:27",
-                      "instanceId": "f35c2e07b501af04",
-                      "tag": "li",
+                    "975ea7f10bd264d5": {
+                      "id": "/src/Destructuring.tsx:Loop:9:9",
+                      "instanceId": "975ea7f10bd264d5",
+                      "tag": "Loop",
                       "dependencies": [
                         {
-                          "id": "bbea0d63a05165e3",
-                          "name": "key",
+                          "id": "7afe194e60baa1f8",
+                          "name": "items",
                           "value": {
                             "type": "ref",
                             "refType": "named",
-                            "name": "item"
-                          }
+                            "name": "items"
+                          },
+                          "valueId": "1259634e1eafe1c6:prop:items",
+                          "valuePath": [
+                            "items"
+                          ]
                         }
                       ],
                       "isDependency": false,
                       "loc": {
                         "line": 9,
-                        "column": 27
+                        "column": 9
                       },
                       "parentId": "c8591267fbcf0403",
                       "renderIndex": 0,
-                      "kind": "jsx",
-                      "children": {}
+                      "kind": "loop",
+                      "children": {
+                        "f35c2e07b501af04": {
+                          "id": "/src/Destructuring.tsx:li:9:27",
+                          "instanceId": "f35c2e07b501af04",
+                          "tag": "li",
+                          "dependencies": [
+                            {
+                              "id": "bbea0d63a05165e3",
+                              "name": "key",
+                              "value": {
+                                "type": "ref",
+                                "refType": "named",
+                                "name": "item"
+                              },
+                              "valueId": "1259634e1eafe1c6:prop:items",
+                              "valuePath": [
+                                "items"
+                              ]
+                            }
+                          ],
+                          "isDependency": false,
+                          "loc": {
+                            "line": 9,
+                            "column": 27
+                          },
+                          "parentId": "975ea7f10bd264d5",
+                          "renderIndex": 0,
+                          "kind": "jsx",
+                          "children": {}
+                        }
+                      }
                     }
                   }
                 },
@@ -2745,6 +2896,28 @@
         }
       },
       "relations": [
+        {
+          "from_id": "1259634e1eafe1c6:prop:items",
+          "to_id": "1259634e1eafe1c6",
+          "kind": "usage-read",
+          "line": 9,
+          "column": 9,
+          "data_json": {
+            "usageId": "bf1da4f3778061b3",
+            "filePath": "/src/Destructuring.tsx",
+            "line": 9,
+            "column": 9,
+            "ownerId": "1259634e1eafe1c6",
+            "ownerKind": "component",
+            "accessPath": [
+              "items",
+              "map"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "items"
+          }
+        },
         {
           "from_id": "e80d302618701e37",
           "to_id": "symbol:import:/src/Destructuring.tsx:A",
@@ -3732,6 +3905,28 @@
       },
       "relations": [
         {
+          "from_id": "7732b08b7377499b:prop:location",
+          "to_id": "7732b08b7377499b",
+          "kind": "usage-read",
+          "line": 51,
+          "column": 6,
+          "data_json": {
+            "usageId": "9d600d8caccccd69",
+            "filePath": "/src/Deep.tsx",
+            "line": 51,
+            "column": 6,
+            "ownerId": "7732b08b7377499b",
+            "ownerKind": "component",
+            "accessPath": [
+              "location",
+              "pathname"
+            ],
+            "isOptional": true,
+            "isComputed": false,
+            "displayLabel": "location"
+          }
+        },
+        {
           "from_id": "1658a0018d5849c8",
           "to_id": "b995f1131187f14d",
           "kind": "usage-render-call",
@@ -4479,7 +4674,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/ComplexApp.tsx",
-          "hash": "9532f6d36932799d",
+          "hash": "3910aa1df5c8c621",
           "dependencies": {},
           "loc": {
             "line": 8,
@@ -4559,7 +4754,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/ComplexApp.tsx",
-              "hash": "cc7f5ee0be01c564",
+              "hash": "c1a144e3a2022b05",
               "dependencies": {
                 "340dee4b9889ae44": {
                   "id": "340dee4b9889ae44",
@@ -4612,7 +4807,7 @@
                 "kind": "jsx",
                 "children": {
                   "b165ae33e80d492a": {
-                    "id": "ddeaede563e8cb02",
+                    "id": "6826ec85ac9962e0",
                     "instanceId": "b165ae33e80d492a",
                     "tag": "MainNested",
                     "dependencies": [],
@@ -4627,7 +4822,7 @@
                     "children": {}
                   },
                   "e5cf822b3d9435bb": {
-                    "id": "2a879fb569f27e07",
+                    "id": "a32b256a44b5089f",
                     "instanceId": "e5cf822b3d9435bb",
                     "tag": "AliasedA",
                     "dependencies": [],
@@ -4836,14 +5031,14 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/ComplexApp.tsx",
-              "hash": "113db9d18cbdcbc5",
+              "hash": "920fbf4119cba09",
               "dependencies": {},
               "loc": {
                 "line": 13,
                 "column": 6
               },
               "render": null,
-              "srcId": "ddeaede563e8cb02"
+              "srcId": "6826ec85ac9962e0"
             },
             "9202585aea3f0819": {
               "id": "9202585aea3f0819",
@@ -4859,14 +5054,14 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/ComplexApp.tsx",
-              "hash": "a4b9506650de036a",
+              "hash": "bc2ed839f9e88dc7",
               "dependencies": {},
               "loc": {
                 "line": 14,
                 "column": 6
               },
               "render": null,
-              "srcId": "2a879fb569f27e07"
+              "srcId": "a32b256a44b5089f"
             },
             "1d6ae610590ac201": {
               "id": "1d6ae610590ac201",
@@ -5053,7 +5248,7 @@
               "kind": "jsx",
               "children": {
                 "b165ae33e80d492a": {
-                  "id": "ddeaede563e8cb02",
+                  "id": "6826ec85ac9962e0",
                   "instanceId": "b165ae33e80d492a",
                   "tag": "MainNested",
                   "dependencies": [],
@@ -5068,7 +5263,7 @@
                   "children": {}
                 },
                 "e5cf822b3d9435bb": {
-                  "id": "2a879fb569f27e07",
+                  "id": "a32b256a44b5089f",
                   "instanceId": "e5cf822b3d9435bb",
                   "tag": "AliasedA",
                   "dependencies": [],
@@ -5536,6 +5731,11 @@
       "label": "render"
     },
     {
+      "from": "/src/Destructuring.tsx:Loop:9:9",
+      "to": "1259634e1eafe1c6",
+      "label": "render"
+    },
+    {
       "from": "a32b256a44b5089f",
       "to": "1259634e1eafe1c6",
       "label": "render"
@@ -5641,12 +5841,12 @@
       "label": "render"
     },
     {
-      "from": "ddeaede563e8cb02",
+      "from": "6826ec85ac9962e0",
       "to": "1554bc91c15f5c0b",
       "label": "render"
     },
     {
-      "from": "2a879fb569f27e07",
+      "from": "a32b256a44b5089f",
       "to": "1554bc91c15f5c0b",
       "label": "render"
     },
@@ -5772,7 +5972,7 @@
     },
     {
       "from": "2830dd3194c842db",
-      "to": "6ca8f7b0f03f9e41",
+      "to": "1259634e1eafe1c6:prop:items",
       "label": "hook"
     },
     {

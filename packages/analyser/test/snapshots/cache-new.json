@@ -67,7 +67,40 @@
       "defaultExport": "anonymous",
       "tsTypes": {},
       "var": {},
-      "relations": []
+      "relations": [
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:defineConfig",
+          "kind": "usage-call",
+          "line": 8,
+          "column": 15,
+          "data_json": {
+            "usageId": "dd419f9d0334d37d",
+            "filePath": "/eslint.config.js",
+            "line": 8,
+            "column": 15,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "defineConfig"
+          }
+        },
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:globalIgnores",
+          "kind": "usage-call",
+          "line": 9,
+          "column": 2,
+          "data_json": {
+            "usageId": "593c6e909092762b",
+            "filePath": "/eslint.config.js",
+            "line": 9,
+            "column": 2,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "globalIgnores"
+          }
+        }
+      ]
     },
     "/src/main.tsx": {
       "path": "/src/main.tsx",
@@ -183,6 +216,22 @@
         }
       },
       "relations": [
+        {
+          "from_id": "scope:module:/src/main.tsx",
+          "to_id": "symbol:import:/src/main.tsx:createRoot",
+          "kind": "usage-call",
+          "line": 6,
+          "column": 0,
+          "data_json": {
+            "usageId": "7432b7e935540031",
+            "filePath": "/src/main.tsx",
+            "line": 6,
+            "column": 0,
+            "ownerId": "scope:module:/src/main.tsx",
+            "ownerKind": "module",
+            "displayLabel": "createRoot"
+          }
+        },
         {
           "from_id": "5453275af356e1ca",
           "to_id": "symbol:import:/src/main.tsx:StrictMode",
@@ -611,6 +660,50 @@
         }
       },
       "relations": [
+        {
+          "from_id": "8058275cdfd1a41c:prop:user",
+          "to_id": "8058275cdfd1a41c",
+          "kind": "usage-read",
+          "line": 7,
+          "column": 7,
+          "data_json": {
+            "usageId": "5c8b4d4558cc3236",
+            "filePath": "/src/Child.tsx",
+            "line": 7,
+            "column": 7,
+            "ownerId": "8058275cdfd1a41c",
+            "ownerKind": "component",
+            "accessPath": [
+              "user",
+              "name"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "user"
+          }
+        },
+        {
+          "from_id": "8058275cdfd1a41c:prop:user",
+          "to_id": "8058275cdfd1a41c",
+          "kind": "usage-read",
+          "line": 7,
+          "column": 25,
+          "data_json": {
+            "usageId": "80d19257faba5508",
+            "filePath": "/src/Child.tsx",
+            "line": 7,
+            "column": 25,
+            "ownerId": "8058275cdfd1a41c",
+            "ownerKind": "component",
+            "accessPath": [
+              "user",
+              "name"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "user"
+          }
+        },
         {
           "from_id": "8058275cdfd1a41c",
           "to_id": "symbol:import:/src/Child.tsx:useState",

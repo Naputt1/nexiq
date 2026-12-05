@@ -67,7 +67,40 @@
       "defaultExport": "anonymous",
       "tsTypes": {},
       "var": {},
-      "relations": []
+      "relations": [
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:defineConfig",
+          "kind": "usage-call",
+          "line": 8,
+          "column": 15,
+          "data_json": {
+            "usageId": "dd419f9d0334d37d",
+            "filePath": "/eslint.config.js",
+            "line": 8,
+            "column": 15,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "defineConfig"
+          }
+        },
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:globalIgnores",
+          "kind": "usage-call",
+          "line": 9,
+          "column": 2,
+          "data_json": {
+            "usageId": "593c6e909092762b",
+            "filePath": "/eslint.config.js",
+            "line": 9,
+            "column": 2,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "globalIgnores"
+          }
+        }
+      ]
     },
     "/src/types.ts": {
       "path": "/src/types.ts",
@@ -698,6 +731,22 @@
         }
       },
       "relations": [
+        {
+          "from_id": "scope:module:/src/main.tsx",
+          "to_id": "symbol:import:/src/main.tsx:createRoot",
+          "kind": "usage-call",
+          "line": 5,
+          "column": 0,
+          "data_json": {
+            "usageId": "9d9ca7102d5808c1",
+            "filePath": "/src/main.tsx",
+            "line": 5,
+            "column": 0,
+            "ownerId": "scope:module:/src/main.tsx",
+            "ownerKind": "module",
+            "displayLabel": "createRoot"
+          }
+        },
         {
           "from_id": "51d92d1c6d1f1871",
           "to_id": "symbol:import:/src/main.tsx:StrictMode",
@@ -1834,7 +1883,7 @@
           "kind": "component",
           "type": "class",
           "file": "/src/control-flow.tsx",
-          "hash": "2f5791b130618c58",
+          "hash": "eff122791e1f9fac",
           "dependencies": {},
           "loc": {
             "line": 31,
@@ -1879,7 +1928,7 @@
               "kind": "method",
               "type": "function",
               "file": "/src/control-flow.tsx",
-              "hash": "6ea9e0045fbbc6e3",
+              "hash": "d2a3402b2c08444a",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -1903,13 +1952,26 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/control-flow.tsx",
-                  "hash": "bc5b3e330a79e05a",
+                  "hash": "94645a6bab967dde",
                   "dependencies": {},
                   "loc": {
                     "line": 37,
                     "column": 11
                   },
-                  "render": null,
+                  "render": {
+                    "id": "/src/control-flow.tsx:div:37:11",
+                    "instanceId": "bae27f0f5e5ed15a",
+                    "tag": "div",
+                    "dependencies": [],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 37,
+                      "column": 11
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {}
+                  },
                   "srcId": "/src/control-flow.tsx:div:37:11"
                 }
               },
@@ -1940,6 +2002,22 @@
           "async": false,
           "superClass": {
             "name": "React.Component"
+          },
+          "children": {
+            "bae27f0f5e5ed15a": {
+              "id": "/src/control-flow.tsx:div:37:11",
+              "instanceId": "bae27f0f5e5ed15a",
+              "tag": "div",
+              "dependencies": [],
+              "isDependency": false,
+              "loc": {
+                "line": 37,
+                "column": 11
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {}
+            }
           },
           "states": [],
           "refs": [],
@@ -2704,7 +2782,7 @@
           "kind": "component",
           "type": "class",
           "file": "/src/App.tsx",
-          "hash": "878251bc8bf75cc6",
+          "hash": "88ee9bf1fb6c3026",
           "dependencies": {},
           "loc": {
             "line": 15,
@@ -2784,7 +2862,7 @@
               "kind": "method",
               "type": "function",
               "file": "/src/App.tsx",
-              "hash": "8a67b5d2b9b898d8",
+              "hash": "2bf518cbe820154f",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -2808,13 +2886,26 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/App.tsx",
-                  "hash": "934392665259406c",
+                  "hash": "9c6a30144deb5b17",
                   "dependencies": {},
                   "loc": {
                     "line": 17,
                     "column": 20
                   },
-                  "render": null,
+                  "render": {
+                    "id": "/src/App.tsx:div:17:20",
+                    "instanceId": "c923a5a8ce683a4",
+                    "tag": "div",
+                    "dependencies": [],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 17,
+                      "column": 20
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {}
+                  },
                   "srcId": "/src/App.tsx:div:17:20"
                 }
               },
@@ -2845,6 +2936,22 @@
           "async": false,
           "superClass": {
             "name": "React.Component"
+          },
+          "children": {
+            "c923a5a8ce683a4": {
+              "id": "/src/App.tsx:div:17:20",
+              "instanceId": "c923a5a8ce683a4",
+              "tag": "div",
+              "dependencies": [],
+              "isDependency": false,
+              "loc": {
+                "line": 17,
+                "column": 20
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {}
+            }
           },
           "states": [],
           "refs": [],

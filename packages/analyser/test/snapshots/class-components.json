@@ -67,7 +67,40 @@
       "defaultExport": "anonymous",
       "tsTypes": {},
       "var": {},
-      "relations": []
+      "relations": [
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:defineConfig",
+          "kind": "usage-call",
+          "line": 8,
+          "column": 15,
+          "data_json": {
+            "usageId": "dd419f9d0334d37d",
+            "filePath": "/eslint.config.js",
+            "line": 8,
+            "column": 15,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "defineConfig"
+          }
+        },
+        {
+          "from_id": "scope:module:/eslint.config.js",
+          "to_id": "symbol:import:/eslint.config.js:globalIgnores",
+          "kind": "usage-call",
+          "line": 9,
+          "column": 2,
+          "data_json": {
+            "usageId": "593c6e909092762b",
+            "filePath": "/eslint.config.js",
+            "line": 9,
+            "column": 2,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "displayLabel": "globalIgnores"
+          }
+        }
+      ]
     },
     "/src/main.tsx": {
       "path": "/src/main.tsx",
@@ -183,6 +216,22 @@
         }
       },
       "relations": [
+        {
+          "from_id": "scope:module:/src/main.tsx",
+          "to_id": "symbol:import:/src/main.tsx:createRoot",
+          "kind": "usage-call",
+          "line": 5,
+          "column": 0,
+          "data_json": {
+            "usageId": "9d9ca7102d5808c1",
+            "filePath": "/src/main.tsx",
+            "line": 5,
+            "column": 0,
+            "ownerId": "scope:module:/src/main.tsx",
+            "ownerKind": "module",
+            "displayLabel": "createRoot"
+          }
+        },
         {
           "from_id": "51d92d1c6d1f1871",
           "to_id": "symbol:import:/src/main.tsx:StrictMode",
@@ -607,7 +656,7 @@
           "kind": "component",
           "type": "class",
           "file": "/src/StaticComponents.tsx",
-          "hash": "4a98a90e8bc9f608",
+          "hash": "c5e91a7838a7ca54",
           "dependencies": {},
           "loc": {
             "line": 9,
@@ -700,7 +749,7 @@
               "kind": "method",
               "type": "function",
               "file": "/src/StaticComponents.tsx",
-              "hash": "14fdf58baf4ce247",
+              "hash": "59ab73455a63342a",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -724,7 +773,7 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/StaticComponents.tsx",
-                  "hash": "d9dd821ef9d4ab13",
+                  "hash": "904a109d3698b10a",
                   "dependencies": {
                     "e838f970512bd026": {
                       "id": "e838f970512bd026",
@@ -743,7 +792,133 @@
                     "line": 19,
                     "column": 6
                   },
-                  "render": null,
+                  "render": {
+                    "id": "/src/StaticComponents.tsx:div:19:6",
+                    "instanceId": "3183e848a9094f7c",
+                    "tag": "div",
+                    "dependencies": [
+                      {
+                        "id": "51db861cceddb843",
+                        "name": "className",
+                        "value": {
+                          "type": "literal-type",
+                          "literal": {
+                            "type": "string",
+                            "value": "modal"
+                          }
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 19,
+                      "column": 6
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {
+                      "25b93242080d9880": {
+                        "id": "67ab56c21d437e71",
+                        "instanceId": "25b93242080d9880",
+                        "tag": "StaticComponents.Header",
+                        "dependencies": [
+                          {
+                            "id": "df67c87f23fed77c",
+                            "name": "StaticComponents",
+                            "value": {
+                              "type": "ref",
+                              "refType": "qualified",
+                              "names": [
+                                "StaticComponents",
+                                "Header"
+                              ]
+                            },
+                            "valueId": "df67c87f23fed77c"
+                          },
+                          {
+                            "id": "96050a97f611a0d5",
+                            "name": "title",
+                            "value": {
+                              "type": "ref",
+                              "refType": "qualified",
+                              "names": [
+                                "this",
+                                "props",
+                                "title"
+                              ]
+                            }
+                          }
+                        ],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 20,
+                          "column": 8
+                        },
+                        "parentId": "3183e848a9094f7c",
+                        "renderIndex": 0,
+                        "kind": "jsx",
+                        "children": {}
+                      },
+                      "d09de9db795356ce": {
+                        "id": "f7066f914897672a",
+                        "instanceId": "d09de9db795356ce",
+                        "tag": "StaticComponents.Body",
+                        "dependencies": [
+                          {
+                            "id": "df67c87f23fed77c",
+                            "name": "StaticComponents",
+                            "value": {
+                              "type": "ref",
+                              "refType": "qualified",
+                              "names": [
+                                "StaticComponents",
+                                "Body"
+                              ]
+                            },
+                            "valueId": "df67c87f23fed77c"
+                          }
+                        ],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 21,
+                          "column": 8
+                        },
+                        "parentId": "3183e848a9094f7c",
+                        "renderIndex": 1,
+                        "kind": "jsx",
+                        "children": {}
+                      },
+                      "bd2be4b971a64ad2": {
+                        "id": "356f4e007a7b8c08",
+                        "instanceId": "bd2be4b971a64ad2",
+                        "tag": "StaticComponents.Footer",
+                        "dependencies": [
+                          {
+                            "id": "df67c87f23fed77c",
+                            "name": "StaticComponents",
+                            "value": {
+                              "type": "ref",
+                              "refType": "qualified",
+                              "names": [
+                                "StaticComponents",
+                                "Footer"
+                              ]
+                            },
+                            "valueId": "df67c87f23fed77c"
+                          }
+                        ],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 22,
+                          "column": 8
+                        },
+                        "parentId": "3183e848a9094f7c",
+                        "renderIndex": 2,
+                        "kind": "jsx",
+                        "children": {}
+                      }
+                    }
+                  },
                   "srcId": "/src/StaticComponents.tsx:div:19:6"
                 },
                 "e838f970512bd026": {
@@ -844,9 +1019,159 @@
           "superClass": {
             "name": "React.Component"
           },
+          "children": {
+            "3183e848a9094f7c": {
+              "id": "/src/StaticComponents.tsx:div:19:6",
+              "instanceId": "3183e848a9094f7c",
+              "tag": "div",
+              "dependencies": [
+                {
+                  "id": "51db861cceddb843",
+                  "name": "className",
+                  "value": {
+                    "type": "literal-type",
+                    "literal": {
+                      "type": "string",
+                      "value": "modal"
+                    }
+                  }
+                }
+              ],
+              "isDependency": false,
+              "loc": {
+                "line": 19,
+                "column": 6
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {
+                "25b93242080d9880": {
+                  "id": "67ab56c21d437e71",
+                  "instanceId": "25b93242080d9880",
+                  "tag": "StaticComponents.Header",
+                  "dependencies": [
+                    {
+                      "id": "df67c87f23fed77c",
+                      "name": "StaticComponents",
+                      "value": {
+                        "type": "ref",
+                        "refType": "qualified",
+                        "names": [
+                          "StaticComponents",
+                          "Header"
+                        ]
+                      },
+                      "valueId": "df67c87f23fed77c"
+                    },
+                    {
+                      "id": "96050a97f611a0d5",
+                      "name": "title",
+                      "value": {
+                        "type": "ref",
+                        "refType": "qualified",
+                        "names": [
+                          "this",
+                          "props",
+                          "title"
+                        ]
+                      }
+                    }
+                  ],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 20,
+                    "column": 8
+                  },
+                  "parentId": "3183e848a9094f7c",
+                  "renderIndex": 0,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "d09de9db795356ce": {
+                  "id": "f7066f914897672a",
+                  "instanceId": "d09de9db795356ce",
+                  "tag": "StaticComponents.Body",
+                  "dependencies": [
+                    {
+                      "id": "df67c87f23fed77c",
+                      "name": "StaticComponents",
+                      "value": {
+                        "type": "ref",
+                        "refType": "qualified",
+                        "names": [
+                          "StaticComponents",
+                          "Body"
+                        ]
+                      },
+                      "valueId": "df67c87f23fed77c"
+                    }
+                  ],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 21,
+                    "column": 8
+                  },
+                  "parentId": "3183e848a9094f7c",
+                  "renderIndex": 1,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "bd2be4b971a64ad2": {
+                  "id": "356f4e007a7b8c08",
+                  "instanceId": "bd2be4b971a64ad2",
+                  "tag": "StaticComponents.Footer",
+                  "dependencies": [
+                    {
+                      "id": "df67c87f23fed77c",
+                      "name": "StaticComponents",
+                      "value": {
+                        "type": "ref",
+                        "refType": "qualified",
+                        "names": [
+                          "StaticComponents",
+                          "Footer"
+                        ]
+                      },
+                      "valueId": "df67c87f23fed77c"
+                    }
+                  ],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 22,
+                    "column": 8
+                  },
+                  "parentId": "3183e848a9094f7c",
+                  "renderIndex": 2,
+                  "kind": "jsx",
+                  "children": {}
+                }
+              }
+            }
+          },
           "states": [],
           "refs": [],
-          "props": [],
+          "props": [
+            {
+              "name": "title",
+              "type": "any",
+              "kind": "prop",
+              "loc": {
+                "line": 20,
+                "column": 40
+              },
+              "id": "df67c87f23fed77c:prop:title"
+            },
+            {
+              "name": "children",
+              "type": "any",
+              "kind": "prop",
+              "loc": {
+                "line": 21,
+                "column": 32
+              },
+              "id": "df67c87f23fed77c:prop:children"
+            }
+          ],
           "propName": "this.props",
           "hooks": [],
           "effects": {},
@@ -855,6 +1180,72 @@
         }
       },
       "relations": [
+        {
+          "from_id": "df67c87f23fed77c",
+          "to_id": "67ab56c21d437e71",
+          "kind": "usage-read",
+          "line": 20,
+          "column": 8,
+          "data_json": null
+        },
+        {
+          "from_id": "df67c87f23fed77c:prop:title",
+          "to_id": "df67c87f23fed77c",
+          "kind": "usage-read",
+          "line": 20,
+          "column": 40,
+          "data_json": {
+            "usageId": "bc43c068c362f885",
+            "filePath": "/src/StaticComponents.tsx",
+            "line": 20,
+            "column": 40,
+            "ownerId": "df67c87f23fed77c",
+            "ownerKind": "component",
+            "accessPath": [
+              "title"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "title"
+          }
+        },
+        {
+          "from_id": "df67c87f23fed77c",
+          "to_id": "f7066f914897672a",
+          "kind": "usage-read",
+          "line": 21,
+          "column": 8,
+          "data_json": null
+        },
+        {
+          "from_id": "df67c87f23fed77c:prop:children",
+          "to_id": "df67c87f23fed77c",
+          "kind": "usage-read",
+          "line": 21,
+          "column": 32,
+          "data_json": {
+            "usageId": "ad805bee84ab2897",
+            "filePath": "/src/StaticComponents.tsx",
+            "line": 21,
+            "column": 32,
+            "ownerId": "df67c87f23fed77c",
+            "ownerKind": "component",
+            "accessPath": [
+              "children"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "children"
+          }
+        },
+        {
+          "from_id": "df67c87f23fed77c",
+          "to_id": "356f4e007a7b8c08",
+          "kind": "usage-read",
+          "line": 22,
+          "column": 8,
+          "data_json": null
+        },
         {
           "from_id": "symbol:import:/src/StaticComponents.tsx:React",
           "to_id": "f7066f914897672a",
@@ -1011,7 +1402,7 @@
           "kind": "component",
           "type": "class",
           "file": "/src/SimpleClass.tsx",
-          "hash": "1ee346e79158742e",
+          "hash": "7d2b6578223b3189",
           "dependencies": {},
           "loc": {
             "line": 11,
@@ -1201,7 +1592,7 @@
               "kind": "method",
               "type": "function",
               "file": "/src/SimpleClass.tsx",
-              "hash": "358ea4709f8b131d",
+              "hash": "f14eb7be4cfc10e6",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -1225,7 +1616,7 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/SimpleClass.tsx",
-                  "hash": "5724b61710daa515",
+                  "hash": "65b14dd3493c2c1f",
                   "dependencies": {
                     "96b3b35a05efa263": {
                       "id": "96b3b35a05efa263",
@@ -1240,7 +1631,76 @@
                     "line": 25,
                     "column": 6
                   },
-                  "render": null,
+                  "render": {
+                    "id": "/src/SimpleClass.tsx:div:25:6",
+                    "instanceId": "d452d9fbf824a272",
+                    "tag": "div",
+                    "dependencies": [
+                      {
+                        "id": "51db861cceddb843",
+                        "name": "className",
+                        "value": {
+                          "type": "literal-type",
+                          "literal": {
+                            "type": "string",
+                            "value": "simple-class"
+                          }
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 25,
+                      "column": 6
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {
+                      "7a766f069b1e1c14": {
+                        "id": "/src/SimpleClass.tsx:p:26:8",
+                        "instanceId": "7a766f069b1e1c14",
+                        "tag": "p",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 26,
+                          "column": 8
+                        },
+                        "parentId": "d452d9fbf824a272",
+                        "renderIndex": 0,
+                        "kind": "jsx",
+                        "children": {}
+                      },
+                      "642112bbdcfa591f": {
+                        "id": "/src/SimpleClass.tsx:button:27:8",
+                        "instanceId": "642112bbdcfa591f",
+                        "tag": "button",
+                        "dependencies": [
+                          {
+                            "id": "e67a7184a83a3fcb",
+                            "name": "onClick",
+                            "value": {
+                              "type": "ref",
+                              "refType": "qualified",
+                              "names": [
+                                "this",
+                                "increment"
+                              ]
+                            }
+                          }
+                        ],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 27,
+                          "column": 8
+                        },
+                        "parentId": "d452d9fbf824a272",
+                        "renderIndex": 1,
+                        "kind": "jsx",
+                        "children": {}
+                      }
+                    }
+                  },
                   "srcId": "/src/SimpleClass.tsx:div:25:6"
                 },
                 "96b3b35a05efa263": {
@@ -1317,6 +1777,78 @@
           "async": false,
           "superClass": {
             "name": "React.Component"
+          },
+          "children": {
+            "d452d9fbf824a272": {
+              "id": "/src/SimpleClass.tsx:div:25:6",
+              "instanceId": "d452d9fbf824a272",
+              "tag": "div",
+              "dependencies": [
+                {
+                  "id": "51db861cceddb843",
+                  "name": "className",
+                  "value": {
+                    "type": "literal-type",
+                    "literal": {
+                      "type": "string",
+                      "value": "simple-class"
+                    }
+                  }
+                }
+              ],
+              "isDependency": false,
+              "loc": {
+                "line": 25,
+                "column": 6
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {
+                "7a766f069b1e1c14": {
+                  "id": "/src/SimpleClass.tsx:p:26:8",
+                  "instanceId": "7a766f069b1e1c14",
+                  "tag": "p",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 26,
+                    "column": 8
+                  },
+                  "parentId": "d452d9fbf824a272",
+                  "renderIndex": 0,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "642112bbdcfa591f": {
+                  "id": "/src/SimpleClass.tsx:button:27:8",
+                  "instanceId": "642112bbdcfa591f",
+                  "tag": "button",
+                  "dependencies": [
+                    {
+                      "id": "e67a7184a83a3fcb",
+                      "name": "onClick",
+                      "value": {
+                        "type": "ref",
+                        "refType": "qualified",
+                        "names": [
+                          "this",
+                          "increment"
+                        ]
+                      }
+                    }
+                  ],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 27,
+                    "column": 8
+                  },
+                  "parentId": "d452d9fbf824a272",
+                  "renderIndex": 1,
+                  "kind": "jsx",
+                  "children": {}
+                }
+              }
+            }
           },
           "states": [
             "85f4419ef29e0cd2"
@@ -1581,7 +2113,7 @@
           "kind": "component",
           "type": "class",
           "file": "/src/NewFeatures.tsx",
-          "hash": "7f93255c1cb98ae2",
+          "hash": "406333921b8b667b",
           "dependencies": {},
           "loc": {
             "line": 3,
@@ -1698,7 +2230,7 @@
               "kind": "method",
               "type": "function",
               "file": "/src/NewFeatures.tsx",
-              "hash": "df5e258606768d80",
+              "hash": "4aaabdd84beb5ef0",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -1779,7 +2311,7 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/NewFeatures.tsx",
-                  "hash": "69fb0323e3b3695f",
+                  "hash": "7ad24111e9fd9d13",
                   "dependencies": {
                     "e8728de8a24d728": {
                       "id": "e8728de8a24d728",
@@ -1798,7 +2330,79 @@
                     "line": 19,
                     "column": 6
                   },
-                  "render": null,
+                  "render": {
+                    "id": "/src/NewFeatures.tsx:div:19:6",
+                    "instanceId": "7b60f29b71679350",
+                    "tag": "div",
+                    "dependencies": [
+                      {
+                        "id": "abce141911553a78",
+                        "name": "ref",
+                        "value": {
+                          "type": "ref",
+                          "refType": "qualified",
+                          "names": [
+                            "this",
+                            "myRef"
+                          ]
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 19,
+                      "column": 6
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {
+                      "e73e804c392778bd": {
+                        "id": "/src/NewFeatures.tsx:h1:20:8",
+                        "instanceId": "e73e804c392778bd",
+                        "tag": "h1",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 20,
+                          "column": 8
+                        },
+                        "parentId": "7b60f29b71679350",
+                        "renderIndex": 0,
+                        "kind": "jsx",
+                        "children": {}
+                      },
+                      "a04cdd70b36c56fe": {
+                        "id": "/src/NewFeatures.tsx:p:21:8",
+                        "instanceId": "a04cdd70b36c56fe",
+                        "tag": "p",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 21,
+                          "column": 8
+                        },
+                        "parentId": "7b60f29b71679350",
+                        "renderIndex": 1,
+                        "kind": "jsx",
+                        "children": {}
+                      },
+                      "dd6fe1872e4a5fff": {
+                        "id": "/src/NewFeatures.tsx:p:22:8",
+                        "instanceId": "dd6fe1872e4a5fff",
+                        "tag": "p",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 22,
+                          "column": 8
+                        },
+                        "parentId": "7b60f29b71679350",
+                        "renderIndex": 2,
+                        "kind": "jsx",
+                        "children": {}
+                      }
+                    }
+                  },
                   "srcId": "/src/NewFeatures.tsx:div:19:6"
                 },
                 "e8728de8a24d728": {
@@ -1904,9 +2508,105 @@
           "superClass": {
             "name": "React.Component"
           },
+          "children": {
+            "7b60f29b71679350": {
+              "id": "/src/NewFeatures.tsx:div:19:6",
+              "instanceId": "7b60f29b71679350",
+              "tag": "div",
+              "dependencies": [
+                {
+                  "id": "abce141911553a78",
+                  "name": "ref",
+                  "value": {
+                    "type": "ref",
+                    "refType": "qualified",
+                    "names": [
+                      "this",
+                      "myRef"
+                    ]
+                  }
+                }
+              ],
+              "isDependency": false,
+              "loc": {
+                "line": 19,
+                "column": 6
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {
+                "e73e804c392778bd": {
+                  "id": "/src/NewFeatures.tsx:h1:20:8",
+                  "instanceId": "e73e804c392778bd",
+                  "tag": "h1",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 20,
+                    "column": 8
+                  },
+                  "parentId": "7b60f29b71679350",
+                  "renderIndex": 0,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "a04cdd70b36c56fe": {
+                  "id": "/src/NewFeatures.tsx:p:21:8",
+                  "instanceId": "a04cdd70b36c56fe",
+                  "tag": "p",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 21,
+                    "column": 8
+                  },
+                  "parentId": "7b60f29b71679350",
+                  "renderIndex": 1,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "dd6fe1872e4a5fff": {
+                  "id": "/src/NewFeatures.tsx:p:22:8",
+                  "instanceId": "dd6fe1872e4a5fff",
+                  "tag": "p",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 22,
+                    "column": 8
+                  },
+                  "parentId": "7b60f29b71679350",
+                  "renderIndex": 2,
+                  "kind": "jsx",
+                  "children": {}
+                }
+              }
+            }
+          },
           "states": [],
           "refs": [],
-          "props": [],
+          "props": [
+            {
+              "name": "title",
+              "type": "any",
+              "kind": "prop",
+              "loc": {
+                "line": 7,
+                "column": 27
+              },
+              "id": "159c25777cb32c5c:prop:title"
+            },
+            {
+              "name": "count",
+              "type": "any",
+              "kind": "prop",
+              "loc": {
+                "line": 11,
+                "column": 8
+              },
+              "id": "159c25777cb32c5c:prop:count"
+            }
+          ],
           "propName": "this.props",
           "hooks": [],
           "effects": {
@@ -1970,6 +2670,69 @@
         }
       ],
       "relations": [
+        {
+          "from_id": "159c25777cb32c5c:prop:title",
+          "to_id": "159c25777cb32c5c",
+          "kind": "usage-read",
+          "line": 7,
+          "column": 27,
+          "data_json": {
+            "usageId": "5d9848d5e7a99c2e",
+            "filePath": "/src/NewFeatures.tsx",
+            "line": 7,
+            "column": 27,
+            "ownerId": "159c25777cb32c5c",
+            "ownerKind": "component",
+            "accessPath": [
+              "title"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "title"
+          }
+        },
+        {
+          "from_id": "159c25777cb32c5c:prop:count",
+          "to_id": "159c25777cb32c5c",
+          "kind": "usage-read",
+          "line": 11,
+          "column": 8,
+          "data_json": {
+            "usageId": "e1c8bffcfc9a63ee",
+            "filePath": "/src/NewFeatures.tsx",
+            "line": 11,
+            "column": 8,
+            "ownerId": "159c25777cb32c5c",
+            "ownerKind": "component",
+            "accessPath": [
+              "count"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "count"
+          }
+        },
+        {
+          "from_id": "159c25777cb32c5c:prop:title",
+          "to_id": "159c25777cb32c5c",
+          "kind": "usage-read",
+          "line": 22,
+          "column": 19,
+          "data_json": {
+            "usageId": "a46819b485e50f21",
+            "filePath": "/src/NewFeatures.tsx",
+            "line": 22,
+            "column": 19,
+            "ownerId": "159c25777cb32c5c",
+            "ownerKind": "component",
+            "accessPath": [
+              "title"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "title"
+          }
+        },
         {
           "from_id": "symbol:import:/src/NewFeatures.tsx:React",
           "to_id": "159c25777cb32c5c",
@@ -2122,7 +2885,7 @@
           "kind": "component",
           "type": "class",
           "file": "/src/NestedRender.tsx",
-          "hash": "3424f45588a6b7df",
+          "hash": "7e7dbcb558d3eb5e",
           "dependencies": {},
           "loc": {
             "line": 3,
@@ -2350,7 +3113,7 @@
               "kind": "method",
               "type": "function",
               "file": "/src/NestedRender.tsx",
-              "hash": "37bf64522b3917d1",
+              "hash": "e49c3a13c150dcc8",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -2397,7 +3160,7 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/NestedRender.tsx",
-                  "hash": "599967cc1940f78f",
+                  "hash": "f1107a200330acdd",
                   "dependencies": {
                     "9a66fb36be76eb73": {
                       "id": "9a66fb36be76eb73",
@@ -2408,7 +3171,64 @@
                     "line": 19,
                     "column": 6
                   },
-                  "render": null,
+                  "render": {
+                    "id": "/src/NestedRender.tsx:div:19:6",
+                    "instanceId": "1ab41843732e3601",
+                    "tag": "div",
+                    "dependencies": [
+                      {
+                        "id": "51db861cceddb843",
+                        "name": "className",
+                        "value": {
+                          "type": "literal-type",
+                          "literal": {
+                            "type": "string",
+                            "value": "nested-render"
+                          }
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 19,
+                      "column": 6
+                    },
+                    "renderIndex": 2,
+                    "kind": "jsx",
+                    "children": {
+                      "db6ce774b6e4eaea": {
+                        "id": "/src/NestedRender.tsx:ul:21:8",
+                        "instanceId": "db6ce774b6e4eaea",
+                        "tag": "ul",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 21,
+                          "column": 8
+                        },
+                        "parentId": "1ab41843732e3601",
+                        "renderIndex": 0,
+                        "kind": "jsx",
+                        "children": {
+                          "420ef52ceb818c1": {
+                            "id": "/src/NestedRender.tsx:Loop:21:13",
+                            "instanceId": "420ef52ceb818c1",
+                            "tag": "Loop",
+                            "dependencies": [],
+                            "isDependency": false,
+                            "loc": {
+                              "line": 21,
+                              "column": 13
+                            },
+                            "parentId": "db6ce774b6e4eaea",
+                            "renderIndex": 0,
+                            "kind": "loop",
+                            "children": {}
+                          }
+                        }
+                      }
+                    }
+                  },
                   "srcId": "/src/NestedRender.tsx:div:19:6"
                 },
                 "9a66fb36be76eb73": {
@@ -2557,6 +3377,64 @@
               "renderIndex": 1,
               "kind": "jsx",
               "children": {}
+            },
+            "1ab41843732e3601": {
+              "id": "/src/NestedRender.tsx:div:19:6",
+              "instanceId": "1ab41843732e3601",
+              "tag": "div",
+              "dependencies": [
+                {
+                  "id": "51db861cceddb843",
+                  "name": "className",
+                  "value": {
+                    "type": "literal-type",
+                    "literal": {
+                      "type": "string",
+                      "value": "nested-render"
+                    }
+                  }
+                }
+              ],
+              "isDependency": false,
+              "loc": {
+                "line": 19,
+                "column": 6
+              },
+              "renderIndex": 2,
+              "kind": "jsx",
+              "children": {
+                "db6ce774b6e4eaea": {
+                  "id": "/src/NestedRender.tsx:ul:21:8",
+                  "instanceId": "db6ce774b6e4eaea",
+                  "tag": "ul",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 21,
+                    "column": 8
+                  },
+                  "parentId": "1ab41843732e3601",
+                  "renderIndex": 0,
+                  "kind": "jsx",
+                  "children": {
+                    "420ef52ceb818c1": {
+                      "id": "/src/NestedRender.tsx:Loop:21:13",
+                      "instanceId": "420ef52ceb818c1",
+                      "tag": "Loop",
+                      "dependencies": [],
+                      "isDependency": false,
+                      "loc": {
+                        "line": 21,
+                        "column": 13
+                      },
+                      "parentId": "db6ce774b6e4eaea",
+                      "renderIndex": 0,
+                      "kind": "loop",
+                      "children": {}
+                    }
+                  }
+                }
+              }
             }
           },
           "states": [],
@@ -2695,7 +3573,7 @@
           "kind": "component",
           "type": "class",
           "file": "/src/ArrowRender.tsx",
-          "hash": "d594d3db986ee0de",
+          "hash": "1885de9a9f6f7d5e",
           "dependencies": {},
           "loc": {
             "line": 3,
@@ -2794,7 +3672,7 @@
               "kind": "normal",
               "type": "function",
               "file": "/src/ArrowRender.tsx",
-              "hash": "20c549b169eb38ad",
+              "hash": "e03b81571ac5bda3",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -2816,7 +3694,7 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/ArrowRender.tsx",
-                  "hash": "a44c03af34bc24f4",
+                  "hash": "518996fa689e8059",
                   "dependencies": {
                     "1458a754b6727f0": {
                       "id": "1458a754b6727f0",
@@ -2831,7 +3709,63 @@
                     "line": 8,
                     "column": 6
                   },
-                  "render": null,
+                  "render": {
+                    "id": "/src/ArrowRender.tsx:div:8:6",
+                    "instanceId": "3e9d237d84de4268",
+                    "tag": "div",
+                    "dependencies": [
+                      {
+                        "id": "51db861cceddb843",
+                        "name": "className",
+                        "value": {
+                          "type": "literal-type",
+                          "literal": {
+                            "type": "string",
+                            "value": "arrow-render"
+                          }
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 8,
+                      "column": 6
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {
+                      "21e3a8759ef3ed07": {
+                        "id": "/src/ArrowRender.tsx:p:9:8",
+                        "instanceId": "21e3a8759ef3ed07",
+                        "tag": "p",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 9,
+                          "column": 8
+                        },
+                        "parentId": "3e9d237d84de4268",
+                        "renderIndex": 0,
+                        "kind": "jsx",
+                        "children": {}
+                      },
+                      "f8514aa002bf6d8e": {
+                        "id": "/src/ArrowRender.tsx:span:10:8",
+                        "instanceId": "f8514aa002bf6d8e",
+                        "tag": "span",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 10,
+                          "column": 8
+                        },
+                        "parentId": "3e9d237d84de4268",
+                        "renderIndex": 1,
+                        "kind": "jsx",
+                        "children": {}
+                      }
+                    }
+                  },
                   "srcId": "/src/ArrowRender.tsx:div:8:6"
                 },
                 "1458a754b6727f0": {
@@ -2907,6 +3841,65 @@
           "async": false,
           "superClass": {
             "name": "React.Component"
+          },
+          "children": {
+            "3e9d237d84de4268": {
+              "id": "/src/ArrowRender.tsx:div:8:6",
+              "instanceId": "3e9d237d84de4268",
+              "tag": "div",
+              "dependencies": [
+                {
+                  "id": "51db861cceddb843",
+                  "name": "className",
+                  "value": {
+                    "type": "literal-type",
+                    "literal": {
+                      "type": "string",
+                      "value": "arrow-render"
+                    }
+                  }
+                }
+              ],
+              "isDependency": false,
+              "loc": {
+                "line": 8,
+                "column": 6
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {
+                "21e3a8759ef3ed07": {
+                  "id": "/src/ArrowRender.tsx:p:9:8",
+                  "instanceId": "21e3a8759ef3ed07",
+                  "tag": "p",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 9,
+                    "column": 8
+                  },
+                  "parentId": "3e9d237d84de4268",
+                  "renderIndex": 0,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "f8514aa002bf6d8e": {
+                  "id": "/src/ArrowRender.tsx:span:10:8",
+                  "instanceId": "f8514aa002bf6d8e",
+                  "tag": "span",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 10,
+                    "column": 8
+                  },
+                  "parentId": "3e9d237d84de4268",
+                  "renderIndex": 1,
+                  "kind": "jsx",
+                  "children": {}
+                }
+              }
+            }
           },
           "states": [
             "629ed3470c7e54ab"
@@ -3766,6 +4759,21 @@
       "label": "render"
     },
     {
+      "from": "67ab56c21d437e71",
+      "to": "df67c87f23fed77c",
+      "label": "render"
+    },
+    {
+      "from": "f7066f914897672a",
+      "to": "df67c87f23fed77c",
+      "label": "render"
+    },
+    {
+      "from": "356f4e007a7b8c08",
+      "to": "df67c87f23fed77c",
+      "label": "render"
+    },
+    {
       "from": "df67c87f23fed77c",
       "to": "e838f970512bd026",
       "label": "render"
@@ -3833,6 +4841,11 @@
     {
       "from": "f6e530a81c178cd2",
       "to": "4bde3afb610c72eb",
+      "label": "render"
+    },
+    {
+      "from": "/src/NestedRender.tsx:Loop:21:13",
+      "to": "f6e530a81c178cd2",
       "label": "render"
     },
     {
