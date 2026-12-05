@@ -169,6 +169,18 @@ export function returnJSX(node: Node): boolean {
     if (n.type === "LogicalExpression") {
       return isJSX(n.right);
     }
+    // A component that renders through a portal still returns a React node;
+    // `createPortal(children, node)` is the JSX-equivalent final expression.
+    if (n.type === "CallExpression") {
+      const callee = n.callee;
+      if (t.isIdentifier(callee)) {
+        return callee.name === "createPortal";
+      }
+      if (t.isMemberExpression(callee)) {
+        return t.isIdentifier(callee.property) &&
+          callee.property.name === "createPortal";
+      }
+    }
     return false;
   };
 

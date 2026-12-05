@@ -323,6 +323,26 @@ function getDisplayLabel(
   return localName;
 }
 
+/**
+ * `get_symbol_info` matches usages by displayLabel, so a member read on a
+ * module-scope symbol (`StackingOrder.FOCUSED`) must carry the base name
+ * rather than `StackingOrder.FOCUSED`. Prop and local-object reads keep the
+ * full path, which is what field-level queries depend on.
+ */
+function getMemberReadLabel(
+  fileDb: import("../db/fileDB.ts").File,
+  localName: string,
+  targetId: string,
+): string | null {
+  if (targetId.startsWith("symbol:import:")) {
+    return getDisplayLabel(fileDb, localName, targetId);
+  }
+  if (fileDb.getVariableID(localName) === targetId) {
+    return localName;
+  }
+  return null;
+}
+
 function resolveMemberTarget(
   member: t.MemberExpression | t.OptionalMemberExpression,
   path: traverse.NodePath,
@@ -728,7 +748,9 @@ export function createUsageCollector(
           isOptional: memberData.isOptional,
           isComputed: memberData.isComputed,
           hiddenIntermediate: target.hiddenIntermediate,
-          displayLabel: [displayLabel, ...memberData.accessPath].join("."),
+          displayLabel:
+            getMemberReadLabel(fileDb, path.node.name, target.id) ??
+            [displayLabel, ...memberData.accessPath].join("."),
         });
         return;
       }
@@ -751,7 +773,9 @@ export function createUsageCollector(
           isOptional: memberData.isOptional,
           isComputed: memberData.isComputed,
           hiddenIntermediate: target.hiddenIntermediate,
-          displayLabel: [displayLabel, ...memberData.accessPath].join("."),
+          displayLabel:
+            getMemberReadLabel(fileDb, path.node.name, target.id) ??
+            [displayLabel, ...memberData.accessPath].join("."),
         });
         return;
       }
@@ -813,6 +837,37 @@ export function createUsageCollector(
         hiddenIntermediate: target.hiddenIntermediate,
         displayLabel: callee.name,
       });
+  };
+
+  // `export { Foo } from "./foo"` has no referenced identifier, but the barrel
+  // file does reference the imported binding: `get_symbol_info` impact sets
+  // must include re-export files (e.g. a constants/ barrel).
+  const handleReExport = (
+    path: traverse.NodePath<t.ExportNamedDeclaration>,
+  ) => {
+    if (!path.node.source) return;
+
+    for (const spec of path.node.specifiers) {
+      if (!t.isExportSpecifier(spec)) continue;
+      const exported = spec.exported;
+      if (!t.isIdentifier(exported)) continue;
+
+      // A renamed default export is the definition of the public name
+      // (`export { default as Foo }`); a named pass-through (`export { Foo }`)
+      // is ordinary barrel plumbing and would add the root index as a usage.
+      if (!t.isIdentifier(spec.local) || spec.local.name !== "default") continue;
+
+      const localName = exported.name;
+      if (!fileDb.import.has(localName)) continue;
+
+      const loc = getStartLoc(exported);
+      if (!loc) continue;
+
+      const targetId = `symbol:import:${fileName}:${localName}`;
+      emitRelation("usage-read", targetId, moduleOwner.id, loc, moduleOwner, {
+        displayLabel: getDisplayLabel(fileDb, localName, targetId),
+      });
+    }
   };
 
   const handleAssignment = (
@@ -902,6 +957,9 @@ export function createUsageCollector(
     UpdateExpression(path: traverse.NodePath) {
       pending.push(path);
     },
+    ExportNamedDeclaration(path: traverse.NodePath) {
+      pending.push(path);
+    },
   };
 
   const flush = () => {
@@ -920,6 +978,8 @@ export function createUsageCollector(
         handleAssignment(path);
       } else if (path.isUpdateExpression()) {
         handleUpdate(path);
+      } else if (path.isExportNamedDeclaration()) {
+        handleReExport(path);
       }
     }
     pending.length = 0;

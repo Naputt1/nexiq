@@ -281,4 +281,101 @@ describe("usage extraction", () => {
       if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
     }
   });
+
+  it("records member reads on imports and module-scope constants by base name", async () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "nexiq-usage-test-5-"),
+    );
+    const pkgJsonPath = path.resolve(tempDir, "package.json");
+    fs.writeFileSync(
+      pkgJsonPath,
+      JSON.stringify({ name: "usage-test-5", version: "1.0.0" }),
+    );
+
+    const fileName = "UsageMemberReadTest.jsx";
+    const filePath = path.resolve(tempDir, fileName);
+
+    const source = [
+      'import { StackingOrder } from "./constants";',
+      "",
+      'export { default as StackingOrder } from "./constants";',
+      "",
+      "const LocalOrder = { TOP: 1 };",
+      "",
+      "export function Panel() {",
+      "  const local = { z: 3 };",
+      "  const overlay = StackingOrder.OVERLAY;",
+      "  const top = LocalOrder.TOP;",
+      "  return <div style={{ zIndex: overlay + top + local.z }} />;",
+      "}",
+      "",
+    ].join("\n");
+    fs.writeFileSync(filePath, source);
+
+    try {
+      const packageJson = new PackageJson(tempDir);
+      const graph = await analyzeFiles(tempDir, null, [fileName], packageJson);
+
+      const file = graph.files[`/${fileName}`];
+      expect(file?.relations).toBeDefined();
+
+      const importedMember = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-read" &&
+          relation.line === 9 &&
+          relation.from_id ===
+            `symbol:import:/${fileName}:StackingOrder` &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "displayLabel" in relation.data_json &&
+          relation.data_json.displayLabel === "StackingOrder",
+      );
+      expect(importedMember).toBeDefined();
+      expect(importedMember?.data_json).toMatchObject({
+        accessPath: ["OVERLAY"],
+      });
+
+      const reExportRead = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-read" &&
+          relation.from_id ===
+            `symbol:import:/${fileName}:StackingOrder` &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "ownerKind" in relation.data_json &&
+          relation.data_json.ownerKind === "module" &&
+          relation.data_json.displayLabel === "StackingOrder",
+      );
+      expect(reExportRead).toBeDefined();
+      expect(reExportRead?.line).toBe(3);
+
+      const moduleMember = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-read" &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "displayLabel" in relation.data_json &&
+          relation.data_json.displayLabel === "LocalOrder",
+      );
+      expect(moduleMember).toBeDefined();
+      expect(moduleMember?.data_json).toMatchObject({
+        accessPath: ["TOP"],
+      });
+
+      // Local object reads stay field-qualified for field-level queries.
+      const localMember = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-read" &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "displayLabel" in relation.data_json &&
+          relation.data_json.displayLabel === "local.z",
+      );
+      expect(localMember).toBeDefined();
+    } finally {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      if (fs.existsSync(pkgJsonPath)) fs.unlinkSync(pkgJsonPath);
+      if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
+    }
+  });
 });
