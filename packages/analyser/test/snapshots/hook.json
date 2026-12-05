@@ -99,6 +99,116 @@
             "ownerKind": "module",
             "displayLabel": "globalIgnores"
           }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:js",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 13,
+          "column": 6,
+          "data_json": {
+            "usageId": "2db0d3f8aa5bcc08",
+            "filePath": "/eslint.config.js",
+            "line": 13,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "recommended"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "js.configs.recommended"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:tseslint",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 14,
+          "column": 6,
+          "data_json": {
+            "usageId": "b1d48d0898b1360b",
+            "filePath": "/eslint.config.js",
+            "line": 14,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "recommended"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "tseslint.configs.recommended"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:reactHooks",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 15,
+          "column": 6,
+          "data_json": {
+            "usageId": "6e20074bba47f41f",
+            "filePath": "/eslint.config.js",
+            "line": 15,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "flat",
+              "recommended"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "reactHooks.configs.flat.recommended"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:reactRefresh",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 16,
+          "column": 6,
+          "data_json": {
+            "usageId": "be30bb43927e8508",
+            "filePath": "/eslint.config.js",
+            "line": 16,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "vite"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "reactRefresh.configs.vite"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:globals",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 20,
+          "column": 15,
+          "data_json": {
+            "usageId": "10735967364fdad3",
+            "filePath": "/eslint.config.js",
+            "line": 20,
+            "column": 15,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "browser"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "globals.browser"
+          }
         }
       ]
     },
@@ -1099,13 +1209,13 @@
           "line": 9,
           "column": 13,
           "data_json": {
-            "usageId": "85b68a8cb1718f76",
+            "usageId": "add2423d28899da",
             "filePath": "/src/various-imports.tsx",
             "line": 9,
             "column": 13,
             "ownerId": "65338fa51b33f878:memo:m1",
             "ownerKind": "memo",
-            "displayLabel": "myMemo"
+            "displayLabel": "useMemo"
           }
         },
         {

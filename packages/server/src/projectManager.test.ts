@@ -1065,6 +1065,175 @@ describe("ProjectManager", () => {
         },
       ]);
     });
+
+    it("collects expression-position references to imported symbols", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("FROM symbols s")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("uc.kind = 'usage-call'")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("ur.kind = 'usage-read'")) {
+          s.all.mockReturnValue([
+            {
+              line: 459,
+              column: 24,
+              data_json: JSON.stringify({
+                displayLabel: "NotifyConfirmModal",
+                ownerKind: "normal",
+                filePath: "/src/comment.tsx",
+              }),
+              file: "/src/comment.tsx",
+            },
+            {
+              line: 459,
+              column: 24,
+              data_json: JSON.stringify({
+                displayLabel: "NotifyConfirmModal",
+                ownerKind: "normal",
+                filePath: "/src/comment.tsx",
+              }),
+              file: "/src/comment.tsx",
+            },
+            {
+              line: 7,
+              column: 15,
+              data_json: JSON.stringify({
+                displayLabel: "NotifyConfirmModal",
+                ownerKind: "module",
+                filePath: "/src/notify/index.ts",
+              }),
+              file: "/src/notify/index.ts",
+            },
+          ]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const results = await projectManager.findSymbol(
+        projectPath,
+        "NotifyConfirmModal",
+        undefined,
+        true,
+        false,
+        true,
+      );
+
+      expect(results.definitions).toHaveLength(0);
+      expect(results.externalUsages).toEqual([
+        {
+          kind: "reference",
+          name: "NotifyConfirmModal",
+          file: "/src/comment.tsx",
+          loc: { line: 459, column: 24 },
+          in: "normal",
+        },
+        {
+          kind: "reference",
+          name: "NotifyConfirmModal",
+          file: "/src/notify/index.ts",
+          loc: { line: 7, column: 15 },
+          in: "module",
+        },
+      ]);
+    });
+
+    it("includes wrapper usages, tests and the definition in an impact set", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("usage-family")) {
+          s.all.mockReturnValue([
+            { name: "ConfirmModalRedux" },
+            { name: "NotifyConfirmModal" },
+          ]);
+        } else if (sql.includes("FROM symbols s")) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-confirm",
+              entity_id: "ent-confirm",
+              name: "ConfirmModal",
+              kind: "component",
+              type: "component",
+              file: "/src/confirm_modal.tsx",
+              line: 10,
+              column: 1,
+              data_json: null,
+            },
+          ]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([
+            {
+              line: 20,
+              column: 5,
+              data_json: JSON.stringify({ displayLabel: "ConfirmModal" }),
+              in_name: "TeamDetails",
+              file: "/src/team_details.tsx",
+            },
+            {
+              line: 30,
+              column: 5,
+              data_json: JSON.stringify({ displayLabel: "ConfirmModalRedux" }),
+              in_name: "NotifyConfirmModal",
+              file: "/src/notify_confirm_modal.tsx",
+            },
+            {
+              line: 40,
+              column: 5,
+              data_json: JSON.stringify({ displayLabel: "ConfirmModal" }),
+              in_name: "test",
+              file: "/src/confirm_modal.test.tsx",
+            },
+          ]);
+        } else if (sql.includes("uc.kind = 'usage-call'")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("ur.kind = 'usage-read'")) {
+          s.all.mockReturnValue([]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const results = await projectManager.findSymbol(
+        projectPath,
+        "ConfirmModal",
+        undefined,
+        true,
+        false,
+        true,
+        ["**/*.test.*", "**/node_modules/**"],
+      );
+
+      expect(results.externalUsages).toEqual([
+        {
+          kind: "render",
+          name: "ConfirmModal",
+          file: "/src/team_details.tsx",
+          loc: { line: 20, column: 5 },
+          in: "TeamDetails",
+        },
+        {
+          kind: "render",
+          name: "ConfirmModalRedux",
+          file: "/src/notify_confirm_modal.tsx",
+          loc: { line: 30, column: 5 },
+          in: "NotifyConfirmModal",
+        },
+        {
+          kind: "render",
+          name: "ConfirmModal",
+          file: "/src/confirm_modal.test.tsx",
+          loc: { line: 40, column: 5 },
+          in: "test",
+        },
+        {
+          kind: "definition",
+          name: "ConfirmModal",
+          file: "/src/confirm_modal.tsx",
+          loc: { line: 10, column: 1 },
+        },
+      ]);
+    });
   });
 
   describe("trace_data_flow", () => {
@@ -1327,6 +1496,81 @@ describe("ProjectManager", () => {
       expect(result.renderedBy).toEqual([
         { id: "ent-home", name: "Home", file: "/src/Home.tsx" },
         { id: "ent-root", name: "Root", file: "/src/index.tsx" },
+      ]);
+    });
+
+    it("unions render relations with usage renderers for root components", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-ext",
+              entity_id: "ent-ext",
+              name: "ExternalLink",
+              file: "/src/external_link/index.tsx",
+            },
+          ]);
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-ext", name: "ExternalLink" });
+        } else if (sql.includes("FROM renders r")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockReturnValue([
+            {
+              id: "ent-resolved",
+              name: "ResolvedParent",
+              file: "/src/resolved_parent.tsx",
+            },
+          ]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([
+            { from_id: "o1", file: "/src/usage_parent.tsx" },
+            { from_id: "o2", file: "/src/module_config.tsx" },
+          ]);
+        } else if (sql.includes("WITH RECURSIVE ancestry")) {
+          s.get.mockImplementation((ownerId: string) => {
+            if (ownerId === "o1") {
+              return {
+                id: "ent-usage",
+                name: "UsageParent",
+                file: "/src/usage_parent.tsx",
+              };
+            }
+            return undefined;
+          });
+        }
+        return s as unknown as Database.Statement;
+      });
+      await projectManager.openProject(projectPath);
+
+      const result = (await projectManager.getComponentHierarchy(
+        projectPath,
+        "ExternalLink",
+      )) as {
+        component: string;
+        renderedBy: { id: string; name: string; file: string }[];
+      };
+
+      expect(result.renderedBy).toEqual([
+        {
+          id: "ent-resolved",
+          name: "ResolvedParent",
+          file: "/src/resolved_parent.tsx",
+        },
+        {
+          id: "ent-usage",
+          name: "UsageParent",
+          file: "/src/usage_parent.tsx",
+        },
+        {
+          id: "file:/src/module_config.tsx",
+          name: "module",
+          file: "/src/module_config.tsx",
+        },
       ]);
     });
 

@@ -154,6 +154,42 @@ function getOwnerVariable(
   return fileDb.getHookInfoFromLoc(fallbackLoc);
 }
 
+/**
+ * `getOwnerVariable` returns a synthetic `attribute` owner for JSX passed
+ * through a prop (`label={<Child />}`, `values={{link: () => <Child />}}`).
+ * That id is never persisted as an entity, so a render relation written
+ * against it cannot be tied back to the component. Resolve the nearest
+ * component/hook declaration instead for render-call ownership.
+ */
+function getEnclosingReactOwner(
+  path: traverse.NodePath,
+  fileDb: import("../db/fileDB.ts").File,
+): Variable | undefined {
+  for (const candidate of path.getAncestry()) {
+    let loc: VariableLoc | null = null;
+    if (candidate.isVariableDeclarator()) {
+      loc = getStartLoc(candidate.node.id);
+    } else if (candidate.isFunctionDeclaration() && candidate.node.id) {
+      loc = getStartLoc(candidate.node.id);
+    } else if (
+      candidate.isClassMethod() ||
+      candidate.isClassPrivateMethod() ||
+      candidate.isClassProperty() ||
+      candidate.isClassPrivateProperty()
+    ) {
+      loc = getStartLoc(candidate.node.key);
+    } else if (candidate.isClassDeclaration() && candidate.node.id) {
+      loc = getStartLoc(candidate.node.id);
+    }
+    if (!loc) continue;
+    const owner = fileDb.getVariable(loc);
+    if (owner && (isComponentVariable(owner) || isHookVariable(owner))) {
+      return owner;
+    }
+  }
+  return undefined;
+}
+
 function findReactStateTarget(owner: Variable | undefined, name: string) {
   let current: Variable | Scope | undefined = owner;
   while (current) {
@@ -265,6 +301,26 @@ function resolveIdentifierTarget(
   const id = fileDb.getReferenceId(name, loc);
   if (!id) return null;
   return { id, hiddenIntermediate: undefined };
+}
+
+/**
+ * `get_symbol_info` matches usages by their displayLabel, so a named import
+ * that is aliased locally (`import {ExternalLink as ExtLink}`) must keep the
+ * exported name: the JSX tag and the expression reference both use `ExtLink`,
+ * but the component is indexed as `ExternalLink`. Default imports carry no
+ * separate imported name, so the local name is already the exported name.
+ */
+function getDisplayLabel(
+  fileDb: import("../db/fileDB.ts").File,
+  localName: string,
+  targetId: string,
+): string {
+  if (!targetId.startsWith("symbol:import:")) return localName;
+  const importInfo = fileDb.import.get(localName);
+  if (importInfo?.type === "named" && importInfo.importedName) {
+    return importInfo.importedName;
+  }
+  return localName;
 }
 
 function resolveMemberTarget(
@@ -470,7 +526,7 @@ export function createUsageCollector(
       if (!target || !target.id.startsWith("symbol:import:")) return;
       emitRelation("usage-call", moduleOwner.id, target.id, loc, moduleOwner, {
         hiddenIntermediate: target.hiddenIntermediate,
-        displayLabel: callee.name,
+        displayLabel: getDisplayLabel(fileDb, callee.name, target.id),
       });
       return;
     }
@@ -480,7 +536,7 @@ export function createUsageCollector(
       if (!target || target.id === owner.id) return;
       emitRelation("usage-call", owner.id, target.id, loc, owner, {
         hiddenIntermediate: target.hiddenIntermediate,
-        displayLabel: callee.name,
+        displayLabel: getDisplayLabel(fileDb, callee.name, target.id),
       });
       return;
     }
@@ -630,19 +686,31 @@ export function createUsageCollector(
       if (!loc) return;
 
       const owner = getOwnerVariable(path, fileDb);
-      if (!owner) return;
+      const isModuleLevelImport =
+        !owner && fileDb.import.has(path.node.name);
+      if (!owner && !isModuleLevelImport) return;
 
+      // Module-level references (`export default ImportedName`) have no
+      // enclosing variable; attribute them to the module scope so re-export
+      // files still count as usages of the imported binding.
+      const effectiveOwner = owner ?? moduleOwner;
       const target = resolveIdentifierTarget(
         fileDb,
-        owner,
+        effectiveOwner,
         path.node.name,
         loc,
       );
-      if (!target || target.id === owner.id) return;
+      if (!target || target.id === effectiveOwner.id) return;
+      if (!owner && !target.id.startsWith("symbol:import:")) return;
 
-      const ownerTargetId = isJSXVariable(owner)
-        ? owner.srcId || owner.id
-        : owner.id;
+      const ownerTargetId = isJSXVariable(effectiveOwner)
+        ? effectiveOwner.srcId || effectiveOwner.id
+        : effectiveOwner.id;
+      const displayLabel = getDisplayLabel(
+        fileDb,
+        path.node.name,
+        target.id,
+      );
 
       const parent = path.parentPath;
       if (parent.isMemberExpression() && parent.get("object") === path) {
@@ -655,12 +723,12 @@ export function createUsageCollector(
           topMember = topMember.parentPath;
         }
         const memberData = getMemberAccessPath(topMember.node);
-        emitRelation("usage-read", target.id, ownerTargetId, loc, owner, {
+        emitRelation("usage-read", target.id, ownerTargetId, loc, effectiveOwner, {
           accessPath: memberData.accessPath,
           isOptional: memberData.isOptional,
           isComputed: memberData.isComputed,
           hiddenIntermediate: target.hiddenIntermediate,
-          displayLabel: [path.node.name, ...memberData.accessPath].join("."),
+          displayLabel: [displayLabel, ...memberData.accessPath].join("."),
         });
         return;
       }
@@ -678,19 +746,19 @@ export function createUsageCollector(
           topMember = topMember.parentPath;
         }
         const memberData = getMemberAccessPath(topMember.node);
-        emitRelation("usage-read", target.id, ownerTargetId, loc, owner, {
+        emitRelation("usage-read", target.id, ownerTargetId, loc, effectiveOwner, {
           accessPath: memberData.accessPath,
           isOptional: memberData.isOptional,
           isComputed: memberData.isComputed,
           hiddenIntermediate: target.hiddenIntermediate,
-          displayLabel: [path.node.name, ...memberData.accessPath].join("."),
+          displayLabel: [displayLabel, ...memberData.accessPath].join("."),
         });
         return;
       }
 
-      emitRelation("usage-read", target.id, ownerTargetId, loc, owner, {
+      emitRelation("usage-read", target.id, ownerTargetId, loc, effectiveOwner, {
         hiddenIntermediate: target.hiddenIntermediate,
-        displayLabel: path.node.name,
+        displayLabel,
       });
   };
 
@@ -708,12 +776,25 @@ export function createUsageCollector(
       if (!owner) return;
 
       const target = resolveIdentifierTarget(fileDb, owner, nameNode.name, loc);
-      if (!target || target.id === owner.id) return;
+      if (!target) return;
 
-      emitRelation("usage-render-call", owner.id, target.id, loc, owner, {
-        hiddenIntermediate: target.hiddenIntermediate,
-        displayLabel: nameNode.name,
-      });
+      const renderOwner =
+        owner.kind === "attribute"
+          ? (getEnclosingReactOwner(path, fileDb) ?? owner)
+          : owner;
+      if (target.id === renderOwner.id) return;
+
+      emitRelation(
+        "usage-render-call",
+        renderOwner.id,
+        target.id,
+        loc,
+        renderOwner,
+        {
+          hiddenIntermediate: target.hiddenIntermediate,
+          displayLabel: getDisplayLabel(fileDb, nameNode.name, target.id),
+        },
+      );
   };
 
   const handleNewExpression = (path: traverse.NodePath<t.NewExpression>) => {

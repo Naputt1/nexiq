@@ -190,4 +190,95 @@ describe("usage extraction", () => {
       if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
     }
   });
+
+  it("records expression-position and module-level imports with exported labels", async () => {
+    const tempDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), "nexiq-usage-test-4-"),
+    );
+    const pkgJsonPath = path.resolve(tempDir, "package.json");
+    fs.writeFileSync(
+      pkgJsonPath,
+      JSON.stringify({ name: "usage-test-4", version: "1.0.0" }),
+    );
+
+    const fileName = "UsageExpressionTest.jsx";
+    const filePath = path.resolve(tempDir, fileName);
+
+    const source = [
+      'import ConfirmModal from "./confirm_modal";',
+      'import { ExternalLink as ExtLink } from "./external_link";',
+      'import { Parent } from "./parent";',
+      "",
+      "const dialogType = ConfirmModal;",
+      "",
+      "export function Wrapper() {",
+      "  const options = { dialogType };",
+      "  return <Parent content={<ExtLink />} />;",
+      "}",
+      "",
+      "export default ExtLink;",
+    ].join("\n");
+    fs.writeFileSync(filePath, source);
+
+    try {
+      const packageJson = new PackageJson(tempDir);
+      const graph = await analyzeFiles(tempDir, null, [fileName], packageJson);
+
+      const file = graph.files[`/${fileName}`];
+      expect(file?.relations).toBeDefined();
+
+      const expressionRead = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-read" &&
+          relation.from_id === `symbol:import:/${fileName}:ConfirmModal` &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "displayLabel" in relation.data_json &&
+          relation.data_json.displayLabel === "ConfirmModal",
+      );
+      expect(expressionRead).toBeDefined();
+
+      const barrelReExport = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-read" &&
+          relation.from_id === `symbol:import:/${fileName}:ExtLink` &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "ownerKind" in relation.data_json &&
+          relation.data_json.ownerKind === "module" &&
+          relation.data_json.displayLabel === "ExternalLink",
+      );
+      expect(barrelReExport).toBeDefined();
+
+      const parentRenderCall = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-render-call" &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "displayLabel" in relation.data_json &&
+          relation.data_json.displayLabel === "Parent",
+      );
+      expect(parentRenderCall).toBeDefined();
+
+      // A JSX value passed through a prop has a synthetic attribute owner;
+      // render-call ownership must resolve to the enclosing component so the
+      // server can tie the site back to a component.
+      const aliasRenderCall = file?.relations?.find(
+        (relation) =>
+          relation.kind === "usage-render-call" &&
+          relation.data_json &&
+          typeof relation.data_json === "object" &&
+          "displayLabel" in relation.data_json &&
+          relation.data_json.displayLabel === "ExternalLink",
+      );
+      expect(aliasRenderCall).toBeDefined();
+      expect(aliasRenderCall?.data_json).toMatchObject({
+        ownerKind: "normal",
+      });
+    } finally {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      if (fs.existsSync(pkgJsonPath)) fs.unlinkSync(pkgJsonPath);
+      if (fs.existsSync(tempDir)) fs.rmdirSync(tempDir);
+    }
+  });
 });

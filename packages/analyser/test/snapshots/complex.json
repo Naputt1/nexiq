@@ -99,6 +99,116 @@
             "ownerKind": "module",
             "displayLabel": "globalIgnores"
           }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:js",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 13,
+          "column": 6,
+          "data_json": {
+            "usageId": "2db0d3f8aa5bcc08",
+            "filePath": "/eslint.config.js",
+            "line": 13,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "recommended"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "js.configs.recommended"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:tseslint",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 14,
+          "column": 6,
+          "data_json": {
+            "usageId": "b1d48d0898b1360b",
+            "filePath": "/eslint.config.js",
+            "line": 14,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "recommended"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "tseslint.configs.recommended"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:reactHooks",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 15,
+          "column": 6,
+          "data_json": {
+            "usageId": "6e20074bba47f41f",
+            "filePath": "/eslint.config.js",
+            "line": 15,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "flat",
+              "recommended"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "reactHooks.configs.flat.recommended"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:reactRefresh",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 16,
+          "column": 6,
+          "data_json": {
+            "usageId": "be30bb43927e8508",
+            "filePath": "/eslint.config.js",
+            "line": 16,
+            "column": 6,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "configs",
+              "vite"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "reactRefresh.configs.vite"
+          }
+        },
+        {
+          "from_id": "symbol:import:/eslint.config.js:globals",
+          "to_id": "scope:module:/eslint.config.js",
+          "kind": "usage-read",
+          "line": 20,
+          "column": 15,
+          "data_json": {
+            "usageId": "10735967364fdad3",
+            "filePath": "/eslint.config.js",
+            "line": 20,
+            "column": 15,
+            "ownerId": "scope:module:/eslint.config.js",
+            "ownerKind": "module",
+            "accessPath": [
+              "browser"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "globals.browser"
+          }
         }
       ]
     },
@@ -316,7 +426,24 @@
       "defaultExport": "MainNested",
       "tsTypes": {},
       "var": {},
-      "relations": []
+      "relations": [
+        {
+          "from_id": "symbol:import:/src/ReExport.ts:MainNested",
+          "to_id": "scope:module:/src/ReExport.ts",
+          "kind": "usage-read",
+          "line": 4,
+          "column": 15,
+          "data_json": {
+            "usageId": "c8db5583c501dac3",
+            "filePath": "/src/ReExport.ts",
+            "line": 4,
+            "column": 15,
+            "ownerId": "scope:module:/src/ReExport.ts",
+            "ownerKind": "module",
+            "displayLabel": "MainNested"
+          }
+        }
+      ]
     },
     "/src/Nested.tsx": {
       "path": "/src/Nested.tsx",
@@ -2960,13 +3087,13 @@
           "line": 11,
           "column": 7,
           "data_json": {
-            "usageId": "58aa0e9585f9da40",
+            "usageId": "14517a7ab7a16332",
             "filePath": "/src/Destructuring.tsx",
             "line": 11,
             "column": 7,
             "ownerId": "e80d302618701e37",
             "ownerKind": "normal",
-            "displayLabel": "A"
+            "displayLabel": "SubComponentA"
           }
         }
       ]

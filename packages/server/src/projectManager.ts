@@ -54,6 +54,23 @@ const RESOLVE_ENCLOSING_COMPONENT_SQL = `
   LIMIT 1
 `;
 
+/**
+ * An owner may already be the component entity itself (JSX passed through a
+ * prop is attributed to the enclosing component rather than a JSX variable).
+ */
+const DIRECT_COMPONENT_SQL = `
+  SELECT e.id as id, e.name as name, f.path as file
+  FROM entities e
+  JOIN scopes sc ON e.scope_id = sc.id
+  JOIN files f ON sc.file_id = f.id
+  WHERE e.id = ? AND e.kind = 'component'
+  LIMIT 1
+`;
+
+const isTestFile = (filePath: string): boolean =>
+  /(^|\/)(__tests__|test|tests)\//i.test(filePath) ||
+  /\.(test|spec)\.[^/]+$/i.test(filePath);
+
 import { exec, execSync, fork, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { simpleGit, type LogOptions } from "simple-git";
@@ -937,7 +954,7 @@ export class ProjectManager {
     const definitions_results: SymbolSearchResult[] = [];
     const externalUsages: SymbolSearchResult[] = [];
 
-    const isExcluded = (filePath: string) => {
+    const matchesExclude = (filePath: string) => {
       if (!exclude || exclude.length === 0) return false;
       return exclude.some(
         (pattern) =>
@@ -948,6 +965,12 @@ export class ProjectManager {
           }),
       );
     };
+    const isExcluded = (filePath: string) => matchesExclude(filePath);
+    // `DEFAULT_EXCLUDES` drops tests from symbol lookups. Tests are still
+    // meaningful usages (they construct the component under test), so an
+    // explicit usage query keeps them unless the caller excludes them.
+    const isExcludedFromUsage = (filePath: string) =>
+      matchesExclude(filePath) && !isTestFile(filePath);
 
     // 1. Find the symbol's definition(s)
     let definitions: ExtendedSymbolRow[];
@@ -1048,6 +1071,32 @@ export class ProjectManager {
     if (includeUsages) {
       const defFiles = new Set(definitions_results.map((d) => d.file));
       const seenUsageFiles = new Set<string>();
+
+      // Wrapper components named after the target (`ConfirmModalRedux`,
+      // `NotifyConfirmModal`) are reached indirectly: consumers reference the
+      // wrapper, and the wrapper renders the target. Including the wrapper's
+      // own usages turns an impact query into a closed set without following
+      // arbitrary render edges. Only prefix/suffix matches are considered.
+      const wrapperRows = project
+        .db!.db.prepare(
+          `
+        /* usage-family */
+        SELECT DISTINCT s.name as name
+        FROM symbols s
+        JOIN entities e ON s.entity_id = e.id
+        WHERE e.kind = 'component'
+          AND s.name != ?
+          AND (s.name LIKE ? OR s.name LIKE ?)
+      `,
+        )
+        .all(query, `${query}%`, `%${query}`) as { name: string }[];
+      const familyNames = [
+        query,
+        ...wrapperRows.map((row) => row.name).filter((name) => name !== query),
+      ];
+      const labelPlaceholders = familyNames.map(() => "?").join(", ");
+      let sawIndirectUsage = false;
+
       const results = project
         .db!.db.prepare(
           `
@@ -1059,10 +1108,17 @@ export class ProjectManager {
         JOIN scopes sc_from ON e_from.scope_id = sc_from.id
         JOIN files f ON sc_from.file_id = f.id
         WHERE rel.kind = 'usage-render-call'
-          AND json_extract(rel.data_json, '$.displayLabel') = ?
+          AND json_extract(rel.data_json, '$.displayLabel') IN (${labelPlaceholders})
+          AND (
+            rel.to_id LIKE 'symbol:import:%'
+            OR EXISTS (
+              SELECT 1 FROM entities e_to
+              WHERE e_to.id = rel.to_id AND e_to.kind = 'component'
+            )
+          )
       `,
         )
-        .all(query) as {
+        .all(...familyNames) as {
         line: number;
         column: number;
         data_json: string | null;
@@ -1071,7 +1127,7 @@ export class ProjectManager {
       }[];
 
       for (const usage of results) {
-        if (isExcluded(usage.file)) continue;
+        if (isExcludedFromUsage(usage.file)) continue;
         if (defFiles.has(usage.file)) continue;
         if (seenUsageFiles.has(usage.file)) continue;
         seenUsageFiles.add(usage.file);
@@ -1085,6 +1141,7 @@ export class ProjectManager {
             /* empty */
           }
         }
+        if (tag !== query) sawIndirectUsage = true;
 
         externalUsages.push({
           kind: "render",
@@ -1107,10 +1164,10 @@ export class ProjectManager {
         FROM relations uc
         JOIN files f ON uc.file_id = f.id
         WHERE uc.kind = 'usage-call'
-          AND json_extract(uc.data_json, '$.displayLabel') = ?
+          AND json_extract(uc.data_json, '$.displayLabel') IN (${labelPlaceholders})
       `,
         )
-        .all(query) as {
+        .all(...familyNames) as {
         line: number;
         column: number;
         data_json: string | null;
@@ -1118,7 +1175,7 @@ export class ProjectManager {
       }[];
 
       for (const usage of callResults) {
-        if (isExcluded(usage.file)) continue;
+        if (isExcludedFromUsage(usage.file)) continue;
         if (defFiles.has(usage.file)) continue;
         if (seenUsageFiles.has(usage.file)) continue;
         seenUsageFiles.add(usage.file);
@@ -1134,6 +1191,7 @@ export class ProjectManager {
             /* empty */
           }
         }
+        if (tag !== query) sawIndirectUsage = true;
 
         externalUsages.push({
           kind: "call",
@@ -1142,6 +1200,73 @@ export class ProjectManager {
           loc: { line: usage.line || 0, column: usage.column || 0 },
           in: inName,
         });
+      }
+
+      // Expression-position references to imported bindings: a component
+      // passed as a prop value (`dialogType: NotifyConfirmModal`) or a barrel
+      // re-export (`export default ConfirmModal`) is a usage-read whose source
+      // is the import symbol (`symbol:import:<file>:<localName>`). Restricting
+      // to that id keeps same-name local variables out of the usage list.
+      const referenceResults = project
+        .db!.db.prepare(
+          `
+        SELECT DISTINCT ur.line, ur.column, ur.data_json,
+               f.path as file
+        FROM relations ur
+        JOIN files f ON ur.file_id = f.id
+        WHERE ur.kind = 'usage-read'
+          AND ur.from_id LIKE 'symbol:import:%'
+          AND json_extract(ur.data_json, '$.displayLabel') IN (${labelPlaceholders})
+      `,
+        )
+        .all(...familyNames) as {
+        line: number;
+        column: number;
+        data_json: string | null;
+        file: string;
+      }[];
+
+      for (const usage of referenceResults) {
+        if (isExcludedFromUsage(usage.file)) continue;
+        if (defFiles.has(usage.file)) continue;
+        if (seenUsageFiles.has(usage.file)) continue;
+        seenUsageFiles.add(usage.file);
+
+        let tag = query;
+        let inName = "unknown";
+        if (usage.data_json) {
+          try {
+            const data = JSON.parse(usage.data_json);
+            if (data.displayLabel) tag = data.displayLabel;
+            if (data.ownerKind) inName = data.ownerKind;
+          } catch {
+            /* empty */
+          }
+        }
+        if (tag !== query) sawIndirectUsage = true;
+
+        externalUsages.push({
+          kind: "reference",
+          name: tag,
+          file: usage.file,
+          loc: { line: usage.line || 0, column: usage.column || 0 },
+          in: inName,
+        });
+      }
+
+      // An impact query for a wrapped component includes the definition: the
+      // wrapper sites only make sense in terms of the target it renders.
+      if (sawIndirectUsage) {
+        for (const definition of definitions_results) {
+          if (seenUsageFiles.has(definition.file)) continue;
+          seenUsageFiles.add(definition.file);
+          externalUsages.push({
+            kind: "definition",
+            name: definition.name,
+            file: definition.file,
+            loc: definition.loc,
+          });
+        }
       }
     }
 
@@ -1748,49 +1873,58 @@ export class ProjectManager {
       // components are rendered by app/root files, and root components can be
       // rendered inside a package. Union every existing package DB read-only;
       // never trigger an analysis from a query.
-      const shouldSearchAllPackages =
-        packageHandle !== null || relationParents.length === 0;
-      if (shouldSearchAllPackages) {
-        if (packageHandle) {
-          usageDbs.push({ db: project.db!.db, mapFile: (file) => file });
-        }
-        for (const pkg of project.workspacePackageRows ?? []) {
-          if (!pkg.db_path || !fs.existsSync(pkg.db_path)) continue;
-          if (pkg.path === packagePath) continue;
-          if (pkg.db_path === project.sqlitePath) continue;
-          if (openedDbPaths.has(pkg.db_path)) continue;
-          openedDbPaths.add(pkg.db_path);
-          try {
-            const db = new Database(pkg.db_path, { readonly: true });
-            extraHandles.push(db);
-            usageDbs.push({
-              db,
-              mapFile: (file) =>
-                this.mapPackageFile(projectPath, pkg.path, file),
-            });
-          } catch {
-            // Skip unreadable/incomplete package DBs.
-          }
+      if (packageHandle) {
+        usageDbs.push({ db: project.db!.db, mapFile: (file) => file });
+      }
+      for (const pkg of project.workspacePackageRows ?? []) {
+        if (!pkg.db_path || !fs.existsSync(pkg.db_path)) continue;
+        if (pkg.path === packagePath) continue;
+        if (pkg.db_path === project.sqlitePath) continue;
+        if (openedDbPaths.has(pkg.db_path)) continue;
+        openedDbPaths.add(pkg.db_path);
+        try {
+          const db = new Database(pkg.db_path, { readonly: true });
+          extraHandles.push(db);
+          usageDbs.push({
+            db,
+            mapFile: (file) =>
+              this.mapPackageFile(projectPath, pkg.path, file),
+          });
+        } catch {
+          // Skip unreadable/incomplete package DBs.
         }
       }
 
       const usageParents: RenderedByRow[] = [];
       for (const source of usageDbs) {
         const usageOwnerStmt = source.db.prepare(`
-          SELECT DISTINCT from_id
-          FROM relations
-          WHERE kind = 'usage-render-call'
-            AND json_extract(data_json, '$.displayLabel') = ?
+          SELECT DISTINCT rel.from_id, f.path as file
+          FROM relations rel
+          JOIN files f ON rel.file_id = f.id
+          WHERE rel.kind = 'usage-render-call'
+            AND json_extract(rel.data_json, '$.displayLabel') = ?
         `);
         const resolveOwnerStmt = source.db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL);
+        const directOwnerStmt = source.db.prepare(DIRECT_COMPONENT_SQL);
         const owners = usageOwnerStmt.all(componentName) as {
           from_id: string;
+          file: string;
         }[];
         for (const owner of owners) {
-          const resolved = resolveOwnerStmt.get(owner.from_id) as
-            | RenderedByRow
-            | undefined;
-          if (!resolved) continue;
+          const resolved = (resolveOwnerStmt.get(owner.from_id) ??
+            directOwnerStmt.get(owner.from_id)) as RenderedByRow | undefined;
+          if (!resolved) {
+            // Module-level JSX (a config object or a top-level constant) and
+            // prop-passed JSX have no enclosing component entity to resolve.
+            // The file is still a render site, so keep it with a module owner.
+            if (!owner.file) continue;
+            usageParents.push({
+              id: `file:${owner.file}`,
+              name: "module",
+              file: source.mapFile(owner.file),
+            });
+            continue;
+          }
           if (
             startEntityIdSet.has(resolved.id) ||
             resolved.name === componentName
@@ -1805,15 +1939,14 @@ export class ProjectManager {
         }
       }
 
-      // A package-local component needs both signals: its own package's render
-      // relations and the cross-package usage union.
-      const renderedBy = this.dedupeRenderedBy(
-        packageHandle
-          ? [...relationParents, ...usageParents]
-          : relationParents.length > 0
-            ? relationParents
-            : usageParents,
-      );
+      // Render relations and usage rows are complementary, not alternatives:
+      // render relations only cover sites rewritten during the resolve phase,
+      // while `usage-render-call` also covers files whose JSX tag was never
+      // linked back to the component. Union them for every component.
+      const renderedBy = this.dedupeRenderedBy([
+        ...relationParents,
+        ...usageParents,
+      ]);
 
       const packageRelative = packagePath
         ? path.relative(projectPath, packagePath).replace(/\\/g, "/")
