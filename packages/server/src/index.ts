@@ -32,7 +32,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.exit(1);
   });
 
+  let shuttingDown = false;
   const cleanupAndExit = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log("Shutting down backend server...");
     // Force exit after 1 second if closeAll hangs or workers are still running
     setTimeout(() => {
@@ -50,6 +53,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
 
   process.on("SIGINT", cleanupAndExit);
   process.on("SIGTERM", cleanupAndExit);
+
+  // A closed stdio pipe means the MCP host is gone; do not linger as an orphan.
+  process.stdin.on("end", () => void cleanupAndExit());
+  process.stdin.on("close", () => void cleanupAndExit());
 
   // If spawned with an IPC channel, exit when the parent process disconnects
   if (process.send) {

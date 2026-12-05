@@ -407,7 +407,7 @@ export class BackendServer {
         {
           name: "find_files",
           description: "Find files by glob pattern.",
-          outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object" } } } },
+          outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "string" } } } },
           inputSchema: {
             type: "object",
             properties: {
