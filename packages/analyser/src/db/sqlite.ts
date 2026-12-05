@@ -933,9 +933,10 @@ export class SqliteDB extends BaseSqliteDB {
     for (const r of renders) {
       const data = JSON.parse(r.data_json || "{}");
       const renderObj: ComponentInfoRender = {
-        instanceId: r.id,
+        instanceId: data.instanceId ?? r.id,
+        srcId: data.srcId ?? r.id,
         tag: r.tag,
-        id: r.symbol_id || r.tag,
+        id: r.id,
         loc: { line: r.line || 0, column: r.column || 0 },
         dependencies: data.dependencies || [],
         isDependency: data.isDependency,

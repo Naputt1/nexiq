@@ -532,11 +532,15 @@ describe("render graph extraction", () => {
       .prepare("SELECT * FROM renders WHERE tag = 'Child'")
       .get() as RenderRow | undefined;
     expect(render).toBeDefined();
-    expect(render!.id).toBe(child!.id);
+    expect(render!.id).not.toBe(child!.id);
 
     const data = JSON.parse(render!.data_json) as {
+      srcId?: string;
       dependencies?: Array<{ name?: string; valueId?: string }>;
     };
+    // The row is keyed by render site; relations/definitions still target the
+    // child entity.
+    expect(data.srcId).toBe(child!.id);
     expect(
       data.dependencies?.some((dep) => dep.name === "label"),
     ).toBe(true);

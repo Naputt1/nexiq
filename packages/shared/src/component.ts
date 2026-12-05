@@ -47,7 +47,15 @@ export type ComponentInfoRenderDependency = {
 };
 
 export interface ComponentInfoRender extends ComponentLoc {
+  /** Unique render-site id (the `renders` row id). */
   id: string;
+  /**
+   * Rendered target identity used by graph relations: an entity/variable id
+   * for component renders, or the render-site id for host tags and structural
+   * nodes. Kept separate from `id` so two sites that render the same component
+   * stay distinct rows without changing the child entity the edge points at.
+   */
+  srcId?: string | undefined;
   tag: string;
   instanceId: string;
   parentId?: string | undefined;

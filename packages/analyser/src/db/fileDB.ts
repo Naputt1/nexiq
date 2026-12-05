@@ -133,6 +133,28 @@ type TypeDataHandler<T> = (
 
 const FILE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 
+const STRUCTURAL_RENDER_TAGS = new Set([
+  "Fragment",
+  "Loop",
+  "Ternary",
+  "ShortCircuit",
+  "Logical",
+]);
+
+/**
+ * A component render targets the child entity, so graph relations point at it.
+ * Host tags and structural nodes are their own target (the render site), which
+ * lets two sites in one file stay distinct without inventing entities.
+ */
+function isComponentRenderTarget(
+  tag: string,
+  kind: ComponentInfoRender["kind"],
+): boolean {
+  if (kind !== "jsx" || !tag || STRUCTURAL_RENDER_TAGS.has(tag)) return false;
+  return /^[A-Z]/.test(tag) || tag.includes(".");
+}
+
+
 export class File {
   path: string;
   fingerPrint: string;
@@ -670,7 +692,7 @@ export class File {
       for (const render of Object.values(children || {})) {
         if (!render) continue;
         edges.push({
-          from: render.id,
+          from: render.srcId ?? render.id,
           to: toId,
           label: "render",
         });
@@ -761,7 +783,7 @@ export class File {
           render.tag === "Fragment";
         if (!isTag) {
           edges.push({
-            from: render.id,
+            from: render.srcId ?? render.id,
             to: toId,
             label: "render",
           });
@@ -1279,7 +1301,10 @@ export class File {
           }
 
           const newRender: ComponentInfoRender = {
-            id: srcId || existing?.id || "",
+            id: instanceId,
+            srcId: isComponentRenderTarget(tag, effectiveKind)
+              ? srcId || existing?.srcId || ""
+              : instanceId,
             instanceId,
             tag,
             dependencies,
@@ -1384,7 +1409,10 @@ export class File {
     }
 
     const newRender: ComponentInfoRender = {
-      id: srcId || existing?.id || "",
+      id: instanceId,
+      srcId: isComponentRenderTarget(tag, effectiveKind)
+        ? srcId || existing?.srcId || ""
+        : instanceId,
       instanceId,
       tag,
       dependencies,

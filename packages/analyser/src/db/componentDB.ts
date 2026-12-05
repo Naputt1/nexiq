@@ -1088,15 +1088,16 @@ export class ComponentDB {
       const isTag =
         (render.tag && render.tag[0] === render.tag[0]?.toLowerCase()) ||
         render.tag === "Fragment";
+      const targetId = render.srcId ?? render.id;
       if (
-        render.id &&
-        render.id !== "" &&
+        targetId &&
+        targetId !== "" &&
         !render.isDependency &&
         pId != null &&
         !isTag
       ) {
         this.edges.push({
-          from: render.id,
+          from: targetId,
           to: pId,
           label: "render",
         });

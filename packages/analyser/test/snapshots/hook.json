@@ -176,7 +176,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/various-imports.tsx",
-          "hash": "391591e2ac256cd8",
+          "hash": "f89c86dfbc168fdd",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -814,7 +814,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/various-imports.tsx",
-              "hash": "b88e37bb048b78db",
+              "hash": "38f57e4223c15096",
               "dependencies": {
                 "9a275e3f454930d1": {
                   "id": "9a275e3f454930d1",
@@ -850,7 +850,8 @@
                 "column": 4
               },
               "render": {
-                "id": "/src/various-imports.tsx:div:36:4",
+                "id": "517eb834c52fcf9d",
+                "srcId": "517eb834c52fcf9d",
                 "instanceId": "517eb834c52fcf9d",
                 "tag": "div",
                 "dependencies": [],
@@ -880,7 +881,8 @@
           "return": "92f295c8f0b6b743",
           "children": {
             "517eb834c52fcf9d": {
-              "id": "/src/various-imports.tsx:div:36:4",
+              "id": "517eb834c52fcf9d",
+              "srcId": "517eb834c52fcf9d",
               "instanceId": "517eb834c52fcf9d",
               "tag": "div",
               "dependencies": [],
@@ -1499,7 +1501,7 @@
           "kind": "normal",
           "type": "jsx",
           "file": "/src/main.tsx",
-          "hash": "939967f0753a38f8",
+          "hash": "bf80e0df41446c9a",
           "dependencies": {
             "cec4bdc6c41a05ae": {
               "id": "cec4bdc6c41a05ae",
@@ -1511,7 +1513,8 @@
             "column": 2
           },
           "render": {
-            "id": "StrictMode",
+            "id": "6bbdbd6d9dba921c",
+            "srcId": "StrictMode",
             "instanceId": "6bbdbd6d9dba921c",
             "tag": "StrictMode",
             "dependencies": [],
@@ -1524,7 +1527,8 @@
             "kind": "jsx",
             "children": {
               "c7ccfcf52fed6762": {
-                "id": "311c554b828f67a5",
+                "id": "c7ccfcf52fed6762",
+                "srcId": "311c554b828f67a5",
                 "instanceId": "c7ccfcf52fed6762",
                 "tag": "App",
                 "dependencies": [],
@@ -1685,7 +1689,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/effectt.tsx",
-          "hash": "bc5f0901c2252967",
+          "hash": "74f2b5468c95219a",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -1980,14 +1984,15 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/effectt.tsx",
-              "hash": "d83b87295ce9ff9f",
+              "hash": "40c0d210b0cea0ac",
               "dependencies": {},
               "loc": {
                 "line": 19,
                 "column": 9
               },
               "render": {
-                "id": "/src/effectt.tsx:div:19:9",
+                "id": "b58236e8faf71648",
+                "srcId": "b58236e8faf71648",
                 "instanceId": "b58236e8faf71648",
                 "tag": "div",
                 "dependencies": [],
@@ -2017,7 +2022,8 @@
           "return": "b1b5f69e8e220cf8",
           "children": {
             "b58236e8faf71648": {
-              "id": "/src/effectt.tsx:div:19:9",
+              "id": "b58236e8faf71648",
+              "srcId": "b58236e8faf71648",
               "instanceId": "b58236e8faf71648",
               "tag": "div",
               "dependencies": [],
@@ -2031,7 +2037,8 @@
               "children": {}
             },
             "f0ce289f4cf4bc51": {
-              "id": "7a755d146a3ba89a",
+              "id": "f0ce289f4cf4bc51",
+              "srcId": "f0ce289f4cf4bc51",
               "instanceId": "f0ce289f4cf4bc51",
               "tag": "useCustomHook",
               "dependencies": [],
@@ -2396,7 +2403,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/callback.tsx",
-          "hash": "ef8f0adf31617b73",
+          "hash": "7ef260552a6249e6",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -2587,7 +2594,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/callback.tsx",
-              "hash": "92d004ccb53eb2e4",
+              "hash": "3a08a0c4c8574f97",
               "dependencies": {
                 "810a33751161c4f1": {
                   "id": "810a33751161c4f1",
@@ -2599,7 +2606,8 @@
                 "column": 4
               },
               "render": {
-                "id": "/src/callback.tsx:div:14:4",
+                "id": "c64791032123f921",
+                "srcId": "c64791032123f921",
                 "instanceId": "c64791032123f921",
                 "tag": "div",
                 "dependencies": [
@@ -2624,7 +2632,8 @@
                 "kind": "jsx",
                 "children": {
                   "5ae1d6f128de5979": {
-                    "id": "b467437c6d4d1f03",
+                    "id": "5ae1d6f128de5979",
+                    "srcId": "5ae1d6f128de5979",
                     "instanceId": "5ae1d6f128de5979",
                     "tag": "onClick",
                     "dependencies": [],
@@ -2657,7 +2666,8 @@
           "return": "bf1b66ac05fc1c35",
           "children": {
             "c64791032123f921": {
-              "id": "/src/callback.tsx:div:14:4",
+              "id": "c64791032123f921",
+              "srcId": "c64791032123f921",
               "instanceId": "c64791032123f921",
               "tag": "div",
               "dependencies": [
@@ -2682,7 +2692,8 @@
               "kind": "jsx",
               "children": {
                 "5ae1d6f128de5979": {
-                  "id": "b467437c6d4d1f03",
+                  "id": "5ae1d6f128de5979",
+                  "srcId": "5ae1d6f128de5979",
                   "instanceId": "5ae1d6f128de5979",
                   "tag": "onClick",
                   "dependencies": [],
@@ -2876,7 +2887,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/callback.tsx",
-          "hash": "8c601e3d9383a960",
+          "hash": "5941738d8cd0760d",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -3062,7 +3073,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/callback.tsx",
-              "hash": "fe94b647ec92e091",
+              "hash": "ed4b602e658d066",
               "dependencies": {
                 "283ba57e642caca1": {
                   "id": "283ba57e642caca1",
@@ -3074,7 +3085,8 @@
                 "column": 9
               },
               "render": {
-                "id": "/src/callback.tsx:div:38:9",
+                "id": "aff877137359b961",
+                "srcId": "aff877137359b961",
                 "instanceId": "aff877137359b961",
                 "tag": "div",
                 "dependencies": [
@@ -3099,7 +3111,8 @@
                 "kind": "jsx",
                 "children": {
                   "7f57d34291329e23": {
-                    "id": "d9c287d823385cd3",
+                    "id": "7f57d34291329e23",
+                    "srcId": "7f57d34291329e23",
                     "instanceId": "7f57d34291329e23",
                     "tag": "onClick",
                     "dependencies": [],
@@ -3132,7 +3145,8 @@
           "return": "9e9757cc8d09428",
           "children": {
             "aff877137359b961": {
-              "id": "/src/callback.tsx:div:38:9",
+              "id": "aff877137359b961",
+              "srcId": "aff877137359b961",
               "instanceId": "aff877137359b961",
               "tag": "div",
               "dependencies": [
@@ -3157,7 +3171,8 @@
               "kind": "jsx",
               "children": {
                 "7f57d34291329e23": {
-                  "id": "d9c287d823385cd3",
+                  "id": "7f57d34291329e23",
+                  "srcId": "7f57d34291329e23",
                   "instanceId": "7f57d34291329e23",
                   "tag": "onClick",
                   "dependencies": [],
@@ -3953,7 +3968,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/App.tsx",
-          "hash": "2e05e133148f3b95",
+          "hash": "32cc1bd28f4359f4",
           "dependencies": {},
           "loc": {
             "line": 4,
@@ -3974,7 +3989,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/App.tsx",
-              "hash": "4ace766e591bef42",
+              "hash": "308fcc2c05c94728",
               "dependencies": {
                 "24b99651629c6aff": {
                   "id": "24b99651629c6aff",
@@ -3990,7 +4005,8 @@
                 "column": 4
               },
               "render": {
-                "id": "/src/App.tsx:div:6:4",
+                "id": "4b10cd7c9d4d337b",
+                "srcId": "4b10cd7c9d4d337b",
                 "instanceId": "4b10cd7c9d4d337b",
                 "tag": "div",
                 "dependencies": [],
@@ -4003,7 +4019,8 @@
                 "kind": "jsx",
                 "children": {
                   "b4366b95069a0d75": {
-                    "id": "65338fa51b33f878",
+                    "id": "b4366b95069a0d75",
+                    "srcId": "65338fa51b33f878",
                     "instanceId": "b4366b95069a0d75",
                     "tag": "MyComponent",
                     "dependencies": [],
@@ -4018,7 +4035,8 @@
                     "children": {}
                   },
                   "8ae8f7ad1434e3a": {
-                    "id": "89091d73d3a537b1",
+                    "id": "8ae8f7ad1434e3a",
+                    "srcId": "89091d73d3a537b1",
                     "instanceId": "8ae8f7ad1434e3a",
                     "tag": "CallbackFactory",
                     "dependencies": [],
@@ -4097,7 +4115,8 @@
           "return": "5fa4c0c2a96eddec",
           "children": {
             "4b10cd7c9d4d337b": {
-              "id": "/src/App.tsx:div:6:4",
+              "id": "4b10cd7c9d4d337b",
+              "srcId": "4b10cd7c9d4d337b",
               "instanceId": "4b10cd7c9d4d337b",
               "tag": "div",
               "dependencies": [],
@@ -4110,7 +4129,8 @@
               "kind": "jsx",
               "children": {
                 "b4366b95069a0d75": {
-                  "id": "65338fa51b33f878",
+                  "id": "b4366b95069a0d75",
+                  "srcId": "65338fa51b33f878",
                   "instanceId": "b4366b95069a0d75",
                   "tag": "MyComponent",
                   "dependencies": [],
@@ -4125,7 +4145,8 @@
                   "children": {}
                 },
                 "8ae8f7ad1434e3a": {
-                  "id": "89091d73d3a537b1",
+                  "id": "8ae8f7ad1434e3a",
+                  "srcId": "89091d73d3a537b1",
                   "instanceId": "8ae8f7ad1434e3a",
                   "tag": "CallbackFactory",
                   "dependencies": [],

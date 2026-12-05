@@ -148,7 +148,7 @@
           "kind": "normal",
           "type": "jsx",
           "file": "/src/main.tsx",
-          "hash": "96f6411fa35c3ad8",
+          "hash": "1a071514216b8db9",
           "dependencies": {
             "cec4bdc6c41a05ae": {
               "id": "cec4bdc6c41a05ae",
@@ -160,7 +160,8 @@
             "column": 2
           },
           "render": {
-            "id": "StrictMode",
+            "id": "6bbdbd6d9dba921c",
+            "srcId": "StrictMode",
             "instanceId": "6bbdbd6d9dba921c",
             "tag": "StrictMode",
             "dependencies": [],
@@ -173,7 +174,8 @@
             "kind": "jsx",
             "children": {
               "a24ed6916adc9c11": {
-                "id": "c03f8e59d14c727c",
+                "id": "a24ed6916adc9c11",
+                "srcId": "c03f8e59d14c727c",
                 "instanceId": "a24ed6916adc9c11",
                 "tag": "ComplexProps",
                 "dependencies": [
@@ -480,7 +482,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/App.tsx",
-          "hash": "98ccc8a5dda1ff69",
+          "hash": "65f0bd4a10304172",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -583,7 +585,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/App.tsx",
-              "hash": "226759406f1b3515",
+              "hash": "631f9969811c8309",
               "dependencies": {
                 "e6c632b61e964e1f": {
                   "id": "e6c632b61e964e1f",
@@ -599,7 +601,8 @@
                 "column": 4
               },
               "render": {
-                "id": "/src/App.tsx:div:57:4",
+                "id": "69f13c2a3ecfe46",
+                "srcId": "69f13c2a3ecfe46",
                 "instanceId": "69f13c2a3ecfe46",
                 "tag": "div",
                 "dependencies": [],
@@ -629,7 +632,8 @@
           "return": "486f8c03b42afb2f",
           "children": {
             "69f13c2a3ecfe46": {
-              "id": "/src/App.tsx:div:57:4",
+              "id": "69f13c2a3ecfe46",
+              "srcId": "69f13c2a3ecfe46",
               "instanceId": "69f13c2a3ecfe46",
               "tag": "div",
               "dependencies": [],

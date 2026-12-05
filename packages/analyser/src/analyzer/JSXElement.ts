@@ -46,10 +46,22 @@ function resolveOrigin(
   expr: t.Expression,
   component: ReactFunctionVariable,
 ): ComponentInfoRenderDependency | null {
-  const access = getPropsAccess(expr, component.propName);
+  // Unwrap intermediate `.filter(...)`, `.sort(...)`, etc. so
+  // `items.filter(f).sort().map(cb)` resolves to the same origin as
+  // `items.map(cb)`: the receiver of the final call chain.
+  let target = expr;
+  while (t.isCallExpression(target)) {
+    const callee = target.callee;
+    if (!t.isMemberExpression(callee) || callee.computed) return null;
+    const receiver = callee.object;
+    if (!t.isExpression(receiver)) return null;
+    target = receiver;
+  }
+
+  const access = getPropsAccess(target, component.propName);
   if (access) {
-    const loc = expr.loc
-      ? { line: expr.loc.start.line, column: expr.loc.start.column }
+    const loc = target.loc
+      ? { line: target.loc.start.line, column: target.loc.start.column }
       : null;
     let id = findProp(component.props, access.propName)?.id;
     if (loc) {
@@ -75,7 +87,7 @@ function resolveOrigin(
     };
   }
 
-  const chain = getMemberChain(expr);
+  const chain = getMemberChain(target);
   if (!chain || !t.isIdentifier(chain.base)) return null;
   const baseName = chain.base.name;
 
@@ -120,22 +132,76 @@ function bindMapParams(
   const scope = new Map<string, ComponentInfoRenderDependency[]>();
   const first = callback.params[0];
 
-  if (first && t.isIdentifier(first)) {
-    const dependency: ComponentInfoRenderDependency = {
-      id: getDeterministicId(first.name),
-      name: first.name,
-      value: { type: "ref", refType: "named", name: first.name },
-    };
-    if (origin?.valueId) {
-      dependency.valueId = origin.valueId;
-      if (origin.valuePath && origin.valuePath.length > 0) {
-        dependency.valuePath = origin.valuePath;
-      }
-    }
-    scope.set(first.name, [dependency]);
+  if (first) {
+    bindMapPattern(scope, first, origin, []);
   }
 
   return scope;
+}
+
+/**
+ * Bind one callback parameter (identifier, object/array pattern, or default)
+ * to the iterated origin. Destructured keys extend the origin's `valuePath`,
+ * e.g. `({ id }) => ...` over `items` yields `["items", "id"]`.
+ */
+function bindMapPattern(
+  scope: Map<string, ComponentInfoRenderDependency[]>,
+  pattern: t.Node,
+  origin: ComponentInfoRenderDependency | null,
+  path: string[],
+): void {
+  if (t.isAssignmentPattern(pattern)) {
+    bindMapPattern(scope, pattern.left, origin, path);
+    return;
+  }
+
+  if (t.isRestElement(pattern)) {
+    bindMapPattern(scope, pattern.argument, origin, path);
+    return;
+  }
+
+  if (t.isIdentifier(pattern)) {
+    const dependency: ComponentInfoRenderDependency = {
+      id: getDeterministicId(pattern.name),
+      name: pattern.name,
+      value: { type: "ref", refType: "named", name: pattern.name },
+    };
+    if (origin?.valueId) {
+      dependency.valueId = origin.valueId;
+      const valuePath = [...(origin.valuePath ?? []), ...path];
+      if (valuePath.length > 0) {
+        dependency.valuePath = valuePath;
+      }
+    }
+    scope.set(pattern.name, [dependency]);
+    return;
+  }
+
+  if (t.isObjectPattern(pattern)) {
+    for (const property of pattern.properties) {
+      if (t.isObjectProperty(property) && !property.computed) {
+        const key = t.isIdentifier(property.key)
+          ? property.key.name
+          : t.isStringLiteral(property.key)
+            ? property.key.value
+            : null;
+        if (key != null) {
+          bindMapPattern(scope, property.value, origin, [...path, key]);
+        }
+      } else if (t.isRestElement(property)) {
+        bindMapPattern(scope, property.argument, origin, path);
+      }
+    }
+    return;
+  }
+
+  if (t.isArrayPattern(pattern)) {
+    pattern.elements.forEach((element, index) => {
+      if (element) {
+        bindMapPattern(scope, element, origin, [...path, String(index)]);
+      }
+    });
+  }
 }
 
 function extractDependencies(

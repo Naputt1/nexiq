@@ -125,6 +125,10 @@ describe("analyser corner fixtures", () => {
     ).dependencies ?? [];
   }
 
+  function renderSrcId(row: RenderRow): string | undefined {
+    return (JSON.parse(row.data_json) as { srcId?: string }).srcId;
+  }
+
   function propId(db: SqliteDB, component: string, prop: string): string {
     const row = db.db
       .prepare(
@@ -158,7 +162,8 @@ describe("analyser corner fixtures", () => {
     const rows = renderRows(db, "Child");
 
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.id).toBe(child.id);
+    expect(rows[0]!.id).not.toBe(child.id);
+    expect(renderSrcId(rows[0]!)).toBe(child.id);
     expect(rows[0]!.parent_entity_id).toBe(parent.id);
     expect(renderEdge(db, child.id, parent.id)).toBeDefined();
     db.close();
@@ -755,7 +760,9 @@ describe("analyser corner fixtures", () => {
         .prepare("SELECT * FROM renders WHERE tag = 'GenericModal'")
         .get() as RenderRow | undefined;
       expect(render?.parent_entity_id).toBe(app!.id);
-      expect(render?.id).toBe("GenericModal");
+      expect(render?.tag).toBe("GenericModal");
+      expect(render?.id).not.toBe("GenericModal");
+      expect(renderSrcId(render!)).toBe("GenericModal");
 
       const usage = appDb
         .prepare(
@@ -800,13 +807,14 @@ describe("analyser corner fixtures", () => {
     const rows = renderRows(db, "File");
 
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.id).toBe(child.id);
+    expect(rows[0]!.id).not.toBe(child.id);
+    expect(renderSrcId(rows[0]!)).toBe(child.id);
     expect(rows[0]!.parent_entity_id).toBe(parent.id);
     expect(renderEdge(db, child.id, parent.id)).toBeDefined();
     db.close();
   });
 
-  it("KNOWN GAP (a): two uses of one component in a file collapse to one renders row", async () => {
+  it("16. each render site gets a distinct renders row", async () => {
     write(
       "src/DoubleUse.tsx",
       `
@@ -830,13 +838,16 @@ describe("analyser corner fixtures", () => {
     const child = componentEntity(db, "Twice");
     const rows = renderRows(db, "Twice");
 
-    // KNOWN GAP: renders.id is the child entity id, so the second use
-    // replaces the first row. Both use sites are at lines 9 and 10; the graph
-    // keeps only one. Cross-component render relations are persisted with
-    // line 0, so they collide and collapse as well.
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.parent_entity_id).toBe(parent.id);
-    expect(rows[0]!.id).toBe(child.id);
+    // Each site keeps its own row (keyed by the render-site instance id), while
+    // the graph relation still points at the child entity. Relations are keyed
+    // per (from,to,kind) with line 0, so the two sites share one pair edge.
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(2);
+    for (const row of rows) {
+      expect(row.parent_entity_id).toBe(parent.id);
+      expect(row.id).not.toBe(child.id);
+      expect(renderSrcId(row)).toBe(child.id);
+    }
     const edges = db.db
       .prepare(
         "SELECT * FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
@@ -847,7 +858,7 @@ describe("analyser corner fixtures", () => {
     db.close();
   });
 
-  it("KNOWN GAP (b): .filter/.sort chains do not link map callbacks to the source prop", async () => {
+  it("17. .filter/.sort chains link map callbacks to the source prop", async () => {
     write(
       "src/FilterSort.tsx",
       `
@@ -882,32 +893,65 @@ describe("analyser corner fixtures", () => {
     );
 
     const db = await analyze();
-    propId(db, "Filtered", "items");
-    propId(db, "Sorted", "rows");
-    const rows = [
-      ...renderRows(db, "FilteredRow"),
-      ...renderRows(db, "SortedRow"),
-    ];
+    const itemsId = propId(db, "Filtered", "items");
+    const rowsId = propId(db, "Sorted", "rows");
 
-    // KNOWN GAP: .filter(...)/.sort(...) produces a CallExpression origin, so
-    // resolveOrigin returns null and the .map parameter is unbound. The
-    // dependency still exists by name but carries no valueId/valuePath.
-    expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      const dep = deps(row).find((item) => item.name === "item");
-      expect(dep).toBeDefined();
-      expect(dep!.value).toEqual({
-        type: "ref",
-        refType: "named",
-        name: "entry",
-      });
-      expect(dep!.valueId).toBeUndefined();
-      expect(dep!.valuePath).toBeUndefined();
-    }
+    const filtered = renderRows(db, "FilteredRow");
+    expect(filtered).toHaveLength(1);
+    const filteredDep = deps(filtered[0]!).find((item) => item.name === "item");
+    expect(filteredDep).toBeDefined();
+    expect(filteredDep!.value).toEqual({
+      type: "ref",
+      refType: "named",
+      name: "entry",
+    });
+    expect(filteredDep!.valueId).toBe(itemsId);
+    expect(filteredDep!.valuePath).toEqual(["items"]);
+
+    const sorted = renderRows(db, "SortedRow");
+    expect(sorted).toHaveLength(1);
+    const sortedDep = deps(sorted[0]!).find((item) => item.name === "item");
+    expect(sortedDep).toBeDefined();
+    expect(sortedDep!.valueId).toBe(rowsId);
+    expect(sortedDep!.valuePath).toEqual(["rows"]);
     db.close();
   });
 
-  it("KNOWN GAP (c): object-pattern .map callbacks are not bound to entries", async () => {
+  it("18. chained filter/sort/map walks back to the source prop", async () => {
+    write(
+      "src/Chained.tsx",
+      `
+        export function ChainedRow({ value }: { value: string }) {
+          return <div>{value}</div>;
+        }
+
+        export function Chained(props: { items: string[] }) {
+          return (
+            <div>
+              {props.items
+                .filter((item) => item.length > 0)
+                .sort()
+                .map((entry) => (
+                  <ChainedRow value={entry} />
+                ))}
+            </div>
+          );
+        }
+      `,
+    );
+
+    const db = await analyze();
+    const itemsId = propId(db, "Chained", "items");
+    const row = renderRows(db, "ChainedRow")[0]!;
+    const dep = deps(row).find((item) => item.name === "value");
+
+    expect(dep).toBeDefined();
+    expect(dep!.valueId).toBe(itemsId);
+    expect(dep!.valuePath).toEqual(["items"]);
+    db.close();
+  });
+
+  it("19. object-pattern .map callbacks are bound to entries", async () => {
     write(
       "src/ObjectPatternMap.tsx",
       `
@@ -932,12 +976,16 @@ describe("analyser corner fixtures", () => {
     const row = renderRows(db, "Item")[0]!;
     const dep = deps(row).find((item) => item.name === "id");
 
-    // KNOWN GAP: bindMapParams only handles an Identifier first parameter, so
-    // an ObjectPattern destructure leaves `id` unresolved.
+    // `id` is the destructured `id` field of each `items` entry.
     expect(itemsProp).toBeTruthy();
     expect(dep).toBeDefined();
-    expect(dep!.valueId).toBeUndefined();
-    expect(dep!.valuePath).toBeUndefined();
+    expect(dep!.value).toEqual({
+      type: "ref",
+      refType: "named",
+      name: "id",
+    });
+    expect(dep!.valueId).toBe(itemsProp);
+    expect(dep!.valuePath).toEqual(["items", "id"]);
     db.close();
   });
 });

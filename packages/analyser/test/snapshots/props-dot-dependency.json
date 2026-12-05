@@ -148,7 +148,7 @@
           "kind": "normal",
           "type": "jsx",
           "file": "/src/main.tsx",
-          "hash": "815155748d03cf4",
+          "hash": "e644fd365faade16",
           "dependencies": {
             "cec4bdc6c41a05ae": {
               "id": "cec4bdc6c41a05ae",
@@ -160,7 +160,8 @@
             "column": 2
           },
           "render": {
-            "id": "StrictMode",
+            "id": "6bbdbd6d9dba921c",
+            "srcId": "StrictMode",
             "instanceId": "6bbdbd6d9dba921c",
             "tag": "StrictMode",
             "dependencies": [],
@@ -173,7 +174,8 @@
             "kind": "jsx",
             "children": {
               "1734d9e42c38c95c": {
-                "id": "f1feac25b9f6456e",
+                "id": "1734d9e42c38c95c",
+                "srcId": "f1feac25b9f6456e",
                 "instanceId": "1734d9e42c38c95c",
                 "tag": "CardBody",
                 "dependencies": [
@@ -199,7 +201,8 @@
                 "kind": "jsx",
                 "children": {
                   "911c27b82aa6d5a8": {
-                    "id": "/src/main.tsx:p:8:6",
+                    "id": "911c27b82aa6d5a8",
+                    "srcId": "911c27b82aa6d5a8",
                     "instanceId": "911c27b82aa6d5a8",
                     "tag": "p",
                     "dependencies": [],
@@ -383,7 +386,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/App.tsx",
-          "hash": "4ac8da41f1ae77a9",
+          "hash": "88dd784e7f57d3e7",
           "dependencies": {},
           "loc": {
             "line": 3,
@@ -514,7 +517,7 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/App.tsx",
-              "hash": "ead7ca256f69b7c9",
+              "hash": "bcd1c7746d808eb8",
               "dependencies": {
                 "ea0bfe2446268ce8": {
                   "id": "ea0bfe2446268ce8",
@@ -526,7 +529,8 @@
                 "column": 4
               },
               "render": {
-                "id": "/src/App.tsx:div:18:4",
+                "id": "3d50b56716bf678d",
+                "srcId": "3d50b56716bf678d",
                 "instanceId": "3d50b56716bf678d",
                 "tag": "div",
                 "dependencies": [],
@@ -539,7 +543,8 @@
                 "kind": "jsx",
                 "children": {
                   "57a6bb522462eaf7": {
-                    "id": "",
+                    "id": "57a6bb522462eaf7",
+                    "srcId": "57a6bb522462eaf7",
                     "instanceId": "57a6bb522462eaf7",
                     "tag": "Ternary",
                     "dependencies": [],
@@ -572,7 +577,8 @@
           "return": "4868cad7295c6f83",
           "children": {
             "3d50b56716bf678d": {
-              "id": "/src/App.tsx:div:18:4",
+              "id": "3d50b56716bf678d",
+              "srcId": "3d50b56716bf678d",
               "instanceId": "3d50b56716bf678d",
               "tag": "div",
               "dependencies": [],
@@ -585,7 +591,8 @@
               "kind": "jsx",
               "children": {
                 "57a6bb522462eaf7": {
-                  "id": "",
+                  "id": "57a6bb522462eaf7",
+                  "srcId": "57a6bb522462eaf7",
                   "instanceId": "57a6bb522462eaf7",
                   "tag": "Ternary",
                   "dependencies": [],
@@ -932,13 +939,13 @@
   },
   "edges": [
     {
-      "from": "f1feac25b9f6456e",
-      "to": "4868cad7295c6f83",
+      "from": "57a6bb522462eaf7",
+      "to": "f1feac25b9f6456e",
       "label": "render"
     },
     {
-      "from": "",
-      "to": "f1feac25b9f6456e",
+      "from": "f1feac25b9f6456e",
+      "to": "4868cad7295c6f83",
       "label": "render"
     },
     {

@@ -105,6 +105,7 @@ export class JSXVariable extends Variable<"jsx", "normal"> {
       kind: render.kind,
       data_json: JSON.stringify({
         instanceId: render.instanceId,
+        srcId: render.srcId,
         dependencies: render.dependencies,
         isDependency: render.isDependency,
       }),

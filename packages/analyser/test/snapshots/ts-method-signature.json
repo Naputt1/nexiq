@@ -148,7 +148,7 @@
           "kind": "normal",
           "type": "jsx",
           "file": "/src/main.tsx",
-          "hash": "939967f0753a38f8",
+          "hash": "bf80e0df41446c9a",
           "dependencies": {
             "cec4bdc6c41a05ae": {
               "id": "cec4bdc6c41a05ae",
@@ -160,7 +160,8 @@
             "column": 2
           },
           "render": {
-            "id": "StrictMode",
+            "id": "6bbdbd6d9dba921c",
+            "srcId": "StrictMode",
             "instanceId": "6bbdbd6d9dba921c",
             "tag": "StrictMode",
             "dependencies": [],
@@ -173,7 +174,8 @@
             "kind": "jsx",
             "children": {
               "c7ccfcf52fed6762": {
-                "id": "311c554b828f67a5",
+                "id": "c7ccfcf52fed6762",
+                "srcId": "311c554b828f67a5",
                 "instanceId": "c7ccfcf52fed6762",
                 "tag": "App",
                 "dependencies": [],
@@ -454,7 +456,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/App.tsx",
-          "hash": "f8cf6378a743c0db",
+          "hash": "bd683238fa90727d",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -476,14 +478,15 @@
               "kind": "normal",
               "type": "jsx",
               "file": "/src/App.tsx",
-              "hash": "f463ac57d18aabcb",
+              "hash": "ec5f9932fbaee848",
               "dependencies": {},
               "loc": {
                 "line": 13,
                 "column": 9
               },
               "render": {
-                "id": "/src/App.tsx:div:13:9",
+                "id": "fe6478e6f2df7661",
+                "srcId": "fe6478e6f2df7661",
                 "instanceId": "fe6478e6f2df7661",
                 "tag": "div",
                 "dependencies": [],
@@ -513,7 +516,8 @@
           "return": "ac19971c890d320a",
           "children": {
             "fe6478e6f2df7661": {
-              "id": "/src/App.tsx:div:13:9",
+              "id": "fe6478e6f2df7661",
+              "srcId": "fe6478e6f2df7661",
               "instanceId": "fe6478e6f2df7661",
               "tag": "div",
               "dependencies": [],
