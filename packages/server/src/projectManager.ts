@@ -1064,6 +1064,78 @@ export class ProjectManager {
       definitions_results.push(definition);
     }
 
+    // Re-export indirection: a barrel can expose a symbol that has no local
+    // declaration, either because the name is an alias or because the original
+    // lives outside the analysed file set. Follow the dedicated `re-export`
+    // edge so the answer still points at the declaring file when it is
+    // available, and mark the result partial because usages are not complete.
+    let resolvedViaReExport = false;
+    let reExportPartialReason: string | undefined;
+    if (definitions_results.length === 0) {
+      const reExports = project
+        .db!.db.prepare(
+          `
+          SELECT rel.from_id, rel.to_id, rel.line, rel.column, rel.data_json,
+                 f.path AS barrel_file,
+                 e.name AS target_name, e.kind AS target_kind,
+                 e.line AS target_line, e.column AS target_column,
+                 tf.path AS target_file
+          FROM relations rel
+          JOIN files f ON rel.file_id = f.id
+          LEFT JOIN entities e ON e.id = rel.to_id
+          LEFT JOIN scopes sc ON e.scope_id = sc.id
+          LEFT JOIN files tf ON sc.file_id = tf.id
+          WHERE rel.kind = 're-export'
+            AND (json_extract(rel.data_json, '$.name') = ? OR e.name = ?)
+        `,
+        )
+        .all(query, query) as Array<{
+        from_id: string;
+        to_id: string;
+        line: number | null;
+        column: number | null;
+        data_json: string | null;
+        barrel_file: string;
+        target_name: string | null;
+        target_kind: string | null;
+        target_line: number | null;
+        target_column: number | null;
+        target_file: string | null;
+      }>;
+
+      const seenDefinitions = new Set<string>();
+      const barrelFiles = new Set<string>();
+
+      for (const row of reExports) {
+        const declaredFile = row.target_file ?? row.barrel_file;
+        if (isExcluded(row.barrel_file) || isExcluded(declaredFile)) continue;
+
+        const line = row.target_file ? (row.target_line ?? 0) : (row.line ?? 0);
+        const column = row.target_file
+          ? (row.target_column ?? 0)
+          : (row.column ?? 0);
+        const key = `${declaredFile}:${line}:${column}`;
+        if (seenDefinitions.has(key)) continue;
+        seenDefinitions.add(key);
+
+        definitions_results.push({
+          kind: row.target_kind ?? "re-export",
+          name: row.target_name ?? query,
+          file: declaredFile,
+          loc: { line, column },
+        });
+        resolvedViaReExport = true;
+        barrelFiles.add(row.barrel_file);
+      }
+
+      if (resolvedViaReExport) {
+        const via = [...barrelFiles].join(", ");
+        reExportPartialReason =
+          `Symbol "${query}" was resolved through a re-export in ${via}; ` +
+          `definitions and usages may be incomplete. Use 'search_workspace_symbol' or 'grep_search' to verify.`;
+      }
+    }
+
     // 3. Query usage-render-call relations for cross-file JSX usage
     //    These are created by usageCollector.ts during analysis and always
     //    have correct cross-file data (unlike the renders table which misses
@@ -1289,6 +1361,15 @@ export class ProjectManager {
             `definitions and usages may be incomplete. Use 'search_workspace_symbol' or 'grep_search' to verify.`,
         };
       }
+    }
+
+    if (resolvedViaReExport) {
+      return {
+        definitions: definitions_results,
+        externalUsages,
+        completeness: "partial",
+        partialReason: reExportPartialReason,
+      };
     }
 
     return {

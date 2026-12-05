@@ -428,6 +428,18 @@
       "var": {},
       "relations": [
         {
+          "from_id": "symbol:re-export:/src/ReExport.ts:AliasedA",
+          "to_id": "a32b256a44b5089f",
+          "kind": "re-export",
+          "line": 1,
+          "column": 9,
+          "data_json": {
+            "name": "AliasedA",
+            "importedName": "SubComponentA",
+            "source": "/src/Nested.tsx"
+          }
+        },
+        {
           "from_id": "symbol:import:/src/ReExport.ts:MainNested",
           "to_id": "scope:module:/src/ReExport.ts",
           "kind": "usage-read",

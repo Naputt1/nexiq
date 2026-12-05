@@ -155,6 +155,14 @@ function isComponentRenderTarget(
 }
 
 
+export type ReExportData = {
+  name: string;
+  importedName: string;
+  source: string;
+  line: number;
+  column: number;
+};
+
 export class File {
   path: string;
   fingerPrint: string;
@@ -499,6 +507,37 @@ export class File {
 
   public addRelation(relation: ComponentRelation) {
     this.relations.push(relation);
+  }
+
+  /**
+   * Records a barrel/re-export statement as a dedicated `re-export` edge.
+   * The target (`to_id`) starts as a placeholder because the exported entity
+   * may live in a file that has not been loaded yet; `resolveExports` rewrites
+   * it to the resolved original entity once every file is available.
+   */
+  public addReExport(data: ReExportData) {
+    const fromId = `symbol:re-export:${this.path}:${data.name}`;
+    const exists = this.relations.some(
+      (relation) =>
+        relation.kind === "re-export" &&
+        relation.from_id === fromId &&
+        relation.line === data.line &&
+        relation.column === data.column,
+    );
+    if (exists) return;
+
+    this.relations.push({
+      from_id: fromId,
+      to_id: fromId,
+      kind: "re-export",
+      line: data.line,
+      column: data.column,
+      data_json: {
+        name: data.name,
+        importedName: data.importedName,
+        source: data.source,
+      },
+    });
   }
 
   public getDeepestScope(loc: VariableLoc): Scope {
@@ -1579,6 +1618,13 @@ export class FileDB {
     assert(file != null, "File not found");
 
     file.addImport(fileImport);
+  }
+
+  public addReExport(fileName: string, data: ReExportData) {
+    const file = this.files.get(fileName);
+    assert(file != null, "File not found");
+
+    file.addReExport(data);
   }
 
   public setEntryPoint(fileName: string, entryPoint: EntryPoint) {

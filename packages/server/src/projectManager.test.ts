@@ -994,8 +994,97 @@ describe("ProjectManager", () => {
       expect(results.externalUsages).toHaveLength(0);
     });
 
-    it("collects call-shaped usages of imported symbols, deduped by file", async () => {
+    it("resolves an aliased barrel re-export to the original declaration", async () => {
       mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("FROM symbols s")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 're-export'")) {
+          s.all.mockReturnValue([
+            {
+              from_id: "symbol:re-export:/src/index.tsx:AliasedButton",
+              to_id: "ent-button",
+              line: 5,
+              column: 1,
+              data_json: JSON.stringify({
+                name: "AliasedButton",
+                importedName: "Button",
+                source: "/src/button.tsx",
+              }),
+              barrel_file: "/src/index.tsx",
+              target_name: "Button",
+              target_kind: "component",
+              target_line: 12,
+              target_column: 3,
+              target_file: "/src/button.tsx",
+            },
+          ]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const results = await projectManager.findSymbol(
+        projectPath,
+        "AliasedButton",
+      );
+
+      expect(results.definitions).toEqual([
+        {
+          kind: "component",
+          name: "Button",
+          file: "/src/button.tsx",
+          loc: { line: 12, column: 3 },
+        },
+      ]);
+      expect(results.completeness).toBe("partial");
+      expect(results.partialReason).toContain("may be incomplete");
+      expect(results.partialReason).toContain("re-export");
+    });
+
+    it("uses the barrel location when the re-export target is not indexed", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("FROM symbols s")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 're-export'")) {
+          s.all.mockReturnValue([
+            {
+              from_id: "symbol:re-export:/src/index.tsx:Button",
+              to_id: "symbol:export:/src/index.tsx:Button",
+              line: 7,
+              column: 1,
+              data_json: JSON.stringify({
+                name: "Button",
+                importedName: "Button",
+                source: "@acme/components",
+              }),
+              barrel_file: "/src/index.tsx",
+              target_name: null,
+              target_kind: null,
+              target_line: null,
+              target_column: null,
+              target_file: null,
+            },
+          ]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const results = await projectManager.findSymbol(projectPath, "Button");
+
+      expect(results.definitions).toEqual([
+        {
+          kind: "re-export",
+          name: "Button",
+          file: "/src/index.tsx",
+          loc: { line: 7, column: 1 },
+        },
+      ]);
+      expect(results.completeness).toBe("partial");
+      expect(results.partialReason).toContain("may be incomplete");
+    });
+
+    it("collects call-shaped usages of imported symbols, deduped by file", async () => {      mockDb.prepare.mockImplementation((sql: string) => {
         const s = createMockStmt();
         if (sql.includes("FROM symbols s")) {
           s.all.mockReturnValue([]);
