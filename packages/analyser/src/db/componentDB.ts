@@ -21,6 +21,8 @@ import type {
   VarKind,
   FunctionReturn,
   ComponentDBResolve,
+  ComponentRelation,
+  UsageOccurrence,
   ComponentFileVarClass,
   ComponentFileVarMethod,
   ComponentFileVarBaseTypeFunction,
@@ -82,6 +84,7 @@ export type ComponentDBOptions = {
   dir: string;
   sqlite: SqliteDB | undefined;
   tsConfigManager?: TsConfigManager | undefined;
+  tsConfigBaseUrl?: string | undefined;
 };
 
 const IMPORT_CACHE_MAX = 200_000;
@@ -100,6 +103,7 @@ export class ComponentDB {
   private packageJson: PackageJson;
   private viteAliases: Record<string, string>;
   private tsConfigManager: TsConfigManager | undefined;
+  private tsConfigBaseUrl: string | undefined;
 
   private importFileNameCache = new Map<string, string>();
 
@@ -107,6 +111,7 @@ export class ComponentDB {
 
   private jsxStack: string[] = [];
   private renderInstanceStack: (string | undefined)[] = [];
+  private jsxParamScopes: Map<string, ComponentInfoRenderDependency[]>[] = [];
 
   constructor(options: ComponentDBOptions) {
     this.edges = [];
@@ -119,6 +124,7 @@ export class ComponentDB {
     this.packageJson = options.packageJson;
     this.viteAliases = options.viteAliases;
     this.tsConfigManager = options.tsConfigManager;
+    this.tsConfigBaseUrl = options.tsConfigBaseUrl;
 
     this.dir = options.dir;
     this.sqlite = options.sqlite;
@@ -127,6 +133,30 @@ export class ComponentDB {
   public clearStack() {
     this.jsxStack = [];
     this.renderInstanceStack = [];
+    this.jsxParamScopes = [];
+  }
+
+  /**
+   * The `.map` visitor pushes the callback's parameter → iterated-expression
+   * linkage here for the duration of the map call, so JSX inside the callback
+   * can resolve parameters (including nested maps) back to prop origins.
+   */
+  public pushJSXParamScope(scope: Map<string, ComponentInfoRenderDependency[]>) {
+    this.jsxParamScopes.push(scope);
+  }
+
+  public popJSXParamScope() {
+    return this.jsxParamScopes.pop();
+  }
+
+  public getJSXParamDependency(
+    name: string,
+  ): ComponentInfoRenderDependency | undefined {
+    for (let i = this.jsxParamScopes.length - 1; i >= 0; i--) {
+      const deps = this.jsxParamScopes[i]!.get(name);
+      if (deps && deps.length > 0) return deps[0];
+    }
+    return undefined;
   }
 
   public pushJSX(id: string) {
@@ -581,6 +611,78 @@ export class ComponentDB {
     }
   }
 
+  /**
+   * Record an accessed prop: a `prop` entity owned by the enclosing component
+   * plus a usage-read relation from that entity to the component. The relation
+   * is what getFieldAccesses-style queries and render dependency resolution
+   * (File#getDependenciesIds) use to connect a prop name to its entity.
+   */
+  public comAddPropUsage(
+    fileName: string,
+    loc: VariableLoc,
+    prop: Omit<PropData, "id">,
+    extras: {
+      accessPath?: string[] | undefined;
+      isOptional?: boolean | undefined;
+      displayLabel?: string | undefined;
+    } = {},
+  ): string | undefined {
+    const component = this.files.getReactFunctionFromLoc(fileName, loc);
+    if (component == null || !isReactFunctionVariable(component)) {
+      return undefined;
+    }
+
+    const id = `${component.id}:prop:${prop.name}`;
+    this.comAddProp(loc, fileName, { ...prop, id });
+
+    const file = this.files.get(fileName);
+    if (!file) return id;
+
+    const ownerKind = component.kind;
+    const occurrence: UsageOccurrence = {
+      usageId: getDeterministicId(
+        fileName,
+        component.id,
+        id,
+        "usage-read",
+        `${loc.line}:${loc.column}`,
+        JSON.stringify(extras),
+      ),
+      filePath: fileName,
+      line: loc.line,
+      column: loc.column,
+      ownerId: component.id,
+      ownerKind,
+      accessPath: extras.accessPath,
+      isOptional: extras.isOptional,
+      isComputed: false,
+      displayLabel: extras.displayLabel ?? prop.name,
+    };
+
+    const relation: ComponentRelation = {
+      from_id: id,
+      to_id: component.id,
+      kind: "usage-read",
+      line: loc.line,
+      column: loc.column,
+      data_json: occurrence,
+    };
+
+    const exists = file.relations.some(
+      (existing) =>
+        existing.from_id === relation.from_id &&
+        existing.to_id === relation.to_id &&
+        existing.kind === relation.kind &&
+        existing.line === relation.line &&
+        existing.column === relation.column,
+    );
+    if (!exists) {
+      file.addRelation(relation);
+    }
+
+    return id;
+  }
+
   public comAddRef(
     loc: VariableLoc,
     fileName: string,
@@ -802,8 +904,8 @@ export class ComponentDB {
     let srcId = srcIdOverride ?? "";
     let isDependency = false;
 
-    if (!srcIdOverride && tag === "Fragment") {
-      srcId = `${fileName}:Fragment:${loc.line}:${loc.column}`;
+    if (!srcIdOverride && (tag === "Fragment" || kind === "loop")) {
+      srcId = `${fileName}:${tag}:${loc.line}:${loc.column}`;
     } else {
       const v = this.files.getHookInfoFromLoc(fileName, loc);
       if (v && isBaseFunctionVariable(v)) {
@@ -1043,7 +1145,7 @@ export class ComponentDB {
           if (ref.refType === "named") {
             refId = this.getVariableID(ref.name, variable.file.path);
           } else if (ref.refType === "qualified" && ref.names.length > 0) {
-            refId = this.getVariableID(ref.names[0], variable.file.path);
+            refId = this.getVariableID(ref.names[0]!, variable.file.path);
           }
 
           if (refId) {
@@ -1250,6 +1352,12 @@ export class ComponentDB {
     this.files.setResolving(true);
     this.unresolvedResolveTasks = [];
 
+    // Re-exports (and `export default ImportedName`) start as phantom
+    // deterministic ids because the target file may not be loaded yet. Every
+    // file is loaded before resolve() runs, so redirect them before dependency
+    // tasks capture export ids — otherwise render targets keep the phantom id.
+    this.resolveExports();
+
     const maxRetries = 1000;
     let retries = 0;
 
@@ -1317,6 +1425,60 @@ export class ComponentDB {
     return [...this.unresolvedResolveTasks];
   }
 
+  /**
+   * Resolve a file export name to the entity that ultimately defines it,
+   * following `export {X} from "./y"` chains and `export default Imported`.
+   * Falls back to the file's current (deterministic) export id when the target
+   * is outside the analyser's visible file set.
+   */
+  private resolveExportId(
+    file: File,
+    name: string,
+    visited: Set<string>,
+  ): string | null {
+    const cacheKey = `${file.path}\u0001${name}`;
+    if (visited.has(cacheKey)) return null;
+    visited.add(cacheKey);
+
+    const localId = file.getVariableID(name);
+    if (localId) return localId;
+
+    const imported = file.import.get(name);
+    if (imported) {
+      if (this.files.has(imported.source)) {
+        const target = this.files.get(imported.source);
+        const targetName =
+          imported.type === "default"
+            ? target.defaultExport
+            : imported.importedName;
+        if (targetName) {
+          const resolved = this.resolveExportId(target, targetName, visited);
+          if (resolved) return resolved;
+        }
+
+        const viaExport = target.getExport(imported, this.files);
+        if (viaExport) return viaExport;
+      }
+
+      // Cross-package links are filled in by the workspace phase when
+      // available; keep the best id we have.
+      if (imported.resolvedId) return imported.resolvedId;
+    }
+
+    return file.export[name]?.id ?? null;
+  }
+
+  private resolveExports() {
+    for (const file of this.files.getFiles()) {
+      for (const exported of Object.values(file.export)) {
+        const id = this.resolveExportId(file, exported.name, new Set());
+        if (id) {
+          exported.id = id;
+        }
+      }
+    }
+  }
+
   public getUnresolvedResolveTasks() {
     return [...this.unresolvedResolveTasks];
   }
@@ -1344,35 +1506,79 @@ export class ComponentDB {
     return resolved;
   }
 
+  /**
+   * Normalize a project-relative path to the leading-slash form used as the
+   * file key (e.g. "components/x" -> "/components/x"). Returns the input
+   * unchanged when it points outside the analysed directory.
+   */
+  private toProjectPath(source: string): string {
+    const absolute = path.isAbsolute(source)
+      ? path.normalize(source)
+      : path.normalize(path.join(this.dir, source));
+    const relative = path.relative(this.dir, absolute);
+    if (relative === "" || relative.startsWith("..") || path.isAbsolute(relative)) {
+      return source;
+    }
+    return "/" + relative.split(path.sep).join("/");
+  }
+
+  private projectPathExists(source: string): boolean {
+    const absBase = path.join(
+      this.dir,
+      source.startsWith("/") ? "." + source : source,
+    );
+    if (fs.existsSync(absBase)) return true;
+
+    const sourceExt = path.extname(absBase);
+    const stripped = sourceExt ? absBase.slice(0, -sourceExt.length) : absBase;
+    const knownExts = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"];
+    for (const ext of knownExts) {
+      if (fs.existsSync(`${stripped}${ext}`)) return true;
+    }
+    return false;
+  }
+
+  private applyAliases(source: string): string | undefined {
+    let matched: string | undefined;
+    for (const alias of Object.keys(this.viteAliases)) {
+      if (alias === "") continue;
+      if (source === alias || source.startsWith(alias + "/")) {
+        if (matched === undefined || alias.length > matched.length) {
+          matched = alias;
+        }
+      }
+    }
+    if (matched === undefined) return undefined;
+
+    const target = this.viteAliases[matched] ?? "";
+    const rest = source.slice(matched.length).replace(/^\//, "");
+    return this.toProjectPath(rest ? path.join(target, rest) : target);
+  }
+
   private resolveImportFileName(name: string, fileName: string): string {
     let source = name;
     if (source.startsWith(".") || source.startsWith("..")) {
       const fileDir = path.dirname(fileName);
       source = path.join(fileDir, source);
       source = path.normalize(source);
-    } else if (!this.isDependency(source, fileName)) {
-      let isAliase = false;
-      for (const alias in this.viteAliases) {
-        if (source.startsWith(alias)) {
-          source = path.join(
-            this.viteAliases[alias] ?? "",
-            `./${source.slice(alias.length)}`,
-          );
-          isAliase = true;
-          break;
-        } else if (source.startsWith(alias + "/")) {
-          source = path.join(
-            this.viteAliases[alias] ?? "",
-            `./${source.slice(alias.length + 1)}`,
-          );
-          isAliase = true;
-          break;
+    } else {
+      // Explicit aliases (vite `resolve.alias` and tsconfig `paths`) win,
+      // including for workspace package names that map to local sources.
+      const aliased = this.applyAliases(source);
+      if (aliased !== undefined) {
+        source = aliased;
+      } else if (!this.isDependency(source, fileName)) {
+        // tsconfig `baseUrl`: non-relative imports are resolved from it.
+        // Only adopt the mapped path when it points at a real project file,
+        // otherwise a bare package name (e.g. "react" in a fixture without a
+        // package.json dependency entry) would turn into a bogus "/react".
+        const candidate =
+          this.tsConfigBaseUrl && this.tsConfigBaseUrl !== "."
+            ? this.toProjectPath(path.join(this.tsConfigBaseUrl, source))
+            : this.toProjectPath(source);
+        if (this.projectPathExists(candidate)) {
+          source = candidate;
         }
-      }
-
-      if (isAliase) {
-        source = path.join(this.dir, source);
-        source = source.replace(this.dir, "");
       }
     }
 

@@ -6,7 +6,7 @@ import type {
 } from "@nexiq/shared";
 import { Variable } from "./variable.ts";
 import type { File } from "../fileDB.ts";
-import { isScope } from "./type.ts";
+import { isReactFunctionVariable, isScope } from "./type.ts";
 
 export class JSXVariable extends Variable<"jsx", "normal"> {
   render: ComponentInfoRender | null;
@@ -73,6 +73,20 @@ export class JSXVariable extends Variable<"jsx", "normal"> {
     }
   }
 
+  /**
+   * The component (or hook) entity that owns this JSX tree. Render rows must
+   * point at the nearest enclosing React entity, not at helper functions or
+   * class methods that happen to contain the JSX.
+   */
+  private getParentEntityId(): string {
+    let parent = this.parent;
+    while (parent && !isScope(parent)) {
+      if (isReactFunctionVariable(parent)) return parent.id;
+      parent = parent.parent;
+    }
+    return this.id;
+  }
+
   private recursiveInsertRender(
     batch: DBBatch,
     render: ComponentInfoRender,
@@ -81,8 +95,7 @@ export class JSXVariable extends Variable<"jsx", "normal"> {
     batch.renders.add({
       id: render.id,
       file_id: 0,
-      parent_entity_id:
-        this.parent && !isScope(this.parent) ? this.parent.id : this.id,
+      parent_entity_id: this.getParentEntityId(),
       parent_render_id: parentRenderId,
       render_index: render.renderIndex,
       tag: render.tag,

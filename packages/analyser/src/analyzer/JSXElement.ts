@@ -1,14 +1,18 @@
 import * as t from "@babel/types";
 import type traverse from "@babel/traverse";
 import type { ComponentDB } from "../db/componentDB.ts";
+import type { ReactFunctionVariable } from "../db/variable/reactFunctionVariable.ts";
 import type {
   ComponentInfoRenderDependency,
+  PropData,
+  PropDataType,
   VariableName,
 } from "@nexiq/shared";
 import assert from "assert";
 import generate from "@babel/generator";
 import { getDeterministicId } from "../utils/hash.ts";
 import { getExpressionData, walkExpressionDeps } from "./type/helper.ts";
+import { getMemberChain, getPropsAccess } from "./propsAccess.ts";
 import {
   isJSXVariable,
   isComponentVariable,
@@ -17,11 +21,146 @@ import {
 
 const generateFn: typeof generate.default = generate.default || generate;
 
+function findProp(
+  props: PropData[],
+  name: string,
+): PropData | undefined {
+  for (const prop of props) {
+    if (prop.name === name) return prop;
+    if (prop.props) {
+      const found = findProp(prop.props, name);
+      if (found) return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the iterated expression of a `.map` call to a dataflow origin:
+ * the prop entity for `props.items`/`this.props.items`, the linked callback
+ * parameter for nested maps (`article.comments`), or a local/state variable.
+ */
+function resolveOrigin(
+  componentDB: ComponentDB,
+  fileName: string,
+  expr: t.Expression,
+  component: ReactFunctionVariable,
+): ComponentInfoRenderDependency | null {
+  const access = getPropsAccess(expr, component.propName);
+  if (access) {
+    const loc = expr.loc
+      ? { line: expr.loc.start.line, column: expr.loc.start.column }
+      : null;
+    let id = findProp(component.props, access.propName)?.id;
+    if (loc) {
+      id =
+        componentDB.comAddPropUsage(
+          fileName,
+          loc,
+          { name: access.propName, type: "any", kind: "prop", loc },
+          {
+            accessPath: access.accessPath,
+            isOptional: access.isOptional,
+            displayLabel: access.propName,
+          },
+        ) ?? id;
+    }
+    if (!id) return null;
+    return {
+      id: getDeterministicId(access.propName),
+      name: access.propName,
+      value: { type: "ref", refType: "named", name: access.propName },
+      valueId: id,
+      valuePath: access.accessPath,
+    };
+  }
+
+  const chain = getMemberChain(expr);
+  if (!chain || !t.isIdentifier(chain.base)) return null;
+  const baseName = chain.base.name;
+
+  const param = componentDB.getJSXParamDependency(baseName);
+  if (param?.valueId) {
+    return {
+      ...param,
+      valuePath: [...(param.valuePath ?? []), ...chain.segments],
+    };
+  }
+
+  const prop = findProp(component.props, baseName);
+  if (prop) {
+    return {
+      id: getDeterministicId(baseName),
+      name: baseName,
+      value: { type: "ref", refType: "named", name: baseName },
+      valueId: prop.id,
+      valuePath: [baseName, ...chain.segments],
+    };
+  }
+
+  const id = componentDB.getVariableID(baseName, fileName);
+  if (!id) return null;
+  return {
+    id: getDeterministicId(baseName),
+    name: baseName,
+    value: { type: "ref", refType: "named", name: baseName },
+    valueId: id,
+    ...(chain.segments.length > 0 ? { valuePath: chain.segments } : {}),
+  };
+}
+
+/**
+ * Bind the first callback parameter of a `.map` to the iterated expression so
+ * JSX inside the callback can link `item` back to (e.g.) `props.items`.
+ */
+function bindMapParams(
+  callback: t.ArrowFunctionExpression | t.FunctionExpression,
+  origin: ComponentInfoRenderDependency | null,
+): Map<string, ComponentInfoRenderDependency[]> {
+  const scope = new Map<string, ComponentInfoRenderDependency[]>();
+  const first = callback.params[0];
+
+  if (first && t.isIdentifier(first)) {
+    const dependency: ComponentInfoRenderDependency = {
+      id: getDeterministicId(first.name),
+      name: first.name,
+      value: { type: "ref", refType: "named", name: first.name },
+    };
+    if (origin?.valueId) {
+      dependency.valueId = origin.valueId;
+      if (origin.valuePath && origin.valuePath.length > 0) {
+        dependency.valuePath = origin.valuePath;
+      }
+    }
+    scope.set(first.name, [dependency]);
+  }
+
+  return scope;
+}
+
 function extractDependencies(
+  componentDB: ComponentDB,
   expr: t.Expression,
   name: string,
   dependency: ComponentInfoRenderDependency[],
 ) {
+  const chain = getMemberChain(expr);
+  if (chain && t.isIdentifier(chain.base)) {
+    const linked = componentDB.getJSXParamDependency(chain.base.name);
+    if (linked) {
+      const entry: ComponentInfoRenderDependency = {
+        ...linked,
+        id: getDeterministicId(name),
+        name,
+      };
+      if (chain.segments.length > 0) {
+        entry.valuePath = [...(linked.valuePath ?? []), ...chain.segments];
+      }
+      dependency.push(entry);
+      return;
+    }
+  }
+
   const data = getExpressionData(expr);
   if (data) {
     dependency.push({
@@ -36,7 +175,7 @@ function extractDependencies(
     dependency.push({
       id: getDeterministicId("this"),
       name: "this",
-      value: { type: "this" },
+      value: { type: "this" } as unknown as PropDataType,
     });
     return;
   }
@@ -56,6 +195,13 @@ function extractDependencies(
   let found = false;
   walkExpressionDeps(expr, (refName) => {
     found = true;
+    const linked = componentDB.getJSXParamDependency(refName);
+    if (linked) {
+      // Preserve the map-parameter linkage (`item` -> `props.items`) on the
+      // dependency entry while keeping the existing {id,name,value} shape.
+      dependency.push({ ...linked, id: getDeterministicId(name), name });
+      return;
+    }
     dependency.push({
       id: getDeterministicId(name),
       name: name,
@@ -134,6 +280,7 @@ export default function JSXElement(
             if (prop.value?.type === "JSXExpressionContainer") {
               if (t.isExpression(prop.value.expression)) {
                 extractDependencies(
+                  componentDB,
                   prop.value.expression,
                   prop.name.name,
                   dependency,
@@ -150,7 +297,7 @@ export default function JSXElement(
               });
             }
           } else if (prop.type === "JSXSpreadAttribute") {
-            extractDependencies(prop.argument, "...", dependency);
+            extractDependencies(componentDB, prop.argument, "...", dependency);
           }
         }
 
@@ -347,13 +494,19 @@ export default function JSXElement(
 
       if (t.isExpression(nodePath.node.expression)) {
         const dependencies: ComponentInfoRenderDependency[] = [];
-        extractDependencies(nodePath.node.expression, "child", dependencies);
+        extractDependencies(
+          componentDB,
+          nodePath.node.expression,
+          "child",
+          dependencies,
+        );
 
         for (const dep of dependencies) {
           if (dep.valueId) {
             componentDB.addVariableDependency(fileName, currentJSX, {
               id: dep.valueId,
               name: dep.name,
+              ...(dep.valuePath ? { valuePath: dep.valuePath } : {}),
             });
           } else if (
             dep.value.type === "ref" &&
@@ -462,31 +615,51 @@ export default function JSXElement(
     CallExpression: {
       enter(nodePath: traverse.NodePath<t.CallExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
-        // Check if it's a map (loop)
-        let isMap = false;
         if (
-          t.isMemberExpression(nodePath.node.callee) &&
-          t.isIdentifier(nodePath.node.callee.property, { name: "map" })
+          !t.isMemberExpression(nodePath.node.callee) ||
+          !t.isIdentifier(nodePath.node.callee.property, { name: "map" })
         ) {
-          isMap = true;
+          return;
         }
-
-        if (!isMap) return;
 
         assert(nodePath.node.loc?.start != null);
         const loc = {
           line: nodePath.node.loc.start.line,
           column: nodePath.node.loc.start.column,
         };
+
+        const file = componentDB.getFile(fileName);
+        const component = file.getReactFunctionFromLoc(loc);
+        const origin =
+          component && isComponentVariable(component)
+            ? resolveOrigin(
+                componentDB,
+                fileName,
+                nodePath.node.callee.object as t.Expression,
+                component,
+              )
+            : null;
+
         const id = componentDB.comAddRender(
           fileName,
           "Loop",
-          [],
+          origin ? [origin] : [],
           loc,
           "loop",
           componentDB.getCurrentRenderInstance(),
         );
         componentDB.pushRenderInstance(id);
+
+        // The callback runs inside this map, so parameters resolve to the
+        // iterated expression for JSX traversed until exit().
+        const callback = nodePath.node.arguments[0];
+        componentDB.pushJSXParamScope(
+          callback &&
+            (t.isArrowFunctionExpression(callback) ||
+              t.isFunctionExpression(callback))
+            ? bindMapParams(callback, origin)
+            : new Map(),
+        );
       },
       exit(nodePath: traverse.NodePath<t.CallExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
@@ -494,6 +667,7 @@ export default function JSXElement(
           t.isMemberExpression(nodePath.node.callee) &&
           t.isIdentifier(nodePath.node.callee.property, { name: "map" })
         ) {
+          componentDB.popJSXParamScope();
           componentDB.popRenderInstance();
         }
       },
