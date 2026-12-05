@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { getHeapStatistics } from "node:v8";
 import type { CaseResult } from "./case.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,6 +28,7 @@ interface CliArgs {
   packageConcurrency?: number;
   reps: number;
   noSqlite: boolean;
+  reuseCache: boolean;
   out?: string;
   nodeArgs: string[];
 }
@@ -37,6 +39,7 @@ function parseArgs(argv: string[]): CliArgs {
     threads: os.cpus().length,
     reps: 3,
     noSqlite: false,
+    reuseCache: false,
     nodeArgs: ["--max-old-space-size=4096"],
   };
   for (let i = 0; i < argv.length; i++) {
@@ -78,6 +81,9 @@ function parseArgs(argv: string[]): CliArgs {
       case "--in-memory":
         args.noSqlite = true;
         break;
+      case "--reuse-cache":
+        args.reuseCache = true;
+        break;
       case "--reps":
       case "-r":
         args.reps = parseNumber("--reps", next());
@@ -117,6 +123,8 @@ function runCase(
     fileWorkerThreads: number;
     packageConcurrency?: number;
     persist?: boolean;
+    warm?: boolean;
+    cacheDir?: string;
     rep: number;
     root: string;
   },
@@ -144,6 +152,7 @@ function runCase(
       fileWorkerThreads: payload.fileWorkerThreads,
       packageConcurrency: payload.packageConcurrency,
       persist: payload.persist !== false,
+      warm: payload.warm === true,
       rep: payload.rep,
       durationMs: 0,
       peakRssBytes: 0,
@@ -193,6 +202,17 @@ function formatBytes(bytes: number): string {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
   return `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
+}
+
+function formatMb(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(0)}MB`;
+}
+
+function envNumber(name: string): number | undefined {
+  const raw = process.env[name];
+  if (!raw) return undefined;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
 }
 
 interface ModeSummary {
@@ -255,9 +275,28 @@ async function main() {
     );
   }
 
+  // Effective caps: env vars override the defaults the analyser/worker pool
+  // use. The parent heap limit is what V8 actually granted this process, and
+  // --expose-gc decides whether analyser code can call global.gc().
+  const envCaps = {
+    totalWorkers: envNumber("NEXIQ_TOTAL_WORKERS"),
+    workerHeapMb: envNumber("NEXIQ_WORKER_HEAP_MB"),
+    analysisHeapMb: envNumber("NEXIQ_ANALYSIS_HEAP_MB"),
+  };
+  const parentHeapLimitBytes = getHeapStatistics().heap_size_limit;
+  const exposeGc = process.execArgv.includes("--expose-gc");
+  const caps = {
+    totalWorkers: envCaps.totalWorkers ?? args.threads,
+    workerHeapMb: envCaps.workerHeapMb ?? 1024,
+    analysisHeapMb: envCaps.analysisHeapMb,
+    parentHeapLimitBytes,
+    exposeGc,
+  };
+
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
   const caseScript = path.join(__dirname, "case.js");
 
+  const warmMode = args.reuseCache && !args.noSqlite;
   console.log(
     `Analysis benchmark: ${projects.map((p) => p.name).join(", ")} x ${args.reps} reps`,
   );
@@ -267,8 +306,13 @@ async function main() {
   console.log(
     `  parallel -> fileWorkerThreads: ${args.threads}, packageConcurrency: ${
       args.packageConcurrency ?? "auto"
-    }, persist: ${args.noSqlite ? "off" : "on"}`,
+    }, persist: ${args.noSqlite ? "off" : "on"}, cache: ${
+      warmMode ? "reuse (warm reps)" : "fresh per rep"
+    }`,
   );
+  if (args.reuseCache && args.noSqlite) {
+    console.log("  --reuse-cache ignored with --no-sqlite (no cache written)");
+  }
   console.log("");
 
   const allResults: CaseResult[] = [];
@@ -289,31 +333,46 @@ async function main() {
         mode === "serial" ? 1 : args.threads;
       const packageConcurrency =
         mode === "serial" ? 1 : args.packageConcurrency;
-      for (let rep = 1; rep <= args.reps; rep++) {
-        process.stdout.write(
-          `  [${project.name}/${mode}] rep ${rep}/${args.reps}...`,
-        );
-        const result = await runCase(
-          caseScript,
-          {
-            project: project.name,
-            mode,
-            fileWorkerThreads,
-            packageConcurrency,
-            persist: !args.noSqlite,
-            rep,
-            root: absoluteRoot,
-          },
-          args.nodeArgs,
-        );
-        allResults.push(result);
-        byMode[mode].push(result);
-        if (result.error) {
-          console.log(` FAILED (${result.error.slice(0, 120)})`);
-        } else {
-          console.log(
-            ` done in ${formatMs(result.durationMs)} (peak ${formatBytes(result.peakRssBytes)})`,
+      // Warm mode: one temp DB dir per case (project+mode), reused by every
+      // rep so reps 2+ hit the SQLite cache, then removed after the case.
+      const cacheDir = warmMode
+        ? fs.mkdtempSync(
+            path.join(os.tmpdir(), `nexiq-bench-${project.name}-${mode}-`),
+          )
+        : undefined;
+      try {
+        for (let rep = 1; rep <= args.reps; rep++) {
+          process.stdout.write(
+            `  [${project.name}/${mode}] rep ${rep}/${args.reps}...`,
           );
+          const result = await runCase(
+            caseScript,
+            {
+              project: project.name,
+              mode,
+              fileWorkerThreads,
+              packageConcurrency,
+              persist: !args.noSqlite,
+              warm: warmMode,
+              cacheDir,
+              rep,
+              root: absoluteRoot,
+            },
+            args.nodeArgs,
+          );
+          allResults.push(result);
+          byMode[mode].push(result);
+          if (result.error) {
+            console.log(` FAILED (${result.error.slice(0, 120)})`);
+          } else {
+            console.log(
+              ` done in ${formatMs(result.durationMs)} (peak ${formatBytes(result.peakRssBytes)}${result.warm ? ", warm" : ""})`,
+            );
+          }
+        }
+      } finally {
+        if (cacheDir) {
+          fs.rmSync(cacheDir, { recursive: true, force: true });
         }
       }
     }
@@ -353,6 +412,13 @@ async function main() {
       );
     }
   }
+
+  console.log("");
+  console.log(
+    `  caps: workers=${caps.totalWorkers} parent=${formatMb(caps.parentHeapLimitBytes)} worker=${caps.workerHeapMb}MB${
+      caps.analysisHeapMb !== undefined ? ` analysis=${caps.analysisHeapMb}MB` : ""
+    } gc=${caps.exposeGc ? "exposed" : "hidden"}`,
+  );
 
   console.log("");
   console.log("Phase breakdown (median rep, cumulative ms)");
@@ -403,6 +469,10 @@ async function main() {
       cpuModel: os.cpus()[0]?.model,
       totalMemoryBytes: os.totalmem(),
       gitHead,
+      caps: {
+        ...caps,
+        env: envCaps,
+      },
     },
     config: {
       projects: projects.map((p) => p.name),
@@ -410,6 +480,7 @@ async function main() {
       packageConcurrency: args.packageConcurrency,
       reps: args.reps,
       persist: !args.noSqlite,
+      reuseCache: args.reuseCache,
     },
     summary: Object.fromEntries(
       [...summaryByProject.entries()].map(([name, s]) => [
