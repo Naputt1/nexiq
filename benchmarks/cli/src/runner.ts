@@ -12,6 +12,12 @@ import type {
 } from "openai/resources/chat/completions";
 import dotenv from "dotenv";
 import { fileURLToPath } from "url";
+import {
+  hasExpectedAnswer,
+  judgeFor,
+  scoreExactSubstring,
+} from "./judge.js";
+import type { Judge } from "./judge.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -76,6 +82,8 @@ export interface BenchmarkResult {
     stderr: string;
     exitCode: number;
   };
+  /** Which success scorer ran: exact substring or the legacy LLM judge. */
+  judge?: Judge;
   errorMessage?: string;
   steps: BenchmarkStep[];
 }
@@ -567,6 +575,7 @@ export class BenchmarkRunner {
     let iterations = 0;
     const MAX_ITERATIONS = scenario.max_iterations || 15;
     let success = false;
+    let judge: Judge | undefined;
 
     while (iterations < MAX_ITERATIONS) {
       iterations++;
@@ -665,7 +674,14 @@ export class BenchmarkRunner {
           );
           success = verifyResult.success;
           verificationOutput = verifyResult.output;
+        } else if (hasExpectedAnswer(scenario)) {
+          judge = "exact";
+          success = scoreExactSubstring(
+            response.content,
+            scenario.expected_answer_contains,
+          );
         } else {
+          judge = judgeFor(scenario);
           success = await this.evaluateSuccess(llm, scenario, response.content);
         }
         break;
@@ -696,6 +712,7 @@ export class BenchmarkRunner {
       latencyMs: Date.now() - startTime,
       steps,
       verificationOutput,
+      ...(judge ? { judge } : {}),
     };
     this.results.push(result);
     return result;
