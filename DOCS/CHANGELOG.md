@@ -81,3 +81,13 @@ Honest limits: accuracy is equal, not better. On a query the graph cannot
 answer, trying it first costs a penalty (worst measured +32% tokens).
 Completeness is the open integrity gap: silent partial answers are why the
 server change adds `completeness`/`partialReason`.
+
+## 2026-12-06 — Phase 6–7: issue sweep
+
+- **Fixed (issues #4 #5 #6 #7, PR #33):** `useContext` variables now typed as `context` kind with the resolved context name; `setState` updater arguments named (`setCountUpdater`) instead of `anonymous@line:col`; unresolvable render tags produce `unresolved:<tag>` render targets instead of empty endpoints; test type errors verified clean.
+- **Fixed (fresh-corpus gaps, PR #32):** bare arrow-function components (`const Portal = props => createPortal(...)`, `memo`/`forwardRef` over arrows) are component entities; member-expression usages on imported/module-scope objects (`StackingOrder.STACKING_CONTEXT`) recorded with base labels. Evergreen fresh suite: hard macro-F1 0.56 → 0.90, silent-miss 0%.
+- **Added (#24, PR #31):** dedicated `re-export` relation through barrels; `get_symbol_info` resolves barrel-only names to the original declaration and flags `partial` ("may be incomplete").
+- **Added (#25 #26 #27 #30, PR #35):** cross-package child hierarchy and trace unions; per-site render relations (`line`/`column` on render edges, no more `(from,to,kind)` collapse); workspace package DB handles opened once per project instead of per query; `completeness`/`partialReason` mirrored onto WebSocket `get_node_detail`/`call_tool` and the extension SDK.
+- **Harness (#28 #29, PR #34):** diff-harness classifies third-party/unresolved symbols instead of counting them GRAPH-MISSING; legacy benchmark runner scores exact-match when `expected_answer_contains` exists, LLM judge only as recorded fallback.
+- **Closed:** #23 (silent ConfirmModal usages — fixed by the 2026-12-05 engine close; probe evidence in the issue).
+- **Post-merge regression:** tuned suite macro 0.95 / hard 1.00 / silent 0% (no regression); evergreen hard 0.89 (−0.01 vs pre-merge: the StackingOrder re-export barrel is no longer counted as a usage — recorded in VERDICT.md as the `uses ≠ references` contract backlog).
