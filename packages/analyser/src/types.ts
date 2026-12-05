@@ -160,6 +160,7 @@ export interface WorkerSessionConfig {
   packageJsonData: Record<string, unknown>;
   runId?: string | undefined;
   tsConfigMap?: Record<string, boolean>;
+  tsConfigBaseUrl?: string | undefined;
 }
 
 export interface FileBatchTask {

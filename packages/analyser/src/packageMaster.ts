@@ -9,7 +9,7 @@ import type {
   PackageRow,
   ComponentDBResolve,
 } from "@nexiq/shared";
-import { getTsConfigAliases, getViteAliases } from "./vite.ts";
+import { getTsConfigAliases, getTsConfigBaseUrl, getViteAliases } from "./vite.ts";
 import { ComponentDB } from "./db/componentDB.ts";
 import { TsConfigManager } from "./tsconfig.ts";
 import type { PackageJson as PackageJsonStore } from "./db/packageJson.ts";
@@ -285,6 +285,7 @@ export class PackageMaster {
   private resolveTasksByFile = new Map<string, ComponentDBResolve[]>();
   private readonly viteAliases: Record<string, string>;
   private readonly tsConfigManager: TsConfigManager;
+  private readonly tsConfigBaseUrl: string | undefined;
   private readonly componentDB: ComponentDB;
   private readonly packageRow: PackageRow | undefined;
   private readonly runId: string;
@@ -307,12 +308,14 @@ export class PackageMaster {
       ...getTsConfigAliases(this.srcDir),
     };
     this.tsConfigManager = new TsConfigManager(this.srcDir);
+    this.tsConfigBaseUrl = getTsConfigBaseUrl(this.srcDir);
     this.componentDB = new ComponentDB({
       packageJson: this.packageJson,
       viteAliases: this.viteAliases,
       dir: this.srcDir,
       sqlite: this.sqlite,
       tsConfigManager: this.tsConfigManager,
+      tsConfigBaseUrl: this.tsConfigBaseUrl,
     });
     this.packageRow = getPackageRow(this.packageJson, this.srcDir);
     this.packageName =
@@ -534,7 +537,6 @@ export class PackageMaster {
           ),
           FunctionExpression: FunctionExpression(this.componentDB, fileName),
           ...JSXElement(this.componentDB, fileName),
-          CallExpression: CallExpression(this.componentDB, fileName),
           TSTypeAliasDeclaration: TSTypeAliasDeclaration(
             this.componentDB,
             fileName,
@@ -550,10 +552,11 @@ export class PackageMaster {
           TSExportAssignment: TSExportAssignment(this.componentDB, fileName),
           TSNamespaceExportDeclaration: TSNamespaceExportDeclaration(this.componentDB, fileName),
           TSDeclareMethod: TSDeclareMethod(this.componentDB, fileName),
-          MemberExpression: MemberExpression(this.componentDB, fileName),
           AssignmentExpression: AssignmentExpression(this.componentDB, fileName),
           ...BlockScope(this.componentDB, fileName),
         },
+        MemberExpression(this.componentDB, fileName),
+        { CallExpression: CallExpression(this.componentDB, fileName) },
         usage.visitors,
         {
           Program: {
@@ -695,7 +698,6 @@ export class PackageMaster {
       }
       this.mainReconstructMs += performance.now() - reconstructStart;
       this.resolveTasksByFile.set(filePath, message.resolveTasks);
-      const sqliteStart = performance.now();
       this.markFileStatus(filePath, "parsed", {
         fileHash: result.hash,
         fingerprint: result.fingerPrint,
@@ -703,13 +705,7 @@ export class PackageMaster {
       const file = this.componentDB.getFile(filePath);
       if (this.sqlite && file) {
         file.package_id = this.packageRow?.id;
-        this.sqlite.saveFileResultsForRun(
-          this.runId,
-          file,
-          this.packageRow?.id,
-        );
       }
-      this.sqliteWriteMs += performance.now() - sqliteStart;
       succeededFiles.push(filePath);
       return false;
     }
@@ -807,6 +803,7 @@ export class PackageMaster {
           packageJsonData: this.packageJson.rawData,
           runId: this.runId,
           tsConfigMap: this.tsConfigManager.toJSON(),
+          tsConfigBaseUrl: this.tsConfigBaseUrl,
         },
       );
       const batchSize = this.getBatchSize(
@@ -928,11 +925,6 @@ export class PackageMaster {
               if (this.packageRow?.id) {
                 file.package_id = this.packageRow.id;
               }
-              this.sqlite.saveFileResultsForRun(
-                this.runId,
-                file,
-                this.packageRow?.id,
-              );
             }
           }
           succeededFiles.push(filePath);
@@ -971,7 +963,6 @@ export class PackageMaster {
       this.onPhase?.("ipcWait", ipcWaitMs);
       this.onPhase?.("mainMerge", mainMergeMs);
       this.onPhase?.("mainReconstruct", this.mainReconstructMs);
-      this.onPhase?.("sqliteWrite", this.sqliteWriteMs);
     }
 
     for (const filePath of succeededFiles) {
@@ -1002,6 +993,21 @@ export class PackageMaster {
     );
 
     if (this.sqlite) {
+      // Persist after resolution so renders rows come from the final tree,
+      // including JSX children that were only linked by resolve().
+      const sqliteWriteStart = performance.now();
+      for (const filePath of succeededFiles) {
+        const file = this.componentDB.getFile(filePath);
+        if (file) {
+          this.sqlite.saveFileResultsForRun(
+            this.runId,
+            file,
+            this.packageRow?.id,
+          );
+        }
+      }
+      this.sqliteWriteMs = performance.now() - sqliteWriteStart;
+      this.onPhase?.("sqliteWrite", this.sqliteWriteMs);
       this.sqlite.saveEdges(edges);
 
       const packages = this.packageJson.getAllLoadedPackages();

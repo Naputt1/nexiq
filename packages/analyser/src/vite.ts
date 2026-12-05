@@ -83,10 +83,13 @@ export function getViteAliases(
   return aliases;
 }
 
-export function getTsConfigAliases(dir: string): Record<string, string> {
+function parseTsConfig(dir: string): {
+  baseUrl?: string | undefined;
+  paths?: Record<string, string[]> | undefined;
+} | null {
   const tsconfigPath = path.join(dir, "tsconfig.json");
   if (!fs.existsSync(tsconfigPath)) {
-    return {};
+    return null;
   }
 
   try {
@@ -100,21 +103,53 @@ export function getTsConfigAliases(dir: string): Record<string, string> {
       )
       .replace(/,\s*([}\]])/g, "$1");
 
-    const tsconfig = JSON.parse(cleanedCode);
-    const paths = tsconfig?.compilerOptions?.paths;
-    if (!paths) return {};
-
-    const aliases: Record<string, string> = {};
-    for (const [key, value] of Object.entries(paths)) {
-      const aliasKey = key.replace("/*", "");
-      const replacement = (value as string[])[0]?.replace("/*", "");
-      if (aliasKey && replacement) {
-        aliases[aliasKey] = replacement;
-      }
-    }
-    return aliases;
+    const tsconfig = JSON.parse(cleanedCode) as {
+      compilerOptions?: {
+        baseUrl?: string;
+        paths?: Record<string, string[]>;
+      };
+    };
+    return {
+      baseUrl: tsconfig?.compilerOptions?.baseUrl,
+      paths: tsconfig?.compilerOptions?.paths,
+    };
   } catch (e) {
     console.warn("Failed to parse tsconfig.json", e);
-    return {};
+    return null;
   }
+}
+
+/**
+ * The compilerOptions.baseUrl of the project's tsconfig, relative to `dir`.
+ * Used to resolve non-relative imports that have no explicit path mapping.
+ */
+export function getTsConfigBaseUrl(dir: string): string | undefined {
+  return parseTsConfig(dir)?.baseUrl;
+}
+
+export function getTsConfigAliases(dir: string): Record<string, string> {
+  const config = parseTsConfig(dir);
+  const paths = config?.paths;
+  if (!paths) return {};
+
+  const baseUrl = config?.baseUrl;
+  const aliases: Record<string, string> = {};
+  for (const [key, value] of Object.entries(paths)) {
+    const aliasKey = key.replace("/*", "");
+    const pathValue = (value as string[])[0];
+    if (!aliasKey || !pathValue) continue;
+
+    let replacement = pathValue.replace("/*", "");
+    // Path mappings are resolved against baseUrl when it is set.
+    if (
+      baseUrl &&
+      baseUrl !== "." &&
+      !path.isAbsolute(replacement) &&
+      !replacement.startsWith(".")
+    ) {
+      replacement = path.join(baseUrl, replacement);
+    }
+    aliases[aliasKey] = replacement;
+  }
+  return aliases;
 }
