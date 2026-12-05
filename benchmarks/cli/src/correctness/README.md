@@ -103,3 +103,30 @@ pnpm correctness:diff --rebuild
 change because persisted graph rows can be stale even when file hashes match.
 Output is `src/correctness/results/diff_<timestamp>.json` plus a summary table
 (MATCH / GRAPH-MISSING / GRAPH-EXTRA / PARTIAL) and the top render disagreements.
+
+### Resolution before scoring
+
+A symbol only enters the MATCH/MISSING denominators when the oracle can show
+the graph is supposed to model it. Each record carries a `resolution`:
+
+| resolution | meaning |
+| --- | --- |
+| `graph` | a corpus file declares the symbol (function/const/class, HOC wrapper, or local re-export), or the graph produced render sites or definitions itself |
+| `third-party` | every reference imports it from a bare package specifier (for example `react-router-dom`); the graph intentionally does not model `node_modules` |
+| `unresolved` | no corpus declaration and no readable import, so the oracle cannot judge it |
+
+`third-party` and `unresolved` records are excluded from the classification
+denominators and counted separately in `resolutionCounts`. Their would-be
+classifications are still recorded in `excludedClassifications` so a real graph
+miss is not hidden, and the summary prints the excluded counts next to the
+scored table.
+
+## Legacy runner
+
+`src/runner.ts` is the original performance benchmark (`pnpm benchmark`). New
+work belongs in this directory. The runner still supports scenarios with
+`expected_answer_contains`, but it now scores those by exact, case-insensitive
+substring match and records `judge: "exact"`; it never sends them to the LLM
+judge. Scenarios without expected answers keep the legacy `evaluateSuccess`
+fallback and record `judge: "llm"`. That fallback is not ground truth — treat
+results from it as unverified and use the correctness harness for claims.
