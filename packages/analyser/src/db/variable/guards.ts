@@ -32,3 +32,7 @@ export function isStateVariable(v: Variable): boolean {
 export function isRefVariable(v: Variable): boolean {
   return v.type === "data" && v.kind === "ref";
 }
+
+export function isContextVariable(v: Variable): boolean {
+  return v.type === "data" && v.kind === "context";
+}
