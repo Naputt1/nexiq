@@ -28,6 +28,7 @@ import { RefVariable } from "./refVariable.ts";
 import { VariableRegistry } from "./registry.ts";
 import { getVariableNameKey } from "../../analyzer/pattern.ts";
 import { CallHookVariable } from "./callHookVariable.ts";
+import { ContextVariable } from "./contextVariable.ts";
 
 export abstract class ReactFunctionVariable<
   TKind extends ReactVarKind = ReactVarKind,
@@ -101,6 +102,24 @@ export abstract class ReactFunctionVariable<
         {
           id,
           ...calHook,
+        },
+        this.file,
+      ),
+    );
+
+    return id;
+  }
+
+  public addContext(
+    context: Omit<ConstructorParameters<typeof ContextVariable>[0], "id">,
+  ): string {
+    const id = `${this.id}:context:${context.loc.line}:${context.loc.column}`;
+
+    this.var.add(
+      new ContextVariable(
+        {
+          id,
+          ...context,
         },
         this.file,
       ),

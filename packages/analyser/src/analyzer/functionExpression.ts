@@ -2,7 +2,7 @@ import * as t from "@babel/types";
 import type traverse from "@babel/traverse";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { ComponentFileVarBaseTypeFunction } from "@nexiq/shared";
-import { getAssignedCallWrapperInfo } from "../utils.ts";
+import { getAssignedCallWrapperInfo, getStateUpdaterName } from "../utils.ts";
 import { getDeterministicId } from "../utils/hash.ts";
 
 export default function FunctionExpression(
@@ -54,15 +54,28 @@ export default function FunctionExpression(
         column: nodePath.node.loc!.start.column,
       };
 
+      const updaterName = getStateUpdaterName(
+        nodePath,
+        componentDB,
+        fileName,
+      );
+      const variableName =
+        updaterName ?? `anonymous@${loc.line}:${loc.column}`;
+
       const functionVariable: Omit<
         ComponentFileVarBaseTypeFunction<"normal">,
         "var" | "components" | "kind" | "file" | "hash" | "children" | "id"
       > = {
         name: {
           type: "identifier",
-          name: `anonymous@${loc.line}:${loc.column}`,
+          name: variableName,
           loc: loc,
-          id: getDeterministicId(`anonymous@${loc.line}:${loc.column}`),
+          id: updaterName
+            ? getDeterministicId(
+                fileName,
+                `${variableName}@${loc.line}:${loc.column}`,
+              )
+            : getDeterministicId(`anonymous@${loc.line}:${loc.column}`),
         },
         type: "function",
         loc: loc,

@@ -64,6 +64,48 @@ export function getReactHookInfo(
   return null;
 }
 
+/**
+ * Detects `setX((value) => ...)` state updater callbacks. The callback is the
+ * first argument of a useState/useReducer setter, which upstream would register
+ * as an anonymous function. Return the name the callback should get instead.
+ */
+export function getStateUpdaterName(
+  path: NodePath<t.ArrowFunctionExpression | t.FunctionExpression>,
+  componentDB: ComponentDB,
+  fileName: string,
+): string | undefined {
+  const parentPath = path.parentPath;
+  if (!parentPath?.isCallExpression()) return undefined;
+  if (parentPath.node.arguments[0] !== path.node) return undefined;
+
+  const callee = parentPath.node.callee;
+  if (!t.isIdentifier(callee)) return undefined;
+
+  const binding = path.scope.getBinding(callee.name);
+  if (!binding || !binding.path.isVariableDeclarator()) return undefined;
+
+  const { id, init } = binding.path.node;
+  if (!t.isArrayPattern(id) || !init || !t.isCallExpression(init)) {
+    return undefined;
+  }
+
+  const elementIndex = id.elements.findIndex(
+    (element) => t.isIdentifier(element, { name: callee.name }),
+  );
+  // `const [count, setCount] = useState(0)`: index 1 is the setter.
+  if (elementIndex !== 1) return undefined;
+
+  const hookInfo = getReactHookInfo(init, componentDB, fileName);
+  if (
+    !hookInfo?.isReact ||
+    (hookInfo.name !== "useState" && hookInfo.name !== "useReducer")
+  ) {
+    return undefined;
+  }
+
+  return `${callee.name}Updater`;
+}
+
 export function getCalleeName(
   callee: t.CallExpression["callee"],
 ): string | undefined {
@@ -168,6 +210,18 @@ export function returnJSX(node: Node): boolean {
     }
     if (n.type === "LogicalExpression") {
       return isJSX(n.right);
+    }
+    // A component that renders through a portal still returns a React node;
+    // `createPortal(children, node)` is the JSX-equivalent final expression.
+    if (n.type === "CallExpression") {
+      const callee = n.callee;
+      if (t.isIdentifier(callee)) {
+        return callee.name === "createPortal";
+      }
+      if (t.isMemberExpression(callee)) {
+        return t.isIdentifier(callee.property) &&
+          callee.property.name === "createPortal";
+      }
     }
     return false;
   };

@@ -203,10 +203,12 @@ export type VarType = "function" | "data" | "jsx" | "class";
 export type ReactFunctionVar = "component" | "hook";
 export type ReactStateVar = "state" | "ref";
 export type ReactWithCallbackVar = "memo" | "callback";
+export type ReactContextVar = "context";
 export type ReactVarKind =
   | ReactFunctionVar
   | ReactStateVar
-  | ReactWithCallbackVar;
+  | ReactWithCallbackVar
+  | ReactContextVar;
 export type VarKind = "normal" | "class" | "method" | "property" | "attribute" | ReactVarKind;
 
 export type VariableNamePattern =
@@ -369,6 +371,17 @@ export type ComponentFileVarRef = ComponentFileVarReact<"data", "ref"> & {
   defaultData: PropDataType;
 };
 
+/**
+ * A variable initialized from `useContext(SomeContext)`. `context` is the name
+ * of the context argument when it can be resolved, e.g. "MyContext".
+ */
+export type ComponentFileVarContext = ComponentFileVarReact<
+  "data",
+  "context"
+> & {
+  context?: string | undefined;
+};
+
 export type ComponentFileVarHook = ComponentFileVarReactFunction<
   "hook",
   "function"
@@ -437,6 +450,7 @@ export type ComponentFileVar =
   | ComponentFileVarState
   | ComponentFileVarCallHook
   | ComponentFileVarRef
+  | ComponentFileVarContext
   | ComponentFileVarNormal
   | ComponentFileVarHook
   | ComponentFileVarCallback
@@ -522,6 +536,10 @@ export interface RefMetadata {
   defaultData: PropDataType;
 }
 
+export interface ContextMetadata {
+  context?: string | undefined;
+}
+
 export interface HookMetadata extends HookInfo, FunctionMetadata {}
 
 export interface CallbackMetadata extends ReactDependencies, HookMetadata {
@@ -559,6 +577,7 @@ export type EntityMetadata =
   | StateMetadata
   | CallHookMetadata
   | RefMetadata
+  | ContextMetadata
   | HookMetadata
   | CallbackMetadata
   | MemoMetadata

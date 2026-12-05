@@ -107,7 +107,7 @@
           "line": 13,
           "column": 6,
           "data_json": {
-            "usageId": "2db0d3f8aa5bcc08",
+            "usageId": "25afe2b036a3a3f4",
             "filePath": "/eslint.config.js",
             "line": 13,
             "column": 6,
@@ -119,7 +119,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "js.configs.recommended"
+            "displayLabel": "js"
           }
         },
         {
@@ -129,7 +129,7 @@
           "line": 14,
           "column": 6,
           "data_json": {
-            "usageId": "b1d48d0898b1360b",
+            "usageId": "ffd5d736eb8bee15",
             "filePath": "/eslint.config.js",
             "line": 14,
             "column": 6,
@@ -141,7 +141,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "tseslint.configs.recommended"
+            "displayLabel": "tseslint"
           }
         },
         {
@@ -151,7 +151,7 @@
           "line": 15,
           "column": 6,
           "data_json": {
-            "usageId": "6e20074bba47f41f",
+            "usageId": "e6a35585ff0b0568",
             "filePath": "/eslint.config.js",
             "line": 15,
             "column": 6,
@@ -164,7 +164,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "reactHooks.configs.flat.recommended"
+            "displayLabel": "reactHooks"
           }
         },
         {
@@ -174,7 +174,7 @@
           "line": 16,
           "column": 6,
           "data_json": {
-            "usageId": "be30bb43927e8508",
+            "usageId": "2e56886808e9adfb",
             "filePath": "/eslint.config.js",
             "line": 16,
             "column": 6,
@@ -186,7 +186,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "reactRefresh.configs.vite"
+            "displayLabel": "reactRefresh"
           }
         },
         {
@@ -196,7 +196,7 @@
           "line": 20,
           "column": 15,
           "data_json": {
-            "usageId": "10735967364fdad3",
+            "usageId": "b91dab82909bea3a",
             "filePath": "/eslint.config.js",
             "line": 20,
             "column": 15,
@@ -207,7 +207,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "globals.browser"
+            "displayLabel": "globals"
           }
         }
       ]
@@ -1395,7 +1395,7 @@
           "line": 9,
           "column": 38,
           "data_json": {
-            "usageId": "d01706b1d4fed2de",
+            "usageId": "834b42b040765e32",
             "filePath": "/src/StaticComponents.tsx",
             "line": 9,
             "column": 38,
@@ -1406,7 +1406,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.Component"
+            "displayLabel": "React"
           }
         },
         {
@@ -2024,7 +2024,7 @@
           "line": 11,
           "column": 33,
           "data_json": {
-            "usageId": "e6cfd38c2718a5a7",
+            "usageId": "aa7257412644386a",
             "filePath": "/src/SimpleClass.tsx",
             "line": 11,
             "column": 33,
@@ -2035,7 +2035,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.Component"
+            "displayLabel": "React"
           }
         },
         {
@@ -2880,7 +2880,7 @@
           "line": 3,
           "column": 33,
           "data_json": {
-            "usageId": "89e85e99d8b5e1ef",
+            "usageId": "89dd50de044826b2",
             "filePath": "/src/NewFeatures.tsx",
             "line": 3,
             "column": 33,
@@ -2891,7 +2891,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.Component"
+            "displayLabel": "React"
           }
         },
         {
@@ -2901,7 +2901,7 @@
           "line": 4,
           "column": 10,
           "data_json": {
-            "usageId": "a9b51ba896adb6da",
+            "usageId": "b3dcccebea7be149",
             "filePath": "/src/NewFeatures.tsx",
             "line": 4,
             "column": 10,
@@ -2912,7 +2912,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.createRef"
+            "displayLabel": "React"
           }
         },
         {
@@ -3607,7 +3607,7 @@
           "line": 3,
           "column": 34,
           "data_json": {
-            "usageId": "35a1edcf44eb6146",
+            "usageId": "b407109d8dc8a9f6",
             "filePath": "/src/NestedRender.tsx",
             "line": 3,
             "column": 34,
@@ -3618,7 +3618,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.Component"
+            "displayLabel": "React"
           }
         },
         {
@@ -4079,7 +4079,7 @@
           "line": 3,
           "column": 33,
           "data_json": {
-            "usageId": "ef6c5b20f415156d",
+            "usageId": "90d1eeb9be876efa",
             "filePath": "/src/ArrowRender.tsx",
             "line": 3,
             "column": 33,
@@ -4090,7 +4090,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.Component"
+            "displayLabel": "React"
           }
         }
       ]
@@ -4919,202 +4919,282 @@
     {
       "from": "67ab56c21d437e71",
       "to": "f358aecd5ab85cf9",
-      "label": "render"
+      "label": "render",
+      "line": 3,
+      "column": 49
     },
     {
       "from": "f7066f914897672a",
       "to": "10d0f1bd0be05b5c",
-      "label": "render"
+      "label": "render",
+      "line": 5,
+      "column": 2
     },
     {
       "from": "356f4e007a7b8c08",
       "to": "c27ead97d427732d",
-      "label": "render"
+      "label": "render",
+      "line": 7,
+      "column": 21
     },
     {
       "from": "df67c87f23fed77c",
       "to": "9e8c5da57531f7dc",
-      "label": "render"
+      "label": "render",
+      "line": 19,
+      "column": 6
     },
     {
       "from": "67ab56c21d437e71",
       "to": "df67c87f23fed77c",
-      "label": "render"
+      "label": "render",
+      "line": 20,
+      "column": 8
     },
     {
       "from": "f7066f914897672a",
       "to": "df67c87f23fed77c",
-      "label": "render"
+      "label": "render",
+      "line": 21,
+      "column": 8
     },
     {
       "from": "356f4e007a7b8c08",
       "to": "df67c87f23fed77c",
-      "label": "render"
+      "label": "render",
+      "line": 22,
+      "column": 8
     },
     {
       "from": "df67c87f23fed77c",
       "to": "e838f970512bd026",
-      "label": "render"
+      "label": "render",
+      "line": 20,
+      "column": 8
     },
     {
       "from": "df67c87f23fed77c",
       "to": "5bd270f39d92e2ae",
-      "label": "render"
+      "label": "render",
+      "line": 21,
+      "column": 8
     },
     {
       "from": "df67c87f23fed77c",
       "to": "82b89e686b11572a",
-      "label": "render"
+      "label": "render",
+      "line": 22,
+      "column": 8
     },
     {
       "from": "b04033a58b519d57",
       "to": "431482b71e120dba",
-      "label": "render"
+      "label": "render",
+      "line": 25,
+      "column": 6
     },
     {
       "from": "b04033a58b519d57",
       "to": "96b3b35a05efa263",
-      "label": "render"
+      "label": "render",
+      "line": 26,
+      "column": 8
     },
     {
       "from": "b04033a58b519d57",
       "to": "bf3a5d24297f55e6",
-      "label": "render"
+      "label": "render",
+      "line": 27,
+      "column": 8
     },
     {
       "from": "159c25777cb32c5c",
       "to": "947854ffafa1bccd",
-      "label": "render"
+      "label": "render",
+      "line": 19,
+      "column": 6
     },
     {
       "from": "159c25777cb32c5c",
       "to": "e8728de8a24d728",
-      "label": "render"
+      "label": "render",
+      "line": 20,
+      "column": 8
     },
     {
       "from": "159c25777cb32c5c",
       "to": "8b54ddf9b98607b4",
-      "label": "render"
+      "label": "render",
+      "line": 21,
+      "column": 8
     },
     {
       "from": "159c25777cb32c5c",
       "to": "5c3a30e26a607f5a",
-      "label": "render"
+      "label": "render",
+      "line": 22,
+      "column": 8
     },
     {
       "from": "f6e530a81c178cd2",
       "to": "4b5ef47ccce90a95",
-      "label": "render"
+      "label": "render",
+      "line": 6,
+      "column": 6
     },
     {
       "from": "f6e530a81c178cd2",
       "to": "cdd1d9bb1d1cf133",
-      "label": "render"
+      "label": "render",
+      "line": 7,
+      "column": 8
     },
     {
       "from": "f6e530a81c178cd2",
       "to": "6cb608ecad02c76d",
-      "label": "render"
+      "label": "render",
+      "line": 13,
+      "column": 11
     },
     {
       "from": "f6e530a81c178cd2",
       "to": "4bde3afb610c72eb",
-      "label": "render"
+      "label": "render",
+      "line": 19,
+      "column": 6
     },
     {
       "from": "420ef52ceb818c1",
       "to": "f6e530a81c178cd2",
-      "label": "render"
+      "label": "render",
+      "line": 21,
+      "column": 13
     },
     {
       "from": "f6e530a81c178cd2",
       "to": "9a66fb36be76eb73",
-      "label": "render"
+      "label": "render",
+      "line": 21,
+      "column": 8
     },
     {
       "from": "216167f81fcb87bd",
       "to": "603b2a53f6795d86",
-      "label": "render"
+      "label": "render",
+      "line": 8,
+      "column": 6
     },
     {
       "from": "216167f81fcb87bd",
       "to": "1458a754b6727f0",
-      "label": "render"
+      "label": "render",
+      "line": 9,
+      "column": 8
     },
     {
       "from": "216167f81fcb87bd",
       "to": "f70ac2777b4ad259",
-      "label": "render"
+      "label": "render",
+      "line": 10,
+      "column": 8
     },
     {
       "from": "b04033a58b519d57",
       "to": "311c554b828f67a5",
-      "label": "render"
+      "label": "render",
+      "line": 10,
+      "column": 6
     },
     {
       "from": "df67c87f23fed77c",
       "to": "311c554b828f67a5",
-      "label": "render"
+      "label": "render",
+      "line": 12,
+      "column": 6
     },
     {
       "from": "f6e530a81c178cd2",
       "to": "311c554b828f67a5",
-      "label": "render"
+      "label": "render",
+      "line": 16,
+      "column": 6
     },
     {
       "from": "216167f81fcb87bd",
       "to": "311c554b828f67a5",
-      "label": "render"
+      "label": "render",
+      "line": 18,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "1c68783e81f4ad97",
-      "label": "render"
+      "label": "render",
+      "line": 8,
+      "column": 4
     },
     {
       "from": "311c554b828f67a5",
       "to": "bcb6e8732dcbb80e",
-      "label": "render"
+      "label": "render",
+      "line": 9,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "42716fa6f9df0230",
-      "label": "render"
+      "label": "render",
+      "line": 10,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "97cf3327e298b004",
-      "label": "render"
+      "label": "render",
+      "line": 11,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "e154d6be45200aa9",
-      "label": "render"
+      "label": "render",
+      "line": 12,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "f4c5b70f0be95e52",
-      "label": "render"
+      "label": "render",
+      "line": 13,
+      "column": 8
     },
     {
       "from": "311c554b828f67a5",
       "to": "f8ba2fcb6279ea09",
-      "label": "render"
+      "label": "render",
+      "line": 15,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "a5dee8ec7fc4dc00",
-      "label": "render"
+      "label": "render",
+      "line": 16,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "74e04b4116fbb4f2",
-      "label": "render"
+      "label": "render",
+      "line": 17,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "967eb61cba3ad6fc",
-      "label": "render"
+      "label": "render",
+      "line": 18,
+      "column": 6
     },
     {
       "from": "f358aecd5ab85cf9",

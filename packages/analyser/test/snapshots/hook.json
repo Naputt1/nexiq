@@ -107,7 +107,7 @@
           "line": 13,
           "column": 6,
           "data_json": {
-            "usageId": "2db0d3f8aa5bcc08",
+            "usageId": "25afe2b036a3a3f4",
             "filePath": "/eslint.config.js",
             "line": 13,
             "column": 6,
@@ -119,7 +119,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "js.configs.recommended"
+            "displayLabel": "js"
           }
         },
         {
@@ -129,7 +129,7 @@
           "line": 14,
           "column": 6,
           "data_json": {
-            "usageId": "b1d48d0898b1360b",
+            "usageId": "ffd5d736eb8bee15",
             "filePath": "/eslint.config.js",
             "line": 14,
             "column": 6,
@@ -141,7 +141,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "tseslint.configs.recommended"
+            "displayLabel": "tseslint"
           }
         },
         {
@@ -151,7 +151,7 @@
           "line": 15,
           "column": 6,
           "data_json": {
-            "usageId": "6e20074bba47f41f",
+            "usageId": "e6a35585ff0b0568",
             "filePath": "/eslint.config.js",
             "line": 15,
             "column": 6,
@@ -164,7 +164,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "reactHooks.configs.flat.recommended"
+            "displayLabel": "reactHooks"
           }
         },
         {
@@ -174,7 +174,7 @@
           "line": 16,
           "column": 6,
           "data_json": {
-            "usageId": "be30bb43927e8508",
+            "usageId": "2e56886808e9adfb",
             "filePath": "/eslint.config.js",
             "line": 16,
             "column": 6,
@@ -186,7 +186,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "reactRefresh.configs.vite"
+            "displayLabel": "reactRefresh"
           }
         },
         {
@@ -196,7 +196,7 @@
           "line": 20,
           "column": 15,
           "data_json": {
-            "usageId": "10735967364fdad3",
+            "usageId": "b91dab82909bea3a",
             "filePath": "/eslint.config.js",
             "line": 20,
             "column": 15,
@@ -207,7 +207,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "globals.browser"
+            "displayLabel": "globals"
           }
         }
       ]
@@ -1188,7 +1188,7 @@
           "line": 8,
           "column": 22,
           "data_json": {
-            "usageId": "391443d83f314d22",
+            "usageId": "71d78bd9100cbaa0",
             "filePath": "/src/various-imports.tsx",
             "line": 8,
             "column": 22,
@@ -1199,7 +1199,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.useState"
+            "displayLabel": "React"
           }
         },
         {
@@ -1225,7 +1225,7 @@
           "line": 10,
           "column": 22,
           "data_json": {
-            "usageId": "e61dad54217a27a5",
+            "usageId": "c6a0e06350494075",
             "filePath": "/src/various-imports.tsx",
             "line": 10,
             "column": 22,
@@ -1236,7 +1236,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "ReactNamespace.useState"
+            "displayLabel": "ReactNamespace"
           }
         },
         {
@@ -1246,7 +1246,7 @@
           "line": 11,
           "column": 22,
           "data_json": {
-            "usageId": "d9f42cc713e8a5d7",
+            "usageId": "2daea236f93827ad",
             "filePath": "/src/various-imports.tsx",
             "line": 11,
             "column": 22,
@@ -1257,7 +1257,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "R.useState"
+            "displayLabel": "R"
           }
         },
         {
@@ -1315,7 +1315,7 @@
           "line": 17,
           "column": 2,
           "data_json": {
-            "usageId": "f2e882b4e5626ede",
+            "usageId": "510e83c8fb3bbe85",
             "filePath": "/src/various-imports.tsx",
             "line": 17,
             "column": 2,
@@ -1326,7 +1326,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.useEffect"
+            "displayLabel": "React"
           }
         },
         {
@@ -1799,7 +1799,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/effectt.tsx",
-          "hash": "74f2b5468c95219a",
+          "hash": "f30b5056cf32dbce",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -2000,16 +2000,16 @@
                 }
               ]
             },
-            "440e5f0f46461d19": {
-              "id": "440e5f0f46461d19",
+            "91559498feaa90b8": {
+              "id": "91559498feaa90b8",
               "name": {
                 "type": "identifier",
-                "name": "anonymous@12:13",
+                "name": "setStateUpdater",
                 "loc": {
                   "line": 12,
                   "column": 13
                 },
-                "id": "5c630558ae30580f"
+                "id": "57c2c79a26fa8e2f"
               },
               "kind": "normal",
               "type": "function",
@@ -3508,7 +3508,7 @@
           "line": 30,
           "column": 22,
           "data_json": {
-            "usageId": "a58a8b205a1e9d7d",
+            "usageId": "15dfb6d5b6fdf8e2",
             "filePath": "/src/callback.tsx",
             "line": 30,
             "column": 22,
@@ -3519,7 +3519,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "actions.searchProfiles"
+            "displayLabel": "actions"
           }
         },
         {
@@ -3587,7 +3587,7 @@
           "line": 32,
           "column": 23,
           "data_json": {
-            "usageId": "5b34106c684a7c9c",
+            "usageId": "35b18ba2fb945115",
             "filePath": "/src/callback.tsx",
             "line": 32,
             "column": 23,
@@ -3598,7 +3598,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "Load.DONE"
+            "displayLabel": "Load"
           }
         },
         {
@@ -3624,7 +3624,7 @@
           "line": 34,
           "column": 23,
           "data_json": {
-            "usageId": "85ba9820cf5a61e9",
+            "usageId": "2baafaf5d91e0a5f",
             "filePath": "/src/callback.tsx",
             "line": 34,
             "column": 23,
@@ -3635,7 +3635,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "Load.FAILED"
+            "displayLabel": "Load"
           }
         },
         {
@@ -3645,7 +3645,7 @@
           "line": 36,
           "column": 5,
           "data_json": {
-            "usageId": "cc2fdc9570833620",
+            "usageId": "d338c18e6de398d0",
             "filePath": "/src/callback.tsx",
             "line": 36,
             "column": 5,
@@ -3656,7 +3656,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "Constants.SEARCH_TIMEOUT_MILLISECONDS"
+            "displayLabel": "Constants"
           }
         },
         {
@@ -3666,7 +3666,7 @@
           "line": 36,
           "column": 46,
           "data_json": {
-            "usageId": "f0a5b1d6894e7eff",
+            "usageId": "bc80b3e3e37e094d",
             "filePath": "/src/callback.tsx",
             "line": 36,
             "column": 46,
@@ -3677,7 +3677,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "actions.searchProfiles"
+            "displayLabel": "actions"
           }
         },
         {
@@ -4322,47 +4322,65 @@
     {
       "from": "65338fa51b33f878",
       "to": "92f295c8f0b6b743",
-      "label": "render"
+      "label": "render",
+      "line": 36,
+      "column": 4
     },
     {
       "from": "66289b593d160656",
       "to": "b1b5f69e8e220cf8",
-      "label": "render"
+      "label": "render",
+      "line": 19,
+      "column": 9
     },
     {
       "from": "89091d73d3a537b1",
       "to": "bf1b66ac05fc1c35",
-      "label": "render"
+      "label": "render",
+      "line": 14,
+      "column": 4
     },
     {
       "from": "3720d9d904fa2467",
       "to": "9e9757cc8d09428",
-      "label": "render"
+      "label": "render",
+      "line": 38,
+      "column": 9
     },
     {
       "from": "65338fa51b33f878",
       "to": "311c554b828f67a5",
-      "label": "render"
+      "label": "render",
+      "line": 7,
+      "column": 6
     },
     {
       "from": "89091d73d3a537b1",
       "to": "311c554b828f67a5",
-      "label": "render"
+      "label": "render",
+      "line": 8,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "5fa4c0c2a96eddec",
-      "label": "render"
+      "label": "render",
+      "line": 6,
+      "column": 4
     },
     {
       "from": "311c554b828f67a5",
       "to": "24b99651629c6aff",
-      "label": "render"
+      "label": "render",
+      "line": 7,
+      "column": 6
     },
     {
       "from": "311c554b828f67a5",
       "to": "dbaeffb3a024d036",
-      "label": "render"
+      "label": "render",
+      "line": 8,
+      "column": 6
     },
     {
       "from": "65338fa51b33f878:callhook:useState:26:8",

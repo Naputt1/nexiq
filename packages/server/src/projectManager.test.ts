@@ -28,6 +28,19 @@ const createMockStmt = () => ({
   prepare: vi.fn(() => createMockStmt()),
 });
 
+/** Standalone DB mock for workspace package/central DBs opened by path. */
+const createStandaloneDb = () => {
+  const prepare = vi.fn<(sql: string) => Database.Statement>(
+    () => createMockStmt() as unknown as Database.Statement,
+  );
+  return {
+    prepare,
+    close: vi.fn(),
+    exec: vi.fn(),
+    pragma: vi.fn(),
+  };
+};
+
 const mockDb = {
   prepare: vi.fn<(sql: string) => Database.Statement>(() => createMockStmt() as unknown as Database.Statement),
   close: vi.fn(),
@@ -1795,8 +1808,10 @@ describe("ProjectManager", () => {
 
       expect(result.component).toBe("GenericModal");
       expect(result.hierarchies[0].name).toBe("GenericModal");
-      expect(result.completeness).toBe("partial");
-      expect(result.partialReason).toContain("may be incomplete");
+      // The union covers the owning package plus the root DB; nothing is left
+      // unresolved, so the package origin alone is no longer a boundary.
+      expect(result.completeness).toBe("verified");
+      expect(result.partialReason).toBeUndefined();
       expect(vi.mocked(Database)).toHaveBeenCalledWith(
         "/test/workspace/.nexiq/packages/components.sqlite",
         { readonly: true },
@@ -1875,7 +1890,301 @@ describe("ProjectManager", () => {
       expect(result.renderedBy).toEqual([
         { id: "ent-app", name: "App", file: "/app/src/App.tsx" },
       ]);
-      expect(result.completeness).toBe("partial");
+      expect(result.completeness).toBe("verified");
+    });
+
+    it("should resolve app-local children of a package-local component across DBs", async () => {
+      const workspacePath = "/test/workspace";
+      const packageDbPath =
+        "/test/workspace/.nexiq/packages/components.sqlite";
+
+      const packageDb = createStandaloneDb();
+      packageDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          s.all.mockImplementation((name: string) =>
+            name === "Widget"
+              ? [
+                  {
+                    id: "sym-widget",
+                    entity_id: "ent-widget",
+                    name: "Widget",
+                    file: "/src/widget.tsx",
+                  },
+                ]
+              : [],
+          );
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-widget", name: "Widget" });
+        } else if (sql.includes("FROM renders r")) {
+          s.all.mockImplementation((symbolId: string) =>
+            symbolId === "sym-widget"
+              ? [
+                  {
+                    tag: "AppChild",
+                    symbol_id: null,
+                    kind: "component",
+                    render_index: 0,
+                    file: "/src/widget.tsx",
+                  },
+                ]
+              : [],
+          );
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const centralDb = createStandaloneDb();
+      centralDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("package_export_index")) {
+          s.all.mockReturnValue([{ package_name: "@pkg/components" }]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("sqlite_master")) {
+          s.get.mockReturnValue({ name: "workspace_packages" });
+        } else if (sql.includes("FROM workspace_packages")) {
+          s.all.mockReturnValue([
+            {
+              name: "@pkg/components",
+              path: "/test/workspace/packages/components",
+              db_path: packageDbPath,
+            },
+          ]);
+        } else if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          // The root DB does not define Widget, but it does define AppChild.
+          s.all.mockImplementation((name: string) =>
+            name === "AppChild"
+              ? [
+                  {
+                    id: "sym-app-child",
+                    entity_id: "ent-app-child",
+                    name: "AppChild",
+                    file: "/app/src/AppChild.tsx",
+                  },
+                ]
+              : [],
+          );
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockImplementation((id: string) =>
+            id === "sym-app-child"
+              ? { id: "sym-app-child", name: "AppChild" }
+              : undefined,
+          );
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      vi.mocked(Database).mockImplementation(function (this: unknown, dbPath: string) {
+        return dbPath === packageDbPath ? packageDb : centralDb;
+      } as unknown as typeof Database);
+      vi.mocked(fs.existsSync).mockImplementation((candidate: unknown) =>
+        String(candidate).includes(".nexiq"),
+      );
+      await projectManager.openProject(workspacePath);
+
+      const result = (await projectManager.getComponentHierarchy(
+        workspacePath,
+        "Widget",
+      )) as {
+        hierarchies: ComponentHierarchyNode[];
+        completeness: string;
+        partialReason?: string;
+      };
+
+      const widget = result.hierarchies[0]!;
+      expect(widget.name).toBe("Widget");
+      expect(widget.children).toHaveLength(1);
+      expect(widget.children[0]!.name).toBe("AppChild");
+      expect(widget.children[0]!.status).toBeUndefined();
+      // Everything rendered by Widget is defined in the package or root DB.
+      expect(result.completeness).toBe("verified");
+      expect(result.partialReason).toBeUndefined();
+    });
+
+    it("should reuse a cached package DB handle across hierarchy calls", async () => {
+      const workspacePath = "/test/workspace";
+      const packageDbPath =
+        "/test/workspace/.nexiq/packages/components.sqlite";
+
+      const packageDb = createStandaloneDb();
+      packageDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-widget",
+              entity_id: "ent-widget",
+              name: "Widget",
+              file: "/src/widget.tsx",
+            },
+          ]);
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-widget", name: "Widget" });
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const centralDb = createStandaloneDb();
+      centralDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("package_export_index")) {
+          s.all.mockReturnValue([{ package_name: "@pkg/components" }]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("sqlite_master")) {
+          s.get.mockReturnValue({ name: "workspace_packages" });
+        } else if (sql.includes("FROM workspace_packages")) {
+          s.all.mockReturnValue([
+            {
+              name: "@pkg/components",
+              path: "/test/workspace/packages/components",
+              db_path: packageDbPath,
+            },
+          ]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      vi.mocked(Database).mockImplementation(function (this: unknown, dbPath: string) {
+        return dbPath === packageDbPath ? packageDb : centralDb;
+      } as unknown as typeof Database);
+      vi.mocked(fs.existsSync).mockImplementation((candidate: unknown) =>
+        String(candidate).includes(".nexiq"),
+      );
+      await projectManager.openProject(workspacePath);
+
+      await projectManager.getComponentHierarchy(workspacePath, "Widget");
+      await projectManager.getComponentHierarchy(workspacePath, "Widget");
+
+      const packageOpens = vi
+        .mocked(Database)
+        .mock.calls.filter(([dbPath]) => dbPath === packageDbPath);
+      expect(packageOpens).toHaveLength(1);
+      expect(packageDb.close).not.toHaveBeenCalled();
+
+      await projectManager.closeAll();
+      expect(packageDb.close).toHaveBeenCalledTimes(1);
+    });
+
+    it("should trace a package-local component up to an app-local parent", async () => {
+      const workspacePath = "/test/workspace";
+      const packageDbPath =
+        "/test/workspace/.nexiq/packages/components.sqlite";
+
+      const packageDb = createStandaloneDb();
+      packageDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-widget",
+              entity_id: "ent-widget",
+              name: "Widget",
+              file: "/src/widget.tsx",
+            },
+          ]);
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-widget", name: "Widget" });
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const centralDb = createStandaloneDb();
+      centralDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("package_export_index")) {
+          s.all.mockReturnValue([{ package_name: "@pkg/components" }]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("sqlite_master")) {
+          s.get.mockReturnValue({ name: "workspace_packages" });
+        } else if (sql.includes("FROM workspace_packages")) {
+          s.all.mockReturnValue([
+            {
+              name: "@pkg/components",
+              path: "/test/workspace/packages/components",
+              db_path: packageDbPath,
+            },
+          ]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockImplementation((entityId: string) =>
+            entityId === "ent-widget"
+              ? [
+                  {
+                    parent_entity_id: "ent-app",
+                    parent_name: "App",
+                    parent_file: "/app/src/App.tsx",
+                  },
+                ]
+              : [],
+          );
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("SELECT r.*")) {
+          s.get.mockReturnValue({
+            data_json: JSON.stringify({
+              dependencies: [
+                {
+                  name: "onOpen",
+                  value: { type: "ref", name: "openModal", refType: "named" },
+                },
+              ],
+            }),
+            line: 12,
+            column: 4,
+          });
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      vi.mocked(Database).mockImplementation(function (this: unknown, dbPath: string) {
+        return dbPath === packageDbPath ? packageDb : centralDb;
+      } as unknown as typeof Database);
+      vi.mocked(fs.existsSync).mockImplementation((candidate: unknown) =>
+        String(candidate).includes(".nexiq"),
+      );
+      await projectManager.openProject(workspacePath);
+
+      const result = await projectManager.traceDataFlow(
+        workspacePath,
+        "Widget",
+        "onOpen",
+        undefined,
+        3,
+      );
+
+      expect(result.chain?.map((step) => step.component)).toEqual([
+        "Widget",
+        "App",
+      ]);
+      // The app-local parent is in the root DB, so the chain is complete.
+      expect(result.completeness).toBe("verified");
+      expect(result.partialReason).toBeUndefined();
     });
   });
 

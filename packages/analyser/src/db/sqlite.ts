@@ -14,6 +14,7 @@ import type {
   RenderRow,
   ResolveErrorRow,
   DBBatch,
+  DataEdge,
   SymbolRow,
   ScopeRow,
   VariableNamePattern,
@@ -971,17 +972,17 @@ export class SqliteDB extends BaseSqliteDB {
     return result;
   }
 
-  public saveEdges(edges: { from: string; to: string; label: string }[]) {
+  public saveEdges(edges: DataEdge[]) {
     const transaction = this.db.transaction(
-      (edgeList: { from: string; to: string; label: string }[]) => {
+      (edgeList: DataEdge[]) => {
         for (const edge of edgeList) {
           this.insertRelationStmt.run(
             null,
             edge.from,
             edge.to,
             edge.label,
-            0,
-            0,
+            edge.line ?? 0,
+            edge.column ?? 0,
             null,
           );
         }

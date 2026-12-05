@@ -96,6 +96,7 @@ import type { PackageJson } from "./packageJson.ts";
 
 import { Scope } from "./variable/scope.ts";
 import { CallHookVariable } from "./variable/callHookVariable.ts";
+import { ContextVariable } from "./variable/contextVariable.ts";
 import { BaseFunctionVariable } from "./variable/baseFunctionVariable.ts";
 import { resolvePath } from "../utils/path.ts";
 
@@ -276,6 +277,8 @@ export class File {
       } else {
         v = new CallHookVariable(variable, this);
       }
+    } else if (variable.kind === "context") {
+      v = new ContextVariable(variable, this);
     } else if (variable.kind === "state") {
       v = new StateVariable(variable, this);
     } else if (variable.kind === "memo") {
@@ -719,6 +722,23 @@ export class File {
     return id;
   }
 
+  public addContext(
+    loc: VariableLoc,
+    context: Parameters<ReactFunctionVariable["addContext"]>[0],
+  ) {
+    const component = this.getHookInfoFromLoc(loc);
+    if (component == null || !isReactFunctionVariable(component))
+      return "no-parent";
+
+    const id = component.addContext(context);
+    const variable = component.var.get(id);
+    if (variable) {
+      this.locIdsMap.set(this.getLocalId(variable), variable);
+    }
+
+    return id;
+  }
+
   private __getEdgesRaw(
     variable: ComponentFileVarComponent | ComponentFileVarHook,
   ): DataEdge[] {
@@ -734,6 +754,8 @@ export class File {
           from: render.srcId ?? render.id,
           to: toId,
           label: "render",
+          line: render.loc.line,
+          column: render.loc.column,
         });
         if (render.children) {
           resolveRenders(render.children, toId);
@@ -825,6 +847,8 @@ export class File {
             from: render.srcId ?? render.id,
             to: toId,
             label: "render",
+            line: render.loc.line,
+            column: render.loc.column,
           });
         }
         if (render.children) {
@@ -1748,6 +1772,16 @@ export class FileDB {
     const file = this.get(fileName);
 
     return file.addCallHook(loc, callHook);
+  }
+
+  public addContext(
+    fileName: string,
+    loc: VariableLoc,
+    context: Parameters<File["addContext"]>[1],
+  ) {
+    const file = this.get(fileName);
+
+    return file.addContext(loc, context);
   }
 
   public getComponent(

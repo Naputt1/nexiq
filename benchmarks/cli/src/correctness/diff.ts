@@ -3,6 +3,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpRunner } from "../runner.js";
 import {
+  applyGraphResolution,
+  classify,
+  escapeRegExp,
+  resolveOracleSymbol,
+} from "./classify.js";
+import type {
+  Classification,
+  Resolution,
+  SourceFile,
+} from "./classify.js";
+import {
   asRecord,
   extract,
   getStructured,
@@ -78,20 +89,8 @@ const SYMBOL_FLAGS: Record<string, string> = {
   forwardRef: "fixed class: forwardRef default export wrapping",
 };
 
-type Classification =
-  | "MATCH"
-  | "GRAPH-MISSING"
-  | "GRAPH-EXTRA"
-  | "PARTIAL";
-
 interface CliOptions {
   rebuild: boolean;
-}
-
-interface SourceFile {
-  /** Corpus-relative forward-slash path. */
-  rel: string;
-  content: string;
 }
 
 interface Candidate {
@@ -122,7 +121,12 @@ interface DiffRecord {
   extraUsageFiles: string[];
   hierarchyError?: string;
   symbolError?: string;
+  /** Legacy: hierarchy reported "not found". */
   unresolved: boolean;
+  /** Whether the symbol counts toward MATCH/MISSING denominators. */
+  resolution: Resolution;
+  resolutionDetail: string;
+  oracleDefinitionFiles: string[];
   flags: string[];
 }
 
@@ -130,8 +134,13 @@ interface CorpusReport {
   corpus: string;
   root: string;
   symbolCount: number;
+  /** Classification of graph-resolved records only (denominators). */
   classifications: Record<Classification, number>;
   usageClassifications: Record<Classification, number>;
+  resolutionCounts: Record<Resolution, number>;
+  /** What the excluded third-party/unresolved records would have scored. */
+  excludedClassifications: Record<Classification, number>;
+  excludedUsageClassifications: Record<Classification, number>;
   records: DiffRecord[];
 }
 
@@ -147,10 +156,6 @@ function parseArgs(argv: string[]): CliOptions {
     }
   }
   return options;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 function listSourceFiles(root: string): string[] {
@@ -268,27 +273,6 @@ function selectSymbols(
   return selected;
 }
 
-function classify(
-  graphFiles: string[],
-  oracleFiles: string[],
-): { classification: Classification; missing: string[]; extra: string[] } {
-  const graph = new Set(graphFiles);
-  const oracle = new Set(oracleFiles);
-  const missing = [...oracle].filter((file) => !graph.has(file)).sort();
-  const extra = [...graph].filter((file) => !oracle.has(file)).sort();
-
-  if (missing.length === 0 && extra.length === 0) {
-    return { classification: "MATCH", missing, extra };
-  }
-  if (graph.size === 0) {
-    return { classification: "GRAPH-MISSING", missing, extra };
-  }
-  if (oracle.size === 0) {
-    return { classification: "GRAPH-EXTRA", missing, extra };
-  }
-  return { classification: "PARTIAL", missing, extra };
-}
-
 function toolError(structured: unknown): string | undefined {
   const record = asRecord(structured);
   const error = record?.error;
@@ -396,11 +380,20 @@ async function diffCorpus(
     const symbolInfo = await querySymbolInfo(mcp, corpus.root, symbol);
     const graphRenderFiles = sameFiles(hierarchy);
     const graphUsageFiles = sameFiles(symbolInfo);
+    const graphDefinitionFiles = sortedUniqueFiles(symbolInfo.definitionFiles);
+    const oracleResolution = applyGraphResolution(
+      resolveOracleSymbol(symbol, sources),
+      graphRenderFiles,
+      graphDefinitionFiles,
+    );
 
     const rendered = classify(graphRenderFiles, oracleRenderFiles);
     const used = classify(graphUsageFiles, oracleUsageFiles);
     const unresolved = hierarchy.error?.includes("not found") === true;
     const flags = flagsFor(symbol);
+    if (oracleResolution.resolution !== "graph") {
+      flags.push(`excluded from denominators (${oracleResolution.resolution}): ${oracleResolution.detail}`);
+    }
     if (unresolved) {
       flags.push(
         symbolInfo.definitionFiles.length === 0
@@ -416,7 +409,10 @@ async function diffCorpus(
       graphRenderFiles,
       oracleUsageFiles,
       graphUsageFiles,
-      graphDefinitionFiles: sortedUniqueFiles(symbolInfo.definitionFiles),
+      graphDefinitionFiles,
+      resolution: oracleResolution.resolution,
+      resolutionDetail: oracleResolution.detail,
+      oracleDefinitionFiles: oracleResolution.declarationFiles,
       classification: rendered.classification,
       usageClassification: used.classification,
       missingRenderFiles: rendered.missing,
@@ -429,8 +425,12 @@ async function diffCorpus(
       flags,
     });
 
+    const resolutionTag =
+      oracleResolution.resolution === "graph"
+        ? ""
+        : ` [${oracleResolution.resolution}]`;
     console.log(
-      `[${corpus.id}] ${symbol.padEnd(28)} ${rendered.classification.padEnd(12)} render ${graphRenderFiles.length}/${oracleRenderFiles.length} usage ${graphUsageFiles.length}/${oracleUsageFiles.length}`,
+      `[${corpus.id}] ${symbol.padEnd(28)} ${rendered.classification.padEnd(12)} render ${graphRenderFiles.length}/${oracleRenderFiles.length} usage ${graphUsageFiles.length}/${oracleUsageFiles.length}${resolutionTag}`,
     );
   }
 
@@ -442,9 +442,22 @@ async function diffCorpus(
   });
   const classifications = emptyCounts();
   const usageClassifications = emptyCounts();
+  const excludedClassifications = emptyCounts();
+  const excludedUsageClassifications = emptyCounts();
+  const resolutionCounts: Record<Resolution, number> = {
+    graph: 0,
+    "third-party": 0,
+    unresolved: 0,
+  };
   for (const record of records) {
-    classifications[record.classification] += 1;
-    usageClassifications[record.usageClassification] += 1;
+    resolutionCounts[record.resolution] += 1;
+    if (record.resolution === "graph") {
+      classifications[record.classification] += 1;
+      usageClassifications[record.usageClassification] += 1;
+    } else {
+      excludedClassifications[record.classification] += 1;
+      excludedUsageClassifications[record.usageClassification] += 1;
+    }
   }
 
   return {
@@ -453,32 +466,51 @@ async function diffCorpus(
     symbolCount: symbols.length,
     classifications,
     usageClassifications,
+    resolutionCounts,
+    excludedClassifications,
+    excludedUsageClassifications,
     records,
   };
 }
 
 function printSummary(reports: CorpusReport[]): void {
-  console.log("\nsummary (classification is based on render-site file sets)");
   console.log(
-    "corpus    symbols  MATCH  MISSING  EXTRA  PARTIAL  | usage MATCH/MISSING/EXTRA/PARTIAL",
+    "\nsummary (render-site file sets; only graph-resolved symbols are scored)",
+  );
+  console.log(
+    "corpus    symbols  scored  MATCH  MISSING  EXTRA  PARTIAL  | usage MATCH/MISSING/EXTRA/PARTIAL | graph/3p/unres",
   );
   for (const report of reports) {
     const counts = report.classifications;
     const usage = report.usageClassifications;
+    const resolution = report.resolutionCounts;
+    const scored = resolution.graph;
     console.log(
       `${report.corpus.padEnd(9)} ${String(report.symbolCount).padStart(7)} ${String(
-        counts.MATCH,
-      ).padStart(6)} ${String(counts["GRAPH-MISSING"]).padStart(8)} ${String(
-        counts["GRAPH-EXTRA"],
-      ).padStart(6)} ${String(counts.PARTIAL).padStart(8)}  | ${usage.MATCH}/${usage["GRAPH-MISSING"]}/${usage["GRAPH-EXTRA"]}/${usage.PARTIAL}`,
+        scored,
+      ).padStart(7)} ${String(counts.MATCH).padStart(6)} ${String(
+        counts["GRAPH-MISSING"],
+      ).padStart(8)} ${String(counts["GRAPH-EXTRA"]).padStart(6)} ${String(
+        counts.PARTIAL,
+      ).padStart(8)}  | ${usage.MATCH}/${usage["GRAPH-MISSING"]}/${usage["GRAPH-EXTRA"]}/${usage.PARTIAL} | ${resolution.graph}/${resolution["third-party"]}/${resolution.unresolved}`,
     );
+    const excluded = report.symbolCount - scored;
+    if (excluded > 0) {
+      const excludedCounts = report.excludedClassifications;
+      console.log(
+        `${" ".repeat(9)} excluded ${excluded}: would have scored MATCH/MISSING/EXTRA/PARTIAL = ${excludedCounts.MATCH}/${excludedCounts["GRAPH-MISSING"]}/${excludedCounts["GRAPH-EXTRA"]}/${excludedCounts.PARTIAL}`,
+      );
+    }
   }
 }
 
 function printTopDisagreements(reports: CorpusReport[]): void {
   const disagreements = reports
     .flatMap((report) => report.records)
-    .filter((record) => record.classification !== "MATCH" && !record.unresolved)
+    .filter(
+      (record) =>
+        record.classification !== "MATCH" && record.resolution === "graph",
+    )
     .sort(
       (a, b) =>
         b.missingRenderFiles.length +
@@ -520,28 +552,26 @@ function printTopDisagreements(reports: CorpusReport[]): void {
     }
   }
 
-  const unresolved = reports
+  const excluded = reports
     .flatMap((report) => report.records)
-    .filter((record) => record.unresolved)
+    .filter((record) => record.resolution !== "graph")
     .sort(
       (a, b) =>
         b.oracleRenderFiles.length - a.oracleRenderFiles.length ||
         a.corpus.localeCompare(b.corpus) ||
         a.symbol.localeCompare(b.symbol),
     );
+  const thirdParty = excluded.filter(
+    (record) => record.resolution === "third-party",
+  ).length;
+  const unresolved = excluded.length - thirdParty;
   console.log(
-    `\nunresolved symbols (hierarchy error; usually third-party components): ${unresolved.length}`,
+    `\nexcluded from denominators (not graph misses): third-party=${thirdParty} unresolved=${unresolved}`,
   );
-  for (const record of unresolved.slice(0, 10)) {
+  for (const record of excluded.slice(0, 12)) {
     console.log(
-      `- ${record.corpus}/${record.symbol} oracle-renders=${record.oracleRenderFiles.length} definitions=${record.graphDefinitionFiles.length}${
-        record.hierarchyError ? ` (${record.hierarchyError.slice(0, 100)})` : ""
-      }`,
+      `- ${record.corpus}/${record.symbol} [${record.resolution}] oracle-renders=${record.oracleRenderFiles.length} (${record.resolutionDetail})`,
     );
-    const note = record.flags.find(
-      (flag) => flag.startsWith("hierarchy not found"),
-    );
-    if (note) console.log(`    ${note}`);
   }
 }
 
@@ -583,6 +613,8 @@ async function main(): Promise<void> {
       "classification compares corpus-relative render-site file sets",
       "usageClassification compares get_symbol_info externalUsages with every word-bounded identifier occurrence; it is deliberately coarse",
       "oracle render tags are whole JSX tags, so Foo does not match FooBar or Foo.Sub",
+      "resolution=third-party/unresolved records are excluded from MATCH/MISSING denominators and reported in resolutionCounts",
+      "resolution=graph means the symbol has a corpus declaration, a local re-export, or graph output, so a disagreement is a real graph miss",
     ],
     corpora: reports,
   };

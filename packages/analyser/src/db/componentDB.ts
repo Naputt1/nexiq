@@ -612,6 +612,19 @@ export class ComponentDB {
     return id;
   }
 
+  public comAddContext(
+    loc: VariableLoc,
+    fileName: string,
+    context: Parameters<ReactFunctionVariable["addContext"]>[0],
+  ) {
+    const component = this.files.getReactFunctionFromLoc(fileName, loc);
+
+    if (component == null || !isReactFunctionVariable(component))
+      return "no-parent";
+
+    return this.files.addContext(fileName, loc, context);
+  }
+
   public comAddProp(loc: VariableLoc, fileName: string, prop: PropData) {
     const component = this.files.getReactFunctionFromLoc(fileName, loc);
 
@@ -962,6 +975,13 @@ export class ComponentDB {
           });
           return instanceId;
         }
+
+        // The tag looks like a component but nothing in the file, its scope or
+        // its exports resolves it. Keep a stable placeholder target instead of
+        // storing an empty srcId, which produced empty ids in render relations.
+        if (tag) {
+          srcId = `unresolved:${tag}`;
+        }
       }
     }
 
@@ -1124,6 +1144,8 @@ export class ComponentDB {
           from: targetId,
           to: pId,
           label: "render",
+          line: render.loc.line,
+          column: render.loc.column,
         });
       }
 
@@ -1158,6 +1180,8 @@ export class ComponentDB {
               from: returnVar.srcId,
               to: variable.id,
               label: "render",
+              line: returnVar.loc.line,
+              column: returnVar.loc.column,
             });
           }
           resolveRenders(returnVar.render, variable.id);
@@ -1178,6 +1202,8 @@ export class ComponentDB {
               from: refId,
               to: variable.id,
               label: "render",
+              line: variable.loc.line,
+              column: variable.loc.column,
             });
 
             const targetVar = this.files
@@ -1210,6 +1236,8 @@ export class ComponentDB {
               from: parent,
               to: returnVar.id,
               label: "render",
+              line: returnVar.loc.line,
+              column: returnVar.loc.column,
             });
           }
         }
@@ -1220,6 +1248,8 @@ export class ComponentDB {
           from: parent,
           to: variable.id,
           label: "render",
+          line: variable.loc.line,
+          column: variable.loc.column,
         });
         // Walk the render tree (identical across modes via serialized data)
         // rather than variable.children, which is only populated when render is
@@ -1259,7 +1289,7 @@ export class ComponentDB {
     const seen = new Set<string>();
     const edges: DataEdge[] = [];
     const push = (edge: DataEdge) => {
-      const key = `${edge.label}:${edge.from}:${edge.to}`;
+      const key = `${edge.label}:${edge.from}:${edge.to}:${edge.line ?? 0}:${edge.column ?? 0}`;
       if (!seen.has(key)) {
         seen.add(key);
         edges.push(edge);
