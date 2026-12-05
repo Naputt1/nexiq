@@ -695,6 +695,8 @@ export class File {
           from: render.srcId ?? render.id,
           to: toId,
           label: "render",
+          line: render.loc.line,
+          column: render.loc.column,
         });
         if (render.children) {
           resolveRenders(render.children, toId);
@@ -786,6 +788,8 @@ export class File {
             from: render.srcId ?? render.id,
             to: toId,
             label: "render",
+            line: render.loc.line,
+            column: render.loc.column,
           });
         }
         if (render.children) {

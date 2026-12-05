@@ -1051,12 +1051,16 @@
     {
       "from": "57a6bb522462eaf7",
       "to": "f1feac25b9f6456e",
-      "label": "render"
+      "label": "render",
+      "line": 19,
+      "column": 7
     },
     {
       "from": "f1feac25b9f6456e",
       "to": "4868cad7295c6f83",
-      "label": "render"
+      "label": "render",
+      "line": 18,
+      "column": 4
     },
     {
       "from": "4868cad7295c6f83",

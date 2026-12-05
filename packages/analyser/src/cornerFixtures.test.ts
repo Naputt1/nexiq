@@ -838,9 +838,9 @@ describe("analyser corner fixtures", () => {
     const child = componentEntity(db, "Twice");
     const rows = renderRows(db, "Twice");
 
-    // Each site keeps its own row (keyed by the render-site instance id), while
-    // the graph relation still points at the child entity. Relations are keyed
-    // per (from,to,kind) with line 0, so the two sites share one pair edge.
+    // Each site keeps its own row (keyed by the render-site instance id) and
+    // its own render relation: relations are keyed per (from,to,kind,line,column),
+    // so two sites in one file stay distinct instead of collapsing to one edge.
     expect(rows).toHaveLength(2);
     expect(new Set(rows.map((row) => row.id)).size).toBe(2);
     for (const row of rows) {
@@ -853,8 +853,11 @@ describe("analyser corner fixtures", () => {
         "SELECT * FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
       )
       .all(child.id, parent.id) as RelationRow[];
-    expect(edges).toHaveLength(1);
-    expect(edges[0]!.line).toBe(0);
+    expect(edges).toHaveLength(2);
+    expect(new Set(edges.map((edge) => edge.line)).size).toBe(2);
+    for (const edge of edges) {
+      expect(edge.line).toBeGreaterThan(0);
+    }
     db.close();
   });
 
