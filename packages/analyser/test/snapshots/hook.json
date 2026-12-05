@@ -1799,7 +1799,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/effectt.tsx",
-          "hash": "74f2b5468c95219a",
+          "hash": "f30b5056cf32dbce",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -2000,16 +2000,16 @@
                 }
               ]
             },
-            "440e5f0f46461d19": {
-              "id": "440e5f0f46461d19",
+            "91559498feaa90b8": {
+              "id": "91559498feaa90b8",
               "name": {
                 "type": "identifier",
-                "name": "anonymous@12:13",
+                "name": "setStateUpdater",
                 "loc": {
                   "line": 12,
                   "column": 13
                 },
-                "id": "5c630558ae30580f"
+                "id": "57c2c79a26fa8e2f"
               },
               "kind": "normal",
               "type": "function",

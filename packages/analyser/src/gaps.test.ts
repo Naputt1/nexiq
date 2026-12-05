@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import analyzeFiles from "./analyzer/index.ts";
 import { PackageJson } from "./db/packageJson.ts";
-import type { ComponentInfoRender } from "@nexiq/shared";
+import type { ComponentFileVar, ComponentFileVarContext, ComponentFileVarFunctionComponent, ComponentInfoRender } from "@nexiq/shared";
 import path from "path";
 import fs from "fs";
 import os from "os";
@@ -2982,6 +2982,124 @@ describe("Generic function component with type params (H4)", () => {
         (v) => v.kind === "component" && v.name.type === "identifier" && v.name.name === "List",
       );
       expect(listVar).toBeDefined();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("useContext classification", () => {
+  it("classifies a useContext variable as a context variable with its context name", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-context-"));
+    const srcDir = path.join(tmpDir, "src");
+    fs.mkdirSync(srcDir);
+
+    fs.writeFileSync(
+      path.join(srcDir, "App.tsx"),
+      [
+        "import { createContext, useContext } from 'react';",
+        "",
+        "const MyContext = createContext<string | null>(null);",
+        "",
+        "export function App() {",
+        "  const theme = useContext(MyContext);",
+        "  return <div>{theme}</div>;",
+        "}",
+      ].join("\n"),
+    );
+
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ name: "context-test" }),
+    );
+
+    try {
+      const packageJson = new PackageJson(tmpDir);
+      const graph = await analyzeFiles(
+        tmpDir,
+        null,
+        ["src/App.tsx"],
+        packageJson,
+      );
+
+      const file = graph.files["/src/App.tsx"];
+      expect(file).toBeDefined();
+      const appVar = Object.values(file!.var).find(
+        (v) =>
+          v.kind === "component" &&
+          v.name.type === "identifier" &&
+          v.name.name === "App",
+      ) as ComponentFileVarFunctionComponent | undefined;
+      expect(appVar).toBeDefined();
+
+      const themeVar = Object.values(appVar!.var).find(
+        (v) => v.name.type === "identifier" && v.name.name === "theme",
+      );
+      expect(themeVar).toBeDefined();
+      expect(themeVar!.kind).toBe("context");
+      expect(themeVar!.type).toBe("data");
+      expect((themeVar as ComponentFileVarContext).context).toBe("MyContext");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+function collectVariableNames(vars: Record<string, ComponentFileVar>): string[] {
+  const names: string[] = [];
+  for (const variable of Object.values(vars)) {
+    if (variable.name.type === "identifier") {
+      names.push(variable.name.name);
+    }
+    if ("var" in variable && variable.var) {
+      names.push(...collectVariableNames(variable.var));
+    }
+  }
+  return names;
+}
+
+describe("setState updater naming", () => {
+  it("names the setState updater callback after the state setter", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-updater-"));
+    const srcDir = path.join(tmpDir, "src");
+    fs.mkdirSync(srcDir);
+
+    fs.writeFileSync(
+      path.join(srcDir, "App.tsx"),
+      [
+        "import { useState } from 'react';",
+        "",
+        "export function App() {",
+        "  const [count, setCount] = useState(0);",
+        "  return (",
+        "    <button onClick={() => setCount((count) => count + 1)}>",
+        "      {count}",
+        "    </button>",
+        "  );",
+        "}",
+      ].join("\n"),
+    );
+
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ name: "updater-test" }),
+    );
+
+    try {
+      const packageJson = new PackageJson(tmpDir);
+      const graph = await analyzeFiles(
+        tmpDir,
+        null,
+        ["src/App.tsx"],
+        packageJson,
+      );
+
+      const file = graph.files["/src/App.tsx"];
+      expect(file).toBeDefined();
+
+      const names = collectVariableNames(file!.var);
+      expect(names).toContain("setCountUpdater");
+      expect(names.filter((name) => name.startsWith("anonymous@"))).toEqual([]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

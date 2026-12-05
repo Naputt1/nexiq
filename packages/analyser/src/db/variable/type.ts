@@ -15,6 +15,7 @@ import type { StateVariable } from "./stateVariable.ts";
 import type { MemoVariable } from "./memo.ts";
 import type { RefVariable } from "./refVariable.ts";
 import type { CallHookVariable } from "./callHookVariable.ts";
+import type { ContextVariable } from "./contextVariable.ts";
 import type { JSXVariable } from "./jsx.ts";
 import type { CallbackVariable } from "./callbackVariable.ts";
 import type { ClassVariable } from "./classVariable.ts";
@@ -28,6 +29,7 @@ import {
   isReactFunctionVariable as _isReactFunctionVariable,
   isStateVariable as _isStateVariable,
   isRefVariable as _isRefVariable,
+  isContextVariable as _isContextVariable,
 } from "./guards.ts";
 
 export function isComponentVariable(v: Variable): v is ComponentVariable {
@@ -108,6 +110,10 @@ export function isCallbackVariable(v: Variable): v is CallbackVariable {
 
 export function isRefVariable(v: Variable): v is RefVariable {
   return _isRefVariable(v);
+}
+
+export function isContextVariable(v: Variable): v is ContextVariable {
+  return _isContextVariable(v);
 }
 
 export function isScope(v: Variable | Scope): v is Scope {

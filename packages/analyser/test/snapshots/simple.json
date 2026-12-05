@@ -687,7 +687,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/App.tsx",
-          "hash": "789ddcce07fd4d6d",
+          "hash": "8769c6c775c7deed",
           "dependencies": {},
           "loc": {
             "line": 12,
@@ -1520,16 +1520,16 @@
               "render": null,
               "srcId": "/src/App.tsx:button:34:8"
             },
-            "a2ae11ebdab8944f": {
-              "id": "a2ae11ebdab8944f",
+            "633f39ca4690db8f": {
+              "id": "633f39ca4690db8f",
               "name": {
                 "type": "identifier",
-                "name": "anonymous@34:40",
+                "name": "setCountUpdater",
                 "loc": {
                   "line": 34,
                   "column": 40
                 },
-                "id": "af0f51139203eefc"
+                "id": "46a93047db4a5a50"
               },
               "kind": "normal",
               "type": "function",

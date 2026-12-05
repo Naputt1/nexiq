@@ -939,7 +939,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/App.tsx",
-          "hash": "a6fad7ae083f5a68",
+          "hash": "d8c8978b5441840d",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -990,8 +990,8 @@
                 "name": "useTranslation"
               }
             },
-            "311c554b828f67a5:callhook:useContext:19:8": {
-              "id": "311c554b828f67a5:callhook:useContext:19:8",
+            "311c554b828f67a5:context:19:8": {
+              "id": "311c554b828f67a5:context:19:8",
               "name": {
                 "type": "object",
                 "properties": [
@@ -1019,19 +1019,16 @@
                 },
                 "id": "a69f4c7afb51a7a7"
               },
-              "kind": "hook",
+              "kind": "context",
               "type": "data",
               "file": "/src/App.tsx",
-              "hash": "d2fbb57bc669c637",
+              "hash": "d6a19fe0575eeca",
               "dependencies": {},
               "loc": {
                 "line": 19,
                 "column": 8
               },
-              "call": {
-                "id": "9b64e47d47fcd4f6",
-                "name": "useContext"
-              }
+              "context": "MyContext"
             },
             "311c554b828f67a5:callhook:useQuery:20:8": {
               "id": "311c554b828f67a5:callhook:useQuery:20:8",
@@ -2211,50 +2208,50 @@
           }
         },
         {
-          "from_id": "311c554b828f67a5:callhook:useContext:19:8:2a74229be24acf75",
-          "to_id": "311c554b828f67a5:callhook:useContext:19:8",
+          "from_id": "311c554b828f67a5:context:19:8:2a74229be24acf75",
+          "to_id": "311c554b828f67a5:context:19:8",
           "kind": "usage-read",
           "line": 19,
           "column": 10,
           "data_json": {
-            "usageId": "45c3bd168458cf6d",
+            "usageId": "36a398598a90336",
             "filePath": "/src/App.tsx",
             "line": 19,
             "column": 10,
-            "ownerId": "311c554b828f67a5:callhook:useContext:19:8",
-            "ownerKind": "hook",
+            "ownerId": "311c554b828f67a5:context:19:8",
+            "ownerKind": "context",
             "displayLabel": "theme"
           }
         },
         {
-          "from_id": "311c554b828f67a5:callhook:useContext:19:8",
+          "from_id": "311c554b828f67a5:context:19:8",
           "to_id": "symbol:import:/src/App.tsx:useContext",
           "kind": "usage-call",
           "line": 19,
           "column": 20,
           "data_json": {
-            "usageId": "21d555f45f7c79d4",
+            "usageId": "1818dc8351d10565",
             "filePath": "/src/App.tsx",
             "line": 19,
             "column": 20,
-            "ownerId": "311c554b828f67a5:callhook:useContext:19:8",
-            "ownerKind": "hook",
+            "ownerId": "311c554b828f67a5:context:19:8",
+            "ownerKind": "context",
             "displayLabel": "useContext"
           }
         },
         {
           "from_id": "b3a914d5cd86429e",
-          "to_id": "311c554b828f67a5:callhook:useContext:19:8",
+          "to_id": "311c554b828f67a5:context:19:8",
           "kind": "usage-read",
           "line": 19,
           "column": 31,
           "data_json": {
-            "usageId": "9c510237981889a9",
+            "usageId": "2376c2964bdd204f",
             "filePath": "/src/App.tsx",
             "line": 19,
             "column": 31,
-            "ownerId": "311c554b828f67a5:callhook:useContext:19:8",
-            "ownerKind": "hook",
+            "ownerId": "311c554b828f67a5:context:19:8",
+            "ownerKind": "context",
             "displayLabel": "MyContext"
           }
         },
@@ -2387,13 +2384,13 @@
           }
         },
         {
-          "from_id": "311c554b828f67a5:callhook:useContext:19:8:2a74229be24acf75",
+          "from_id": "311c554b828f67a5:context:19:8:2a74229be24acf75",
           "to_id": "/src/App.tsx:p:38:6",
           "kind": "usage-read",
           "line": 38,
           "column": 17,
           "data_json": {
-            "usageId": "4dc47e5531b7c37d",
+            "usageId": "c281981e79b49cc6",
             "filePath": "/src/App.tsx",
             "line": 38,
             "column": 17,
@@ -2642,11 +2639,6 @@
     {
       "from": "311c554b828f67a5:callhook:useTranslation:18:8",
       "to": "2cc067693c6143ab",
-      "label": "hook"
-    },
-    {
-      "from": "311c554b828f67a5:callhook:useContext:19:8",
-      "to": "9b64e47d47fcd4f6",
       "label": "hook"
     },
     {

@@ -601,6 +601,19 @@ export class ComponentDB {
     return id;
   }
 
+  public comAddContext(
+    loc: VariableLoc,
+    fileName: string,
+    context: Parameters<ReactFunctionVariable["addContext"]>[0],
+  ) {
+    const component = this.files.getReactFunctionFromLoc(fileName, loc);
+
+    if (component == null || !isReactFunctionVariable(component))
+      return "no-parent";
+
+    return this.files.addContext(fileName, loc, context);
+  }
+
   public comAddProp(loc: VariableLoc, fileName: string, prop: PropData) {
     const component = this.files.getReactFunctionFromLoc(fileName, loc);
 
@@ -950,6 +963,13 @@ export class ComponentDB {
             parentId,
           });
           return instanceId;
+        }
+
+        // The tag looks like a component but nothing in the file, its scope or
+        // its exports resolves it. Keep a stable placeholder target instead of
+        // storing an empty srcId, which produced empty ids in render relations.
+        if (tag) {
+          srcId = `unresolved:${tag}`;
         }
       }
     }

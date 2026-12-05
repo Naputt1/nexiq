@@ -735,16 +735,16 @@
           "render": null,
           "srcId": "/src/Child.tsx:button:13:6"
         },
-        "73cc5280b14afd1e": {
-          "id": "73cc5280b14afd1e",
+        "1246bcf3551b3c4c": {
+          "id": "1246bcf3551b3c4c",
           "name": {
             "type": "identifier",
-            "name": "anonymous@13:38",
+            "name": "setCountUpdater",
             "loc": {
               "line": 13,
               "column": 38
             },
-            "id": "138c5d18ff5fd0"
+            "id": "f91a078e59aef8b0"
           },
           "kind": "normal",
           "type": "function",
@@ -1006,7 +1006,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/App.tsx",
-          "hash": "410c7c2575452a34",
+          "hash": "1d187b145c46161a",
           "dependencies": {},
           "loc": {
             "line": 12,
@@ -1805,16 +1805,16 @@
               "render": null,
               "srcId": "/src/App.tsx:button:28:8"
             },
-            "325fd4dc8c8fa580": {
-              "id": "325fd4dc8c8fa580",
+            "633f39ca4690db8f": {
+              "id": "633f39ca4690db8f",
               "name": {
                 "type": "identifier",
-                "name": "anonymous@28:40",
+                "name": "setCountUpdater",
                 "loc": {
                   "line": 28,
                   "column": 40
                 },
-                "id": "f8bfe93418f20993"
+                "id": "ed6e36683eb82f1e"
               },
               "kind": "normal",
               "type": "function",

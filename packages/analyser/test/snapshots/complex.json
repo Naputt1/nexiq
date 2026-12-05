@@ -2175,7 +2175,7 @@
           "kind": "normal",
           "type": "function",
           "file": "/src/HocForwardRef.tsx",
-          "hash": "a45da5b8b5b1eaf9",
+          "hash": "aa66c93764be2a58",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -2197,7 +2197,7 @@
               "kind": "normal",
               "type": "function",
               "file": "/src/HocForwardRef.tsx",
-              "hash": "e56328f791961ffa",
+              "hash": "163f00574d89c6b4",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -2219,7 +2219,7 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/HocForwardRef.tsx",
-                  "hash": "d73bbf497c91d6bf",
+                  "hash": "6559bdc9a3fe10af",
                   "dependencies": {},
                   "loc": {
                     "line": 14,
@@ -2227,7 +2227,7 @@
                   },
                   "render": {
                     "id": "405e23f93ee26d74",
-                    "srcId": "",
+                    "srcId": "unresolved:Wrapped",
                     "instanceId": "405e23f93ee26d74",
                     "tag": "Wrapped",
                     "dependencies": [
@@ -2249,7 +2249,8 @@
                     "renderIndex": 0,
                     "kind": "jsx",
                     "children": {}
-                  }
+                  },
+                  "srcId": "unresolved:Wrapped"
                 }
               },
               "scope": {
@@ -4549,7 +4550,7 @@
           "kind": "component",
           "type": "function",
           "file": "/src/Context.tsx",
-          "hash": "944462e6eb8f811d",
+          "hash": "b9b1e98fb7b1b98",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
@@ -4557,8 +4558,8 @@
             "column": 13
           },
           "var": {
-            "922ba1247fc0dd3d:callhook:useContext:14:8": {
-              "id": "922ba1247fc0dd3d:callhook:useContext:14:8",
+            "922ba1247fc0dd3d:context:14:8": {
+              "id": "922ba1247fc0dd3d:context:14:8",
               "name": {
                 "type": "identifier",
                 "name": "context",
@@ -4568,19 +4569,16 @@
                 },
                 "id": "dbd3d476261b077a"
               },
-              "kind": "hook",
+              "kind": "context",
               "type": "data",
               "file": "/src/Context.tsx",
-              "hash": "874ca784b2d3b510",
+              "hash": "7ef9d38500de798c",
               "dependencies": {},
               "loc": {
                 "line": 14,
                 "column": 8
               },
-              "call": {
-                "id": "9b64e47d47fcd4f6",
-                "name": "useContext"
-              }
+              "context": "MyContext"
             },
             "2d33d3680b996928": {
               "id": "2d33d3680b996928",
@@ -4700,45 +4698,45 @@
           }
         },
         {
-          "from_id": "922ba1247fc0dd3d:callhook:useContext:14:8",
+          "from_id": "922ba1247fc0dd3d:context:14:8",
           "to_id": "symbol:import:/src/Context.tsx:useContext",
           "kind": "usage-call",
           "line": 14,
           "column": 18,
           "data_json": {
-            "usageId": "6da3d89d00644cba",
+            "usageId": "d316381e75b6b35b",
             "filePath": "/src/Context.tsx",
             "line": 14,
             "column": 18,
-            "ownerId": "922ba1247fc0dd3d:callhook:useContext:14:8",
-            "ownerKind": "hook",
+            "ownerId": "922ba1247fc0dd3d:context:14:8",
+            "ownerKind": "context",
             "displayLabel": "useContext"
           }
         },
         {
           "from_id": "b3379aa31af9888",
-          "to_id": "922ba1247fc0dd3d:callhook:useContext:14:8",
+          "to_id": "922ba1247fc0dd3d:context:14:8",
           "kind": "usage-read",
           "line": 14,
           "column": 29,
           "data_json": {
-            "usageId": "d33472ac93d7fab1",
+            "usageId": "c2c130b028b98afb",
             "filePath": "/src/Context.tsx",
             "line": 14,
             "column": 29,
-            "ownerId": "922ba1247fc0dd3d:callhook:useContext:14:8",
-            "ownerKind": "hook",
+            "ownerId": "922ba1247fc0dd3d:context:14:8",
+            "ownerKind": "context",
             "displayLabel": "MyContext"
           }
         },
         {
-          "from_id": "922ba1247fc0dd3d:callhook:useContext:14:8",
+          "from_id": "922ba1247fc0dd3d:context:14:8",
           "to_id": "/src/Context.tsx:div:15:9",
           "kind": "usage-read",
           "line": 15,
           "column": 22,
           "data_json": {
-            "usageId": "100d7c1517e071da",
+            "usageId": "479527e8d19ee25e",
             "filePath": "/src/Context.tsx",
             "line": 15,
             "column": 22,
@@ -6211,11 +6209,6 @@
     {
       "from": "e555085f4ac5ea34",
       "to": "645990c74ae7d7da",
-      "label": "hook"
-    },
-    {
-      "from": "922ba1247fc0dd3d:callhook:useContext:14:8",
-      "to": "9b64e47d47fcd4f6",
       "label": "hook"
     },
     {

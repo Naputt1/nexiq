@@ -96,6 +96,10 @@ export default function VariableDeclarator(
           };
         }
       | { type: "ref"; extra: { defaultData: PropDataType } }
+      | {
+          type: "context";
+          extra: { context: string | undefined };
+        }
       | { type: "hook"; extra: { call: { id: string; name: string } } }
       | null,
   ): string | undefined => {
@@ -164,6 +168,16 @@ export default function VariableDeclarator(
         const parent = getVariableComponentName(nodePath);
         if (parent != null) {
           currentId = componentDB.comAddCallHook(pLoc, fileName, {
+            name: pattern,
+            loc: pLoc,
+            dependencies: {},
+            ...special.extra,
+          });
+        }
+      } else if (special.type === "context") {
+        const parent = getVariableComponentName(nodePath);
+        if (parent != null) {
+          currentId = componentDB.comAddContext(pLoc, fileName, {
             name: pattern,
             loc: pLoc,
             dependencies: {},
@@ -856,6 +870,19 @@ export default function VariableDeclarator(
           processPattern(nodePath, id, undefined, {
             type: "ref",
             extra: { defaultData },
+          });
+        } else if (hookInfo?.isReact && hookInfo.name === "useContext") {
+          const firstArg = init.arguments[0];
+          let contextName: string | undefined;
+          if (firstArg && t.isExpression(firstArg)) {
+            contextName = t.isIdentifier(firstArg)
+              ? firstArg.name
+              : generateFn(firstArg).code;
+          }
+
+          processPattern(nodePath, id, undefined, {
+            type: "context",
+            extra: { context: contextName },
           });
         } else if (hookInfo) {
           processPattern(nodePath, id, undefined, {

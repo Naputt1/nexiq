@@ -547,5 +547,38 @@ describe("render graph extraction", () => {
 
     db.close();
   });
+
+  it("uses a stable placeholder id when a rendered component cannot be resolved", async () => {
+    write(
+      "src/App.tsx",
+      `
+        export function App() {
+          return (
+            <div>
+              <Missing />
+            </div>
+          );
+        }
+      `,
+    );
+
+    const db = await analyze();
+    const render = db.db
+      .prepare("SELECT * FROM renders WHERE tag = 'Missing'")
+      .get() as RenderRow | undefined;
+    expect(render).toBeDefined();
+
+    const data = JSON.parse(render!.data_json) as { srcId?: string };
+    expect(data.srcId).toBe("unresolved:Missing");
+
+    const emptyRelations = db.db
+      .prepare(
+        "SELECT from_id, to_id, kind FROM relations WHERE from_id = '' OR to_id = ''",
+      )
+      .all() as RelationRow[];
+    expect(emptyRelations).toEqual([]);
+
+    db.close();
+  });
 });
 
