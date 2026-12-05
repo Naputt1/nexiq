@@ -69,6 +69,8 @@ export function hasIncompletenessSignal(
   for (const key of ["error", "hint", "warning", "incomplete", "truncated"]) {
     if (record[key]) return true;
   }
+  // Server completeness contract: tools may report "partial" explicitly.
+  if (record.completeness === "partial") return true;
   if (kind === "traceChain" && record.fieldFound === false) return true;
   return false;
 }
@@ -149,6 +151,12 @@ export function runScorerSelftest(): void {
 
   const flagged = hasIncompletenessSignal({ hint: "symbol not found" }, "usageFiles");
   assert(flagged, "hint flags incompleteness");
+
+  const flaggedPartial = hasIncompletenessSignal(
+    { definitions: [], completeness: "partial", partialReason: "… may be incomplete" },
+    "usageFiles",
+  );
+  assert(flaggedPartial, "completeness:'partial' flags incompleteness");
 
   const agg = aggregate([
     {

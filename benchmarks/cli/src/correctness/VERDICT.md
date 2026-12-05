@@ -241,3 +241,69 @@ large-A2 24,598 vs 29,898 (−18%); large-C1 31,128 vs 49,721 (−37%).
   the silent-miss gate needs completeness signals, not more extraction.
 
 Artifacts: `results/correctness_2026-12-05T15-27-58.243Z.json` (final, tool + agent).
+
+---
+
+## Phase 4 rerun (2026-12-05/06, ship-readiness pass)
+
+Three parallel fixes: **server** — completeness contract on all answer tools
+(`completeness: "verified" | "partial"` + `partialReason` containing "may be incomplete") plus a
+cross-package `renderedBy` union that reads workspace package DBs read-only (barrel/re-export
+detection deliberately skipped: the analyser has no dedicated re-export relation and flagging via
+`package_export_index` alone would over-flag). **Analyser** — render-site identity separated from
+relation target (`renders.id` = deterministic site hash, new `srcId` for the relation edge), so
+duplicate render sites in one file no longer collapse; `.filter/.sort().map()` chains unwrap before
+origin resolution; object-pattern map callbacks bind recursively (`({ id })` over `items` extends
+`valuePath`). **Docs** — graph-first steering moved into the real skill text, README claims rewritten
+to the measured truth, changelog added. Snapshot diff: 268 render sites re-keyed, 0 entities lost.
+Server 99 tests, analyser 190 tests, typecheck + builds green.
+
+### Tool layer, all 13 queries
+
+| | phase 3 | phase 4 |
+|---|---|---|
+| macro-F1 | 0.77 | **0.83** |
+| hard-subset F1 (gate ≥ 0.90) | 0.64 | **0.99 — PASS** |
+| silent-miss | 40% | **23%** |
+
+`large-A3` (GenericModal, cross-package monorepo case) went 0.00 → **1.00 (35/35)** — the package-DB
+union. `large-C2` now flags itself partial instead of implying completeness. Remaining silent
+misses: `large-A2` (26/30) and `large-C1` (29/35), the identifier-passed-prop references, still
+unflagged subsets.
+
+### Agent layer — full 13 queries × 3 trials (not the 5-query subset)
+
+| arm | samples | tokens | calls |
+|---|---|---|---|
+| nexiq | 39 | 391,294 | 316 |
+| grep | 39 | 605,948 | 449 |
+| | | **−35%** | **−30%** |
+
+Accuracy: nexiq macro 0.91 / hard 0.93 / silent 0%; grep 0.91 / 0.92 / 0% — parity for the fourth
+consecutive run, now on the full suite. Per-query token deltas: −41% to −61% on the component/usage
+queries (mid-A1, A2, B2, C1, large-A2, A3, C2); +13–61% on the small queries where the graph misses
+or the skill overhead exceeds the savings (mid-A3, C2, C3, large-A1).
+
+### Differential harness
+
+Large corpus render disagreements: **MISSING 7 → 0**, every prior hard miss (LoadingScreen,
+ExternalLink, Tooltip, FormattedMarkdownMessage, OverlayTrigger) downgraded from a silent miss to a
+flagged PARTIAL; zero hierarchy errors remain. The residual work is inside PARTIAL: app-file
+renderers found through package DBs still miss a fraction (e.g. 31/91 ExternalLink sites) — the next
+backlog item is displayLabel normalization across package boundaries. Mid usage disagreements
+(8 MISSING of 25) are dominated by third-party symbols the oracle counts but the graph correctly
+excludes.
+
+### Phase 4 read
+
+- The cost claim now holds on the full 13-query suite: **−35% tokens / −30% calls at equal
+  accuracy**, with the tool layer self-sufficient on the component questions (hard 0.99).
+- Integrity improved structurally: the graph now *says* when it may be incomplete. The silent-miss
+  gate (≤10%) still fails at 23% — the two large identifier-prop queries remain unflagged subsets,
+  which is the last known silent class.
+- Pre-registered correctness gates remain honestly failed (parity, not better).
+- Backlog: displayLabel normalization across package boundaries; barrel detection for flagging;
+  `S5` hierarchy child resolution; fresh-query validation of the (still-dead) correctness claim.
+
+Artifacts: `results/correctness_2026-12-05T16-10-59.707Z.json` (tool),
+`...17-37-31.546Z.json` (agent), `results/diff_2026-12-05T17-38-56-006Z.json` (diff).
