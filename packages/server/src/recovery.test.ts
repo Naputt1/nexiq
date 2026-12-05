@@ -77,20 +77,25 @@ describe("ProjectManager Recovery (Integration)", () => {
   });
 
   it("should handle corrupted cache file gracefully", async () => {
-    const info = await projectManager.openProject(projectPath);
-    const cacheFile = (projectManager as any).getProjectStoragePaths(projectPath).cacheFile;
-    
-    expect(fs.existsSync(cacheFile)).toBe(true);
-    fs.writeFileSync(cacheFile, "{ corrupted cache: ");
+    vi.stubEnv("NEXIQ_GRAPH_CACHE", "1");
+    try {
+      const info = await projectManager.openProject(projectPath);
+      const cacheFile = (projectManager as any).getProjectStoragePaths(projectPath).cacheFile;
+      
+      expect(fs.existsSync(cacheFile)).toBe(true);
+      fs.writeFileSync(cacheFile, "{ corrupted cache: ");
 
-    // Close and re-open to trigger cache load
-    await projectManager.closeAll();
-    projectManager = new ProjectManager();
+      // Close and re-open to trigger cache load
+      await projectManager.closeAll();
+      projectManager = new ProjectManager();
 
-    const info2 = await projectManager.openProject(projectPath);
-    expect(info2.graph).toBeDefined();
-    // It should have re-analyzed and fixed the cache file
-    const cacheContent = fs.readFileSync(cacheFile, "utf-8");
-    expect(() => JSON.parse(cacheContent)).not.toThrow();
+      const info2 = await projectManager.openProject(projectPath);
+      expect(info2.graph).toBeDefined();
+      // It should have re-analyzed and fixed the cache file
+      const cacheContent = fs.readFileSync(cacheFile, "utf-8");
+      expect(() => JSON.parse(cacheContent)).not.toThrow();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });

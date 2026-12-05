@@ -497,15 +497,22 @@ line 3`);
   });
 
   it("grep_search: should find occurrences", async () => {
-    vi.mocked(fs.readdirSync).mockImplementation(((dir: string) => {
-      if (dir.includes(".nexiq") || dir.includes("node_modules")) return [] as fs.Dirent[];
-      if (dir === "/test/project" || dir === "/test/project/src") {
-        return [{ name: "App.tsx", isDirectory: () => false, isFile: () => true }] as fs.Dirent[];
-      }
-      return [] as fs.Dirent[];
-    }) as unknown as typeof fs.readdirSync);
-    vi.mocked(fs.readFileSync).mockReturnValue(`const x = 1;
-console.log(x);`);
+    const promises = {
+      readdir: vi.fn((async (dir: string) => {
+        if (dir.includes(".nexiq") || dir.includes("node_modules")) return [];
+        if (dir === "/test/project" || dir === "/test/project/src") {
+          return [
+            { name: "App.tsx", isDirectory: () => false, isFile: () => true },
+          ];
+        }
+        return [];
+      }) as unknown as typeof fs.promises.readdir),
+      readFile: vi.fn(async () => "const x = 1;\nconsole.log(x);"),
+    };
+    Object.defineProperty(fs, "promises", {
+      value: promises,
+      configurable: true,
+    });
     const result = await server.handleCallTool({ name: "grep_search", args: { projectPath, pattern: "console" } });
     const matches = (result as unknown as { structuredContent: { items: { file: string; content: string }[] } }).structuredContent.items;
     expect(matches[0].file).toBe("/App.tsx");
