@@ -2,7 +2,6 @@ import type {
   PropDataType,
   TypeData,
   TypeDataConstructor,
-  TypeDataConditional,
   TypeDataFunction,
   TypeDataFunctionParameter,
   TypeDataImport,
@@ -15,7 +14,6 @@ import type {
   TypeDataPredicate,
   TypeDataRef,
   TypeDataTuple,
-  TypeDataTypeOperator,
 } from "@nexiq/shared";
 import * as t from "@babel/types";
 import assert from "assert";

@@ -2,8 +2,7 @@ import * as t from "@babel/types";
 import type traverse from "@babel/traverse";
 import type { ComponentDB } from "../db/componentDB.ts";
 import assert from "assert";
-import { getPattern, getVariableNameKey } from "./pattern.ts";
-import { getDeterministicId } from "../utils/hash.ts";
+import { getPattern } from "./pattern.ts";
 import type { ComponentFileVar, DistributiveOmit } from "@nexiq/shared";
 import { getStartLoc, LIFECYCLE_METHODS } from "./classDeclaration.ts";
 import { isReactFunctionVariable } from "../db/variable/type.ts";
@@ -39,7 +38,7 @@ export default function ClassMethod(
         ? getPattern((node as t.ClassPrivateMethod).key.id as t.LVal)
         : getPattern((node as t.ClassMethod).key as t.LVal);
 
-      const id = componentDB.addVariable(
+      componentDB.addVariable(
         fileName,
         {
           name: pattern,

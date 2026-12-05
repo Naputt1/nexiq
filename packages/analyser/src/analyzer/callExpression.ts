@@ -13,7 +13,7 @@ import {
   ReactDependency,
   VariableLoc,
   VariableScope,
-} from "@nexiq/shared/component.ts";
+} from "@nexiq/shared";
 import { getReactHookInfo } from "../utils.ts";
 import assert from "assert";
 import { Scope } from "../db/variable/scope.ts";

@@ -83,13 +83,6 @@ describe("analyser corner fixtures", () => {
     return new SqliteDB(dbPath, { readonly: true });
   }
 
-  function entity(db: SqliteDB, name: string): EntityRow {
-    const row = db.db
-      .prepare("SELECT id, kind, name FROM entities WHERE name = ?")
-      .get(name) as EntityRow | undefined;
-    expect(row?.id, `entity ${name}`).toBeTruthy();
-    return row!;
-  }
 
   function componentEntity(db: SqliteDB, name: string): EntityRow {
     const row = db.db

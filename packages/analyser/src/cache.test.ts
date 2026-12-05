@@ -144,10 +144,7 @@ describe("analyser cache snapshots", () => {
     );
 
     try {
-      const graph = await analyzeProject(tmpDir, { sqlitePath: dbPath });
-      const dbx = new SqliteDB(dbPath, { readonly: true });
-      console.log("DBG tables:", dbx.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r: any) => r.name));
-      dbx.close();
+      await analyzeProject(tmpDir, { sqlitePath: dbPath });
 
       let db = new SqliteDB(dbPath, { readonly: true });
       const before = db.db.prepare("SELECT path FROM files").all() as Array<{

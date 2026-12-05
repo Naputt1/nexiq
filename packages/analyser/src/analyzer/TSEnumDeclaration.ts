@@ -11,7 +11,6 @@ export default function TSEnumDeclaration(
   return {
     enter(nodePath) {
       const node = nodePath.node;
-      const name = node.id.name;
 
       const loc = {
         line: node.id.loc!.start.line,
