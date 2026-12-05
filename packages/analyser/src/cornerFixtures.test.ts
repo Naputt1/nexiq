@@ -988,4 +988,74 @@ describe("analyser corner fixtures", () => {
     expect(dep!.valuePath).toEqual(["items", "id"]);
     db.close();
   });
+
+  it("20. arrow-function components are entities and render like declarations", async () => {
+    write(
+      "src/ArrowComponents.tsx",
+      `
+        import React, { forwardRef, memo } from "react";
+        import { createPortal } from "react-dom";
+
+        export const Direct = (props: { children?: React.ReactNode }) => (
+          <div>{props.children}</div>
+        );
+
+        export const Memoized = memo((props: { children?: React.ReactNode }) => (
+          <span>{props.children}</span>
+        ));
+
+        export const ReactMemoized = React.memo(
+          (props: { children?: React.ReactNode }) => <span>{props.children}</span>,
+        );
+
+        export const Forwarded = forwardRef(
+          (props: { children?: React.ReactNode }, ref: React.Ref<HTMLDivElement>) => (
+            <div ref={ref}>{props.children}</div>
+          ),
+        );
+
+        export const Portalish = (props: {
+          children?: React.ReactNode;
+          mounted: boolean;
+        }) => {
+          if (!props.mounted) return null;
+          return createPortal(props.children, document.body);
+        };
+
+        export function Consumer() {
+          return (
+            <div>
+              <Direct />
+              <Memoized />
+              <ReactMemoized />
+              <Forwarded />
+              <Portalish mounted />
+            </div>
+          );
+        }
+      `,
+    );
+
+    const db = await analyze();
+    const consumer = componentEntity(db, "Consumer");
+    const names = [
+      "Direct",
+      "Memoized",
+      "ReactMemoized",
+      "Forwarded",
+      "Portalish",
+    ];
+
+    for (const name of names) {
+      const child = componentEntity(db, name);
+      const rows = renderRows(db, name);
+      expect(rows.length, `render rows for ${name}`).toBeGreaterThan(0);
+      expect(
+        rows.some((row) => row.parent_entity_id === consumer.id),
+        `${name} renders inside Consumer`,
+      ).toBe(true);
+      expect(renderEdge(db, child.id, consumer.id), `${name} edge`).toBeDefined();
+    }
+    db.close();
+  });
 });

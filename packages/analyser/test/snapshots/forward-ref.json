@@ -107,7 +107,7 @@
           "line": 13,
           "column": 6,
           "data_json": {
-            "usageId": "2db0d3f8aa5bcc08",
+            "usageId": "25afe2b036a3a3f4",
             "filePath": "/eslint.config.js",
             "line": 13,
             "column": 6,
@@ -119,7 +119,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "js.configs.recommended"
+            "displayLabel": "js"
           }
         },
         {
@@ -129,7 +129,7 @@
           "line": 14,
           "column": 6,
           "data_json": {
-            "usageId": "b1d48d0898b1360b",
+            "usageId": "ffd5d736eb8bee15",
             "filePath": "/eslint.config.js",
             "line": 14,
             "column": 6,
@@ -141,7 +141,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "tseslint.configs.recommended"
+            "displayLabel": "tseslint"
           }
         },
         {
@@ -151,7 +151,7 @@
           "line": 15,
           "column": 6,
           "data_json": {
-            "usageId": "6e20074bba47f41f",
+            "usageId": "e6a35585ff0b0568",
             "filePath": "/eslint.config.js",
             "line": 15,
             "column": 6,
@@ -164,7 +164,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "reactHooks.configs.flat.recommended"
+            "displayLabel": "reactHooks"
           }
         },
         {
@@ -174,7 +174,7 @@
           "line": 16,
           "column": 6,
           "data_json": {
-            "usageId": "be30bb43927e8508",
+            "usageId": "2e56886808e9adfb",
             "filePath": "/eslint.config.js",
             "line": 16,
             "column": 6,
@@ -186,7 +186,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "reactRefresh.configs.vite"
+            "displayLabel": "reactRefresh"
           }
         },
         {
@@ -196,7 +196,7 @@
           "line": 20,
           "column": 15,
           "data_json": {
-            "usageId": "10735967364fdad3",
+            "usageId": "b91dab82909bea3a",
             "filePath": "/eslint.config.js",
             "line": 20,
             "column": 15,
@@ -207,7 +207,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "globals.browser"
+            "displayLabel": "globals"
           }
         }
       ]
@@ -2437,7 +2437,7 @@
           "line": 9,
           "column": 28,
           "data_json": {
-            "usageId": "1f882ce5c9993ceb",
+            "usageId": "f53078d935dbe212",
             "filePath": "/src/App.tsx",
             "line": 9,
             "column": 28,
@@ -2448,7 +2448,7 @@
             ],
             "isOptional": false,
             "isComputed": false,
-            "displayLabel": "React.forwardRef"
+            "displayLabel": "React"
           }
         },
         {
