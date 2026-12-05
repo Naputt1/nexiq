@@ -307,3 +307,125 @@ excludes.
 
 Artifacts: `results/correctness_2026-12-05T16-10-59.707Z.json` (tool),
 `...17-37-31.546Z.json` (agent), `results/diff_2026-12-05T17-38-56-006Z.json` (diff).
+
+---
+
+## Phase 5 — fresh-corpus generalization (2026-12-06)
+
+**Scope change (user decision):** the agent head-to-head is retired from phase 5 — the cost claim
+stands as measured in phase 4 (−35% tokens / −30% calls at parity). Phase 5 validates the *graph*
+alone, on a corpus none of the work was tuned against, using only the deterministic tool layer.
+
+**Fresh suite (pre-registered):** `segmentio/evergreen` @ `9b774aee` (~900 JS files, JS + JSX,
+memo/forwardRef-heavy — deliberately unlike both tuned corpora). 10 queries across renderer
+discovery, prop-origin chains, and impact; truth derived from ripgrep only and committed
+(`e65444e`) before any nexiq tool touched the corpus. No retargeting after measurement.
+
+**Engine closes shipped first** (expression-position identifier usages incl. wrapper families;
+test-file inclusion in impact sets; displayLabel/label normalization at write time; cross-package
+union always applied). On the *tuned* corpora this lifted the tool layer to hard macro-F1 1.00,
+macro 0.95, silent-miss 0% — both phase-4 gates now PASS. Server 102 / analyser 191 tests green.
+
+### Fresh-corpus results (tool layer, 10 queries)
+
+| | value | gate |
+|---|---|---|
+| macro-F1 | 0.61 | — |
+| hard-subset F1 (gate ≥ 0.90) | 0.56 | **FAIL** |
+| silent-miss (gate ≤ 10%) | **0%** | PASS |
+| precision / recall | 0.55 / 0.80 | — |
+
+Per query: A1, B1, C4 exact (1.00); B2 0.99; A2 0.78 (4 extras, test files); B3 0.63 and C1 0.28 /
+C2 0.43 (over-inclusion — see below); **A3 Portal 0.00** and **C3 StackingOrder 0.00** (zero
+recall, silent=false thanks to the completeness flag).
+
+### What the fresh corpus found
+
+1. **JS arrow-function components are invisible.** `const Portal = props => …` — a bare
+   arrow-function component assignment — is not recognized as a component entity. Every
+   component-identity fix so far targeted `function X`, `memo(function X)`, classes, and
+   forwardRef wrappers; the TS corpora never contained the bare-arrow shape. This is the same
+   failure class the phase-1 suite exposed for `memo(...)` — a new shape, previously untested.
+2. **Member-expression usages on object-literal constants are not recorded.** `StackingOrder` is
+   `export default { FOCUSED: 2, … }`; references like `StackingOrder.STACKING_CONTEXT` produce no
+   usage rows, so the query returns nothing.
+3. **Usage semantics are broader than the oracle truths.** The tool's impact sets now (by design)
+   include test files and count identifier references beyond JSX render sites, while the
+   pre-registered evergreen truths count JSX renderers/callers only. That is a
+   truth-definition mismatch, not an engine bug — but it is exactly the kind of ambiguity the
+   fresh suite was meant to surface: "uses Pane" ≠ "renders Pane" ≠ "must change if Pane changes".
+
+### Phase 5 read
+
+- **Integrity generalizes**: silent-miss 0% on fresh shapes; the completeness flag caught both
+  zero-recall queries. The graph no longer lies when it does not know.
+- **Recall generalizes** (0.80); **precision does not yet** meet the tuned-suite bar on JS.
+- The phase-4 claim "hard F1 = 0.99" **does not generalize** — 0.56 on unseen shapes. Honest
+  verdict: the tuned suites measure a narrower slice than the README's current framing implies.
+- Two new engine gap classes discovered and queued as backlog: bare arrow-function components,
+  member-expression usages on object-literal constants; plus a semantics decision (tests in
+  impact sets: include in truth, or exclude from tool) that needs to be fixed at the contract
+  level, not per-corpus.
+
+Per the pre-committed rule: no truth retargeting, no fifth tuning round on this suite. The misses
+are recorded as the honest limit and the backlog.
+
+Artifacts: `results/correctness_2026-12-05T18-20-31.530Z.json`,
+`truth/queries-evergreen.json`.
+
+## Phase 6–7 — engine closes, issue fixes, post-merge regression (2026-12-06)
+
+Executed as five parallel PRs, each verified independently and merged into `main`
+(#33 → #32 → #31 → #35 → #34; #31 needed a manual merge — one tool-description
+sentence — and a stale-`dist` re-test before its 200/200 + 110/110 was trusted).
+
+### What landed
+
+| PR | Content | Fixes |
+|---|---|---|
+| #33 `fix/analyser-small-bugs` | `useContext` typed as a `context` variable kind; `setState` updater args named (`setCountUpdater`) instead of anonymous; unresolvable render tags get `unresolved:<tag>` instead of an empty relation endpoint | #4 #5 #6 #7 |
+| #32 `feat/engine-arrow-members` | Bare arrow-function components become component entities (incl. `createPortal`-returning arrows, `memo`/`forwardRef` over arrows); member-expression usages on imported/module-scope objects recorded with base labels; usage-semantics contract stated in tool descriptions | evergreen A3 (0/4 → 7 pred, F1 0.73), C3 (0/7 → 7/7) |
+| #31 `feat/reexport-modeling` | Dedicated `re-export` relation (synthetic barrel-side id, `to_id` patched through export-resolution chains); `findSymbol` resolves barrel-only names to the original declaration and flags `partial` | #24 |
+| #35 `feat/server-graph-completeness` | S5: child hierarchy + trace union across owning-package/root/sibling-package DBs; render relations per-site (`line`/`column` on `DataEdge`); cached workspace package DB handles; completeness mirrored onto WebSocket `get_node_detail`/`call_tool` and the extension SDK | #25 #26 #27 #30 |
+| #34 `chore/harness-hygiene` | Diff-harness oracle resolution (`graph`/`third-party`/`unresolved`; only graph-resolvable symbols scored); legacy benchmark runner scores exact-match when expectations exist, LLM judge only as recorded fallback | #28 #29 |
+
+Issue #23 was closed earlier on this branch with probe evidence (ConfirmModal
+41 files vs the 29/35 at issue time, recall 1.00).
+
+### Post-merge regression (deterministic tool layer, fresh caches, merged main)
+
+**Tuned 13-query suite — no regression:** macro-F1 **0.95**, hard **1.00** (gate ≥ 0.90 PASS),
+silent **0%**. Identical to the pre-merge phase-6 numbers.
+
+**Evergreen fresh suite (pre-registered, never tuned on):**
+
+| Gate | Value | Threshold | |
+|---|---|---|---|
+| Hard macro-F1 | **0.89** | ≥ 0.90 | FAIL by 0.01 |
+| Silent-miss | **0.00** | ≤ 0.10 | PASS |
+| Macro-F1 | 0.78 | — | (0.61 pre-fixes) |
+
+Per-query F1 identical to the phase-6 worktree run on every query except
+`evergreen-C3` (StackingOrder): 7/7 → 6/7. The one missing file is
+`src/constants/index.js` — the **barrel that re-exports StackingOrder**
+(`export { default as StackingOrder } from './src/StackingOrder'`). PR #31 made
+the engine distinguish "re-exported through here" from "uses", so the barrel
+stopped appearing in `get_symbol_info` usages; the pre-registered grep-derived
+truth counts the barrel as a reference. That is the same `uses ≠ references ≠
+must-change` contract question recorded in phase 5, now pinned to a concrete
+file: a barrel re-export *is* a reference (renaming the symbol breaks the
+barrel), so the long-term fix is for `get_symbol_info` to return re-export
+occurrences as a distinct `re-export` category rather than dropping them.
+Recorded as backlog, not patched post-hoc against the pre-registered suite.
+
+### Where this leaves the project
+
+- Integrity (silent-miss, completeness flagging) and recall generalize across
+  two unseen-shape query classes and a third corpus.
+- Precision on the fresh JS corpus remains the honest limit (0.16–0.64 on the
+  three broad impact queries; their truths count renderers while the tool counts
+  references — the contract decision, not an engine bug).
+- Every phase-1..5 finding and fix is traceable to a PR, issue, or results JSON.
+
+Artifacts: `results/correctness_2026-12-05T19-23-23.405Z.json` (post-merge
+evergreen), `results/correctness_2026-12-05T19-2*.json` (tuned), PRs #31–#35.
