@@ -78,13 +78,23 @@ export default function ExportNamedDeclaration(
               ? spec.local.name
               : spec.exported.name;
           const isDefaultImport = importedName === "default";
+          const resolvedSource = componentDB.getImportFileName(source, fileName);
 
           componentDB.fileAddImport(fileName, {
             localName: spec.exported.name,
             importedName: importedName,
-            source: componentDB.getImportFileName(source, fileName),
+            source: resolvedSource,
             type: isDefaultImport ? "default" : "named",
             importKind: "value",
+          });
+
+          const specLoc = spec.loc?.start ?? nodePath.node.loc?.start;
+          componentDB.fileAddReExport(fileName, {
+            name: spec.exported.name,
+            importedName,
+            source: resolvedSource,
+            line: specLoc?.line ?? 0,
+            column: specLoc?.column ?? 0,
           });
         }
 

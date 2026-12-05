@@ -143,6 +143,7 @@ export type RelationKind =
   | "dependency"
   | "parent-child"
   | "import"
+  | "re-export"
   | UsageRelationKind
   | (string & {});
 

@@ -314,7 +314,7 @@ export class BackendServer {
       const baseTools = [
         {
           name: "get_symbol_info",
-          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package; treat partial answers as a cue to verify with grep.",
+          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; treat partial answers as a cue to verify with grep.",
           outputSchema: {
             type: "object",
             properties: {

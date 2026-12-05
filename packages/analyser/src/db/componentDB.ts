@@ -89,6 +89,17 @@ export type ComponentDBOptions = {
 
 const IMPORT_CACHE_MAX = 200_000;
 
+type ReExportRelationData = { name?: unknown };
+
+function getReExportName(relation: ComponentRelation): string | null {
+  const data = relation.data_json;
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return null;
+  }
+  const name = (data as ReExportRelationData).name;
+  return typeof name === "string" ? name : null;
+}
+
 export class ComponentDB {
   private edges: DataEdge[];
   private files: FileDB;
@@ -1053,6 +1064,19 @@ export class ComponentDB {
     this.files.addImport(fileName, fileImport);
   }
 
+  public fileAddReExport(
+    fileName: string,
+    data: {
+      name: string;
+      importedName: string;
+      source: string;
+      line: number;
+      column: number;
+    },
+  ) {
+    this.files.addReExport(fileName, data);
+  }
+
   public fileAddExport(
     fileName: string,
     fileExport: Omit<ComponentFileExport, "id">,
@@ -1501,10 +1525,26 @@ export class ComponentDB {
 
   private resolveExports() {
     for (const file of this.files.getFiles()) {
+      const resolvedIds = new Map<string, string | null>();
+
       for (const exported of Object.values(file.export)) {
         const id = this.resolveExportId(file, exported.name, new Set());
+        resolvedIds.set(exported.name, id);
         if (id) {
           exported.id = id;
+        }
+      }
+
+      // Point every re-export edge at the entity that ultimately declares the
+      // symbol. The edge is recorded during traversal with a placeholder id
+      // because the source file may not have been loaded yet.
+      for (const relation of file.relations) {
+        if (relation.kind !== "re-export") continue;
+        const name = getReExportName(relation);
+        if (name === null) continue;
+        const resolved = resolvedIds.get(name);
+        if (resolved) {
+          relation.to_id = resolved;
         }
       }
     }

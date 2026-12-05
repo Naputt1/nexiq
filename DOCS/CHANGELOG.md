@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-06
+
+- Model barrel/re-export indirection as first-class `re-export` relations
+  (source location plus the resolved declaring entity, persisted in SQLite and
+  snapshots), and have `get_symbol_info` resolve names that exist only as a
+  re-export while flagging the answer `completeness: "partial"` with a
+  `partialReason`.
+
 ## 2026-12-05
 
 Correctness benchmark and the fixes it drove. Method, gates, and per-query
