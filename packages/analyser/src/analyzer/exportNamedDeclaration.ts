@@ -43,7 +43,7 @@ export default function ExportNamedDeclaration(
           name = decl.id?.name;
         } else if (decl.type === "TSModuleDeclaration") {
           exportKind = "value";
-          name = decl.id.name;
+          name = decl.id.type === "Identifier" ? decl.id.name : decl.id.value;
         } else if (decl.type === "VariableDeclaration") {
           decl.declarations.forEach((declarator) => {
             const pattern = getPattern(declarator.id);
@@ -77,19 +77,20 @@ export default function ExportNamedDeclaration(
             spec.type === "ExportSpecifier" && spec.local.type === "Identifier"
               ? spec.local.name
               : spec.exported.name;
+          const isDefaultImport = importedName === "default";
 
           componentDB.fileAddImport(fileName, {
             localName: spec.exported.name,
             importedName: importedName,
             source: componentDB.getImportFileName(source, fileName),
-            type: "named",
+            type: isDefaultImport ? "default" : "named",
             importKind: "value",
           });
         }
 
         componentDB.fileAddExport(fileName, {
           name: spec.exported.name,
-          type: "named",
+          type: spec.exported.name === "default" ? "default" : "named",
           exportKind: "value",
         });
       }

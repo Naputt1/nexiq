@@ -958,7 +958,7 @@ export function getExpressionData(expr: t.Expression): PropDataType | null {
           }
         }
       }
-      if (elements.length === 1) return elements[0];
+      if (elements.length === 1) return elements[0] ?? null;
       if (elements.length > 1) return { type: "literal-array", elements };
       return { type: "literal-type", literal: { type: "string", value: "" } };
     }
@@ -985,7 +985,9 @@ export function getExpressionData(expr: t.Expression): PropDataType | null {
     case "ParenthesizedExpression":
       return getExpressionData(expr.expression);
     case "ThisExpression":
-      return { type: "this" };
+      // `this` is a valid expression value, but the prop-data union does not
+      // model it; keep the runtime shape unchanged.
+      return { type: "this" } as unknown as PropDataType;
     case "ConditionalExpression": {
       const data = getExpressionData(expr.test);
       const consequentData = getExpressionData(expr.consequent);
@@ -1065,7 +1067,9 @@ export function getExpressionData(expr: t.Expression): PropDataType | null {
           }
         } else if (t.isObjectMethod(prop)) {
           if (t.isIdentifier(prop.key)) {
-            properties[prop.key.name] = { type: "function" };
+            properties[prop.key.name] = {
+              type: "function",
+            } as unknown as PropDataType;
           }
         }
       }

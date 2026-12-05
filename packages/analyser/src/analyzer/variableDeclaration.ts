@@ -252,7 +252,7 @@ export default function VariableDeclarator(
               init?.type === "ArrowFunctionExpression" ||
               init?.type === "FunctionExpression"
             ) {
-              if (init.typeParameters) {
+              if (init.typeParameters && init.typeParameters.type !== "Noop") {
                 component.typeParams = [];
                 for (const param of init.typeParameters.params) {
                   component.typeParams.push({

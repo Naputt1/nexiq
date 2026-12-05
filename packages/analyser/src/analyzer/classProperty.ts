@@ -69,7 +69,9 @@ export default function ClassProperty(
         t.isIdentifier(node.key) &&
         node.key.name === "render"
       ) {
-        componentDB.pushRenderInstance(id);
+        // Class property renderers (`render = () => ...`) are render roots, not
+        // render instances. See ClassMethod for why this is `undefined`.
+        componentDB.pushRenderInstance(undefined);
       }
     },
     exit(nodePath) {

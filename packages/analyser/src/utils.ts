@@ -198,7 +198,16 @@ export function returnJSX(node: Node): boolean {
         check(n.body as Node);
       }
     }
-    if ("consequent" in n && n.consequent) check(n.consequent as Node);
+    if ("consequent" in n && n.consequent) {
+      if (Array.isArray(n.consequent)) {
+        n.consequent.forEach(check);
+      } else {
+        check(n.consequent as Node);
+      }
+    }
+    if ("cases" in n && Array.isArray(n.cases)) {
+      n.cases.forEach(check);
+    }
     if ("alternate" in n && n.alternate) check(n.alternate as Node);
   };
 

@@ -11,7 +11,8 @@ export default function TSImportEqualsDeclaration(
       const node = nodePath.node;
       const source = t.isTSExternalModuleReference(node.moduleReference)
         ? node.moduleReference.expression.value
-        : node.moduleReference.type === "TSQualifiedName"
+        : node.moduleReference.type === "TSQualifiedName" &&
+            t.isIdentifier(node.moduleReference.left)
           ? node.moduleReference.left.name + "." + node.moduleReference.right.name
           : undefined;
 

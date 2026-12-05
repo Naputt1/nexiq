@@ -122,7 +122,12 @@ export default function ClassMethod(
         t.isIdentifier(node.key) &&
         node.key.name === "render"
       ) {
-        componentDB.pushRenderInstance(id);
+        // The render method is the root of the class component's render tree,
+        // not a render instance itself. Pushing `undefined` makes the outermost
+        // JSX element inside render() the root (and attach it to the class
+        // component) instead of looking for a render instance that does not
+        // exist for the method variable.
+        componentDB.pushRenderInstance(undefined);
       }
     },
     exit(nodePath) {
