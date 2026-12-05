@@ -1005,6 +1005,7 @@ describe("ProjectManager", () => {
       expect(results.definitions).toHaveLength(1);
       expect(results.definitions[0].name).toBe("App");
       expect(results.externalUsages).toHaveLength(0);
+      expect(results.references).toEqual([]);
     });
 
     it("resolves an aliased barrel re-export to the original declaration", async () => {
@@ -1095,6 +1096,89 @@ describe("ProjectManager", () => {
       ]);
       expect(results.completeness).toBe("partial");
       expect(results.partialReason).toContain("may be incomplete");
+    });
+
+    it("returns barrel re-exports as explicit references", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("FROM symbols s")) {
+          s.all.mockReturnValue([
+            {
+              id: "ent-stacking-order",
+              entity_id: "ent-stacking-order",
+              name: "StackingOrder",
+              file: "/src/constants/src/StackingOrder.js",
+              line: 5,
+              column: 16,
+              kind: "constant",
+              type: "object",
+            },
+          ]);
+        } else if (sql.includes("rel.kind = 're-export'")) {
+          s.all.mockReturnValue([
+            {
+              from_id: "symbol:re-export:/src/constants/index.js:StackingOrder",
+              to_id: "ent-stacking-order",
+              line: 1,
+              column: 18,
+              data_json: JSON.stringify({
+                name: "StackingOrder",
+                importedName: "default",
+                source: "/src/constants/src/StackingOrder",
+              }),
+              barrel_file: "/src/constants/index.js",
+              target_name: "StackingOrder",
+              target_kind: "constant",
+              target_line: 5,
+              target_column: 16,
+              target_file: "/src/constants/src/StackingOrder.js",
+            },
+            {
+              // Transitive hop: the package root re-exports the constants
+              // barrel, so it is not a direct reference to the declaration.
+              from_id: "symbol:re-export:/src/index.ts:StackingOrder",
+              to_id: "ent-stacking-order",
+              line: 12,
+              column: 9,
+              data_json: JSON.stringify({
+                name: "StackingOrder",
+                importedName: "StackingOrder",
+                source: "/src/constants/index.js",
+              }),
+              barrel_file: "/src/index.ts",
+              target_name: "StackingOrder",
+              target_kind: "constant",
+              target_line: 5,
+              target_column: 16,
+              target_file: "/src/constants/src/StackingOrder.js",
+            },
+          ]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const results = await projectManager.findSymbol(projectPath, "StackingOrder");
+
+      // The local definition is found, so this is not the partial fallback;
+      // the barrel is still reported as a reference, not as a usage.
+      expect(results.definitions).toEqual([
+        {
+          kind: "constant",
+          name: "StackingOrder",
+          file: "/src/constants/src/StackingOrder.js",
+          loc: { line: 5, column: 16 },
+        },
+      ]);
+      expect(results.references).toEqual([
+        {
+          kind: "re-export",
+          name: "StackingOrder",
+          file: "/src/constants/index.js",
+          loc: { line: 1, column: 18 },
+        },
+      ]);
+      expect(results.externalUsages).toHaveLength(0);
+      expect(results.completeness).toBe("verified");
     });
 
     it("collects call-shaped usages of imported symbols, deduped by file", async () => {      mockDb.prepare.mockImplementation((sql: string) => {

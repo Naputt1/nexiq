@@ -111,7 +111,10 @@ describe("MCP Tools Integration", () => {
           s.all.mockReturnValue([{
             id: "sym-1", entity_id: "ent-1", name: "Button", file: "/src/Button.tsx", line: 10, column: 5, kind: "component", type: "function"
           }]);
-        } else if (sql.includes("FROM relations rel")) {
+        } else if (
+          sql.includes("FROM relations rel") &&
+          !sql.includes("rel.kind = 're-export'")
+        ) {
           s.all.mockReturnValue([{
             file: "/src/App.tsx", in_name: "App", line: 20, column: 8
           }]);
@@ -291,7 +294,10 @@ describe("MCP Tools Integration", () => {
             in_name: "AnotherComp",
             file: "/src/another_file.tsx",
           }]);
-        } else if (sql.includes("FROM relations rel")) {
+        } else if (
+          sql.includes("FROM relations rel") &&
+          !sql.includes("rel.kind = 're-export'")
+        ) {
           s.all.mockReturnValue([{
             line: 30, column: 5,
             data_json: JSON.stringify({ displayLabel: "PostList" }),
@@ -407,7 +413,10 @@ describe("MCP Tools Integration", () => {
         const s = createMockStmt();
         if (sql.includes("AND e.kind = 'component'")) {
           s.all.mockReturnValue([{ id: "app-id", entity_id: "ent-app", name: "App", file: "/src/App.tsx" }]);
-        } else if (sql.includes("FROM relations rel")) {
+        } else if (
+          sql.includes("FROM relations rel") &&
+          !sql.includes("rel.kind = 're-export'")
+        ) {
           s.all.mockReturnValue([{ id: "root-id", name: "Root", file: "/src/index.tsx" }]);
         } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
           symGetCalls++;

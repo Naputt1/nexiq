@@ -204,7 +204,10 @@ describe("Token Optimization Tools", () => {
           ]);
         } else if (sql.includes("usage-render-call")) {
           s.all.mockReturnValue([]);
-        } else if (sql.includes("FROM relations rel")) {
+        } else if (
+          sql.includes("FROM relations rel") &&
+          !sql.includes("rel.kind = 're-export'")
+        ) {
           s.all.mockReturnValue([
             {
               file: "/src/App.tsx",

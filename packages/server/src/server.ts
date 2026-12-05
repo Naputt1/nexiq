@@ -314,12 +314,13 @@ export class BackendServer {
       const baseTools = [
         {
           name: "get_symbol_info",
-          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; treat partial answers as a cue to verify with grep.",
+          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. references lists files that expose the symbol via re-exports (barrels) — renaming or removing the symbol's export breaks these; usages lists consumers. references is always present, empty when the symbol is not re-exported. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; treat partial answers as a cue to verify with grep.",
           outputSchema: {
             type: "object",
             properties: {
               definitions: { type: "array", items: { type: "object" } },
               externalUsages: { type: "array", items: { type: "object" } },
+              references: { type: "array", items: { type: "object" } },
               completeness: { type: "string", enum: ["verified", "partial"] },
               partialReason: { type: "string" },
             },
@@ -838,6 +839,7 @@ export class BackendServer {
 
         const result: SymbolInfo = {
           definitions: results.definitions.map((d) => processItem(d)),
+          references: (results.references ?? []).map((r) => ({ ...r })),
           completeness: results.completeness ?? "verified",
           ...(results.partialReason
             ? { partialReason: results.partialReason }
