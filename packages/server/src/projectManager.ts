@@ -28,7 +28,33 @@ import {
 } from "@nexiq/analyser";
 import type { Extension, GraphNodeDetail } from "@nexiq/extension-sdk";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { exec, execSync, fork } from "node:child_process";
+
+const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Resolve an arbitrary entity to the component that encloses it. `usage-render-call`
+ * rows point at the JSX owner (e.g. `jsx@52:12`), whose scope chain ends at a
+ * component entity. Only the first component ancestor is returned.
+ */
+const RESOLVE_ENCLOSING_COMPONENT_SQL = `
+  WITH RECURSIVE ancestry(scope_id) AS (
+    SELECT e.scope_id FROM entities e WHERE e.id = ?
+    UNION
+    SELECT sc.parent_id
+    FROM scopes sc
+    JOIN ancestry a ON sc.id = a.scope_id
+    WHERE sc.parent_id IS NOT NULL
+  )
+  SELECT e.id as id, e.name as name, f.path as file
+  FROM ancestry a
+  JOIN scopes sc ON sc.id = a.scope_id
+  JOIN entities e ON e.id = sc.entity_id
+  JOIN files f ON sc.file_id = f.id
+  WHERE e.kind = 'component'
+  LIMIT 1
+`;
+
+import { exec, execSync, fork, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import { simpleGit, type LogOptions } from "simple-git";
 import tmp from "tmp";
@@ -116,6 +142,12 @@ export interface PackageJson {
   workspaces?: string[] | { packages?: string[] };
 }
 
+export interface WorkspacePackageRecord {
+  name: string;
+  path: string;
+  db_path: string;
+}
+
 export interface ProjectInfo {
   projectPath: string;
   subProject?: string;
@@ -125,6 +157,16 @@ export interface ProjectInfo {
   sqlitePath: string;
   db?: SqliteDB;
   nodeDetailCache: Map<string, GraphNodeDetail>;
+  /** Package roots declared by the workspace, captured before the DB is redirected. */
+  workspacePackages?: Set<string>;
+  /** Full workspace_packages rows, retained for cross-package lookups. */
+  workspacePackageRows?: WorkspacePackageRecord[];
+  /** Central workspace DB that holds package_export_index. */
+  workspaceDbPath?: string;
+  /** Last time this project was used, for idle eviction. */
+  lastUsedAt?: number;
+  /** User labels, mirrored from the `labels` table. */
+  labels?: Map<string, string[]>;
 }
 
 export interface SymbolSearchResult {
@@ -163,16 +205,21 @@ export interface ComponentHierarchyNode {
 export class ProjectManager {
   private projects = new Map<string, ProjectInfo>();
   private pendingProjects = new Map<string, Promise<ProjectInfo>>();
+  private activeChildren = new Set<ChildProcess>();
 
   async openProject(
     projectPath: string,
     subProject?: string,
     subProjects?: string[],
   ): Promise<ProjectInfo> {
+    const effectiveSubProject =
+      subProjects && subProjects.length > 0
+        ? subProject
+        : this.normalizeSubProject(projectPath, subProject);
     const key = subProjects
       ? `${projectPath}:multi:${subProjects.join(",")}`
-      : subProject
-        ? `${projectPath}:${subProject}`
+      : effectiveSubProject
+        ? `${projectPath}:${effectiveSubProject}`
         : projectPath;
     if (this.projects.has(key)) {
       const project = this.projects.get(key)!;
@@ -188,6 +235,7 @@ export class ProjectManager {
       }
 
       if (isHealthy) {
+        project.lastUsedAt = Date.now();
         return project;
       }
       console.error(`Project health check failed for ${key}, re-opening...`);
@@ -205,10 +253,12 @@ export class ProjectManager {
       try {
         const result = await this._openProjectInternal(
           projectPath,
-          subProject,
+          effectiveSubProject,
           subProjects,
         );
+        result.lastUsedAt = Date.now();
         this.projects.set(key, result);
+        await this.evictIdleProjects(key);
         return result;
       } finally {
         this.pendingProjects.delete(key);
@@ -217,6 +267,78 @@ export class ProjectManager {
 
     this.pendingProjects.set(key, openPromise);
     return openPromise;
+  }
+
+  private static readonly MAX_OPEN_PROJECTS = Number(
+    process.env.NEXIQ_MAX_OPEN_PROJECTS || 3,
+  );
+
+  /**
+   * Each open project holds a SQLite handle and a watcher. Evict the least
+   * recently used one so a long-lived server does not accumulate corpora.
+   */
+  private async evictIdleProjects(keepKey: string) {
+    while (this.projects.size > ProjectManager.MAX_OPEN_PROJECTS) {
+      let oldestKey: string | undefined;
+      let oldest = Number.POSITIVE_INFINITY;
+      for (const [key, project] of this.projects) {
+        if (key === keepKey || this.pendingProjects.has(key)) continue;
+        const usedAt = project.lastUsedAt ?? 0;
+        if (usedAt < oldest) {
+          oldest = usedAt;
+          oldestKey = key;
+        }
+      }
+      if (!oldestKey) return;
+      const project = this.projects.get(oldestKey)!;
+      this.projects.delete(oldestKey);
+      console.error(
+        `Closing idle project ${oldestKey} (limit ${ProjectManager.MAX_OPEN_PROJECTS})`,
+      );
+      try {
+        if (project.subscription) await project.subscription.unsubscribe();
+      } catch {
+        /* already closed */
+      }
+      try {
+        project.db?.close();
+      } catch {
+        /* already closed */
+      }
+    }
+  }
+
+  private graphCacheEnabled(): boolean {
+    return process.env.NEXIQ_GRAPH_CACHE === "1";
+  }
+
+  /** Labels live in SQLite so they survive without the JSON graph cache. */
+  private loadLabels(project: ProjectInfo) {
+    const labels = new Map<string, string[]>();
+    project.labels = labels;
+    const db = project.db?.db;
+    if (!db) return;
+    try {
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS labels (entity_id TEXT NOT NULL, label TEXT NOT NULL, PRIMARY KEY (entity_id, label))",
+      );
+      const rows = db
+        .prepare("SELECT entity_id, label FROM labels ORDER BY rowid")
+        .all() as { entity_id: string; label: string }[];
+      for (const row of rows) {
+        const existing = labels.get(row.entity_id);
+        if (existing) {
+          existing.push(row.label);
+        } else {
+          labels.set(row.entity_id, [row.label]);
+        }
+      }
+    } catch (e) {
+      console.error(
+        "Failed to load labels:",
+        e instanceof Error ? e.message : "Unknown error",
+      );
+    }
   }
 
   private safeWriteFileSync(filePath: string, content: string | Buffer) {
@@ -308,6 +430,7 @@ export class ProjectManager {
       stdio: ["pipe", "ignore", "pipe", "ipc"],
       execArgv: [],
     });
+    this.activeChildren.add(child);
 
     const input = JSON.stringify({ srcDir, ...options });
     child.stdin!.write(input);
@@ -319,6 +442,7 @@ export class ProjectManager {
 
     const exitPromise = new Promise<void>((resolve, reject) => {
       child.on("exit", (code) => {
+        this.activeChildren.delete(child);
         if (code !== 0)
           reject(
             new Error(
@@ -328,6 +452,7 @@ export class ProjectManager {
         else resolve();
       });
       child.on("error", (e) => {
+        this.activeChildren.delete(child);
         (e as Error & { stderr?: string }).stderr = stderrBuf;
         reject(e);
       });
@@ -459,7 +584,7 @@ export class ProjectManager {
     const graph = await this.forkAndAnalyze(
       subProjects && subProjects.length > 0 ? projectPath : analysisPath,
       {
-        cacheFile,
+        cacheFile: this.graphCacheEnabled() ? cacheFile : undefined,
         ignorePatterns,
         sqlitePath,
         analysisPaths: subProjects?.map((p) =>
@@ -469,7 +594,7 @@ export class ProjectManager {
       },
     );
 
-    if (process.env.MODE !== "production") {
+    if (this.graphCacheEnabled() && process.env.MODE !== "production") {
       this.safeWriteFileSync(cacheFile, JSON.stringify(graph, null, 2));
     }
 
@@ -481,7 +606,9 @@ export class ProjectManager {
       sqlitePath,
       db: new SqliteDB(sqlitePath),
       nodeDetailCache: new Map<string, GraphNodeDetail>(),
+      labels: new Map<string, string[]>(),
     };
+    this.loadLabels(projectInfo);
 
     // For workspace/monorepo analysis, the sqlitePath contains the central DB
     // (workspace-level metadata like package_relations, not actual symbols).
@@ -493,6 +620,18 @@ export class ProjectManager {
         )
         .get();
       if (hasWorkspaceTables) {
+        try {
+          const declared = projectInfo.db!.db
+            .prepare("SELECT name, path, db_path FROM workspace_packages")
+            .all() as WorkspacePackageRecord[];
+          projectInfo.workspacePackages = new Set(
+            declared.map((row) => row.path),
+          );
+          projectInfo.workspacePackageRows = declared;
+          projectInfo.workspaceDbPath = sqlitePath;
+        } catch {
+          // Workspace metadata is optional; fall back to accepting subProjects.
+        }
         const packageDbDir = path.join(cacheRoot, ".nexiq", "packages");
         const rootPkgDb = path.join(
           packageDbDir,
@@ -539,7 +678,7 @@ export class ProjectManager {
           if (hasRelevantChange) {
             console.error(`Changes detected in ${cacheRoot}, re-analyzing...`);
             analyzeProject(isMultiProject ? projectPath : analysisPath, {
-              cacheFile,
+              cacheFile: this.graphCacheEnabled() ? cacheFile : undefined,
               ignorePatterns,
               sqlitePath: projectInfo.sqlitePath,
               analysisPaths: subProjects?.map((p) =>
@@ -549,7 +688,10 @@ export class ProjectManager {
             })
               .then((newGraph: JsonData) => {
                 projectInfo.graph = newGraph;
-                if (process.env.MODE !== "production") {
+                if (
+                  this.graphCacheEnabled() &&
+                  process.env.MODE !== "production"
+                ) {
                   this.safeWriteFileSync(
                     cacheFile,
                     JSON.stringify(projectInfo.graph, null, 2),
@@ -896,6 +1038,7 @@ export class ProjectManager {
     //    entries created during the resolve phase)
     if (includeUsages) {
       const defFiles = new Set(definitions_results.map((d) => d.file));
+      const seenUsageFiles = new Set<string>();
       const results = project
         .db!.db.prepare(
           `
@@ -921,6 +1064,8 @@ export class ProjectManager {
       for (const usage of results) {
         if (isExcluded(usage.file)) continue;
         if (defFiles.has(usage.file)) continue;
+        if (seenUsageFiles.has(usage.file)) continue;
+        seenUsageFiles.add(usage.file);
 
         let tag = query;
         if (usage.data_json) {
@@ -938,6 +1083,55 @@ export class ProjectManager {
           file: usage.file,
           loc: { line: usage.line || 0, column: usage.column || 0 },
           in: usage.in_name || "unknown",
+        });
+      }
+
+      // Call-shaped usages of imported symbols (e.g. a HOC applied at module
+      // level: `export default connect()(App)`). JSX usage is captured by the
+      // `usage-render-call` query above; plain calls carry their file in the
+      // relation row rather than through an owning entity, so read it directly.
+      const callResults = project
+        .db!.db.prepare(
+          `
+        SELECT DISTINCT uc.line, uc.column, uc.data_json,
+               f.path as file
+        FROM relations uc
+        JOIN files f ON uc.file_id = f.id
+        WHERE uc.kind = 'usage-call'
+          AND json_extract(uc.data_json, '$.displayLabel') = ?
+      `,
+        )
+        .all(query) as {
+        line: number;
+        column: number;
+        data_json: string | null;
+        file: string;
+      }[];
+
+      for (const usage of callResults) {
+        if (isExcluded(usage.file)) continue;
+        if (defFiles.has(usage.file)) continue;
+        if (seenUsageFiles.has(usage.file)) continue;
+        seenUsageFiles.add(usage.file);
+
+        let tag = query;
+        let inName = "unknown";
+        if (usage.data_json) {
+          try {
+            const data = JSON.parse(usage.data_json);
+            if (data.displayLabel) tag = data.displayLabel;
+            if (data.ownerKind) inName = data.ownerKind;
+          } catch {
+            /* empty */
+          }
+        }
+
+        externalUsages.push({
+          kind: "call",
+          name: tag,
+          file: usage.file,
+          loc: { line: usage.line || 0, column: usage.column || 0 },
+          in: inName,
         });
       }
     }
@@ -1205,6 +1399,101 @@ export class ProjectManager {
     return file.import;
   }
 
+  private queryStartComponents(
+    db: Database.Database,
+    componentName: string,
+  ): ExtendedSymbolRow[] {
+    return db
+      .prepare(
+        `
+        SELECT s.*, f.path as file, e.line, e.column, e.kind, e.type
+        FROM symbols s
+        JOIN entities e ON s.entity_id = e.id
+        JOIN scopes sc ON e.scope_id = sc.id
+        JOIN files f ON sc.file_id = f.id
+        WHERE s.name = ? AND e.kind = 'component'
+      `,
+      )
+      .all(componentName) as ExtendedSymbolRow[];
+  }
+
+  /**
+   * When a component lives in another workspace package, find it through
+   * package_export_index and open that package's DB. Returns a read-only handle
+   * the caller must close, plus the package root used to map file paths back to
+   * workspace-relative form.
+   */
+  private openWorkspacePackageForComponent(
+    project: ProjectInfo,
+    componentName: string,
+  ): {
+    db: Database.Database;
+    rows: ExtendedSymbolRow[];
+    packagePath: string;
+  } | null {
+    const workspaceDbPath = project.workspaceDbPath;
+    const packages = project.workspacePackageRows;
+    if (!workspaceDbPath || !packages || packages.length === 0) return null;
+    if (!fs.existsSync(workspaceDbPath)) return null;
+
+    let central: Database.Database | null = null;
+    try {
+      central = new Database(workspaceDbPath, { readonly: true });
+      const matches = central
+        .prepare(
+          `
+          SELECT DISTINCT package_name
+          FROM package_export_index
+          WHERE export_name = ? AND export_kind != 'type'
+        `,
+        )
+        .all(componentName) as { package_name: string }[];
+
+      for (const match of matches) {
+        const pkg = packages.find((row) => row.name === match.package_name);
+        if (!pkg || !pkg.db_path || !fs.existsSync(pkg.db_path)) continue;
+        const db = new Database(pkg.db_path, { readonly: true });
+        const rows = this.queryStartComponents(db, componentName);
+        if (rows.length > 0) {
+          return { db, rows, packagePath: pkg.path };
+        }
+        db.close();
+      }
+      return null;
+    } catch (error) {
+      return null;
+    } finally {
+      central?.close();
+    }
+  }
+
+  /** Map a package-relative file path to a workspace-relative path. */
+  private mapPackageFile(
+    projectPath: string,
+    packagePath: string,
+    file: string,
+  ): string {
+    const relativePackage = path.relative(projectPath, packagePath);
+    const segments = [relativePackage, file.replace(/^\/+/, "")].filter(
+      (segment) => segment.length > 0,
+    );
+    return "/" + segments.join("/").replace(/\\/g, "/");
+  }
+
+  private dedupeRenderedBy<T extends { id: string; file: string }>(
+    rows: T[],
+  ): T[] {
+    const seen = new Set<string>();
+    const result: T[] = [];
+    for (const row of rows) {
+      const key = row.file || row.id;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(row);
+    }
+    return result;
+  }
+
   async getComponentHierarchy(
     projectPath: string,
     componentName: string,
@@ -1220,20 +1509,25 @@ export class ProjectManager {
   > {
     const project = await this.openProject(projectPath, subProject);
 
-    // Find the starting component(s)
-    const startComponents = project
-      .db!.db.prepare(
-        `
-        SELECT s.*, f.path as file, e.line, e.column, e.kind, e.type
-        FROM symbols s
-        JOIN entities e ON s.entity_id = e.id
-        JOIN scopes sc ON e.scope_id = sc.id
-        JOIN files f ON sc.file_id = f.id
-        WHERE s.name = ? AND e.kind = 'component'
-      `,
-      )
+    // Find the starting component(s). Workspace packages are stored in their
+    // own DBs, so fall back to package_export_index when the root DB misses.
+    let queryDb: Database.Database = project.db!.db;
+    let packagePath: string | null = null;
+    let packageHandle: Database.Database | null = null;
+    let startComponents = this.queryStartComponents(queryDb, componentName);
 
-      .all(componentName) as ExtendedSymbolRow[];
+    if (startComponents.length === 0) {
+      const packageLookup = this.openWorkspacePackageForComponent(
+        project,
+        componentName,
+      );
+      if (packageLookup) {
+        queryDb = packageLookup.db;
+        packageHandle = packageLookup.db;
+        packagePath = packageLookup.packagePath;
+        startComponents = packageLookup.rows;
+      }
+    }
 
     if (startComponents.length === 0) {
       return {
@@ -1242,78 +1536,144 @@ export class ProjectManager {
       };
     }
 
-    const buildHierarchy = (
-      symbolId: string,
-      currentDepth: number,
-      visited: Set<string>,
-    ): ComponentHierarchyNode => {
-      const sym = project
-        .db!.db.prepare(`SELECT * FROM symbols WHERE id = ?`)
-        .get(symbolId) as SymbolRow | undefined;
-      if (!sym || currentDepth > depth || visited.has(symbolId)) {
-        return {
-          id: symbolId,
-          name: sym?.name || "unknown",
-          children: [],
-          status: "limit-or-circular",
-        };
-      }
-      visited.add(symbolId);
+    const mapFile = (file: string): string =>
+      packagePath && file
+        ? this.mapPackageFile(projectPath, packagePath, file)
+        : file;
 
-      const children = project
-        .db!.db.prepare(
-          `SELECT r.*, f.path as file FROM renders r JOIN files f ON r.file_id = f.id WHERE parent_entity_id = (SELECT entity_id FROM symbols WHERE id = ?)`,
-        )
-        .all(symbolId) as ExtendedRenderRow[];
+    try {
+      const buildHierarchy = (
+        symbolId: string,
+        currentDepth: number,
+        visited: Set<string>,
+      ): ComponentHierarchyNode => {
+        const sym = queryDb
+          .prepare(`SELECT * FROM symbols WHERE id = ?`)
+          .get(symbolId) as SymbolRow | undefined;
+        if (!sym || currentDepth > depth || visited.has(symbolId)) {
+          return {
+            id: symbolId,
+            name: sym?.name || "unknown",
+            children: [],
+            status: "limit-or-circular",
+          };
+        }
+        visited.add(symbolId);
+
+        const children = queryDb
+          .prepare(
+            `SELECT r.*, f.path as file FROM renders r JOIN files f ON r.file_id = f.id WHERE parent_entity_id = (SELECT entity_id FROM symbols WHERE id = ?)`,
+          )
+          .all(symbolId) as ExtendedRenderRow[];
+
+        return {
+          id: sym.id,
+          name: sym.name,
+          children: children.map((c) => {
+            if (c.symbol_id) {
+              return buildHierarchy(
+                c.symbol_id,
+                currentDepth + 1,
+                new Set(visited),
+              );
+            }
+            return {
+              name: c.tag,
+              status: "unresolved",
+              kind: c.kind,
+              index: c.render_index,
+            };
+          }),
+        };
+      };
+
+      interface RenderedByRow {
+        id: string;
+        name: string;
+        file: string;
+      }
+
+      const startEntityIds = [
+        ...new Set(startComponents.map((component) => component.entity_id)),
+      ];
+      const startEntityIdSet = new Set(startEntityIds);
+
+      // Relation-based renderers, keyed by each start entity instead of a
+      // name-based LIMIT 1 symbol lookup (duplicate component names).
+      const relationParents: RenderedByRow[] = [];
+      const relationParentStmt = queryDb.prepare(`
+        SELECT DISTINCT e_parent.id as id,
+                        COALESCE(s.name, e_parent.name, '') as name,
+                        f.path as file
+        FROM relations rel
+        JOIN entities e_parent ON rel.to_id = e_parent.id
+        LEFT JOIN symbols s ON s.entity_id = e_parent.id
+        JOIN scopes sc ON e_parent.scope_id = sc.id
+        JOIN files f ON sc.file_id = f.id
+        WHERE rel.from_id = ? AND rel.kind = 'render'
+          AND e_parent.kind = 'component'
+      `);
+      for (const entityId of startEntityIds) {
+        const rows = relationParentStmt.all(entityId) as RenderedByRow[];
+        for (const row of rows) {
+          if (startEntityIdSet.has(row.id)) continue;
+          relationParents.push({ ...row, file: mapFile(row.file) });
+        }
+      }
+
+      // `usage-render-call` is the reliable signal when render relations are
+      // missing or point at JSX owners. Resolve each owner to its enclosing
+      // component through the scope chain.
+      const usageParents: RenderedByRow[] = [];
+      const usageDbs: Database.Database[] = [queryDb];
+      if (packageHandle) {
+        usageDbs.push(project.db!.db);
+      }
+      for (const db of usageDbs) {
+        const usageOwnerStmt = db.prepare(`
+          SELECT DISTINCT from_id
+          FROM relations
+          WHERE kind = 'usage-render-call'
+            AND json_extract(data_json, '$.displayLabel') = ?
+        `);
+        const resolveOwnerStmt = db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL);
+        const isPackageDb = db === packageHandle;
+        const owners = usageOwnerStmt.all(componentName) as {
+          from_id: string;
+        }[];
+        for (const owner of owners) {
+          const resolved = resolveOwnerStmt.get(owner.from_id) as
+            | RenderedByRow
+            | undefined;
+          if (!resolved) continue;
+          if (
+            startEntityIdSet.has(resolved.id) ||
+            resolved.name === componentName
+          ) {
+            continue;
+          }
+          usageParents.push({
+            id: resolved.id,
+            name: resolved.name,
+            file: isPackageDb ? mapFile(resolved.file) : resolved.file,
+          });
+        }
+      }
+
+      const renderedBy = this.dedupeRenderedBy(
+        relationParents.length > 0 ? relationParents : usageParents,
+      );
 
       return {
-        id: sym.id,
-        name: sym.name,
-        children: children.map((c) => {
-          if (c.symbol_id) {
-            return buildHierarchy(
-              c.symbol_id,
-              currentDepth + 1,
-              new Set(visited),
-            );
-          }
-          return {
-            name: c.tag,
-            status: "unresolved",
-            kind: c.kind,
-            index: c.render_index,
-          };
-        }),
+        component: componentName,
+        hierarchies: startComponents.map((c) =>
+          buildHierarchy(c.id, 0, new Set()),
+        ),
+        renderedBy,
       };
-    };
-
-    const renderedBy = project
-      .db!.db.prepare(
-        `
-      SELECT DISTINCT s.id, s.name, f.path as file 
-      FROM relations rel
-      JOIN entities e_parent ON rel.to_id = e_parent.id
-      LEFT JOIN symbols s ON s.entity_id = e_parent.id
-      JOIN scopes sc ON e_parent.scope_id = sc.id
-      JOIN files f ON sc.file_id = f.id
-      WHERE rel.from_id = (SELECT entity_id FROM symbols WHERE name = ? LIMIT 1)
-        AND rel.kind = 'render'
-        AND e_parent.kind = 'component'
-    `,
-      )
-      .all(componentName) as ExtendedSymbolRow[];
-
-    return {
-      component: componentName,
-      hierarchies: startComponents.map((c) =>
-        buildHierarchy(c.id, 0, new Set()),
-      ),
-      renderedBy: renderedBy.map((s) => ({
-        id: s.id,
-        name: s.name,
-        file: s.file,
-      })),
-    };
+    } finally {
+      packageHandle?.close();
+    }
   }
 
   async getRelations(
@@ -1423,206 +1783,251 @@ export class ProjectManager {
   ) {
     const project = await this.openProject(projectPath, subProject);
 
-    const findEntitiesStmt = project.db!.db.prepare(`
-      SELECT e.id, s.id as symbol_id, f.path as file
-      FROM entities e
-      JOIN scopes sc ON e.scope_id = sc.id
-      JOIN files f ON sc.file_id = f.id
-      LEFT JOIN symbols s ON s.entity_id = e.id
-      WHERE s.name = ? AND e.kind = 'component'
-    `);
+    let queryDb: Database.Database = project.db!.db;
+    let packagePath: string | null = null;
+    let packageHandle: Database.Database | null = null;
+    let startRows = this.queryStartComponents(queryDb, componentName);
 
-    const findParentStmt = project.db!.db.prepare(`
-      SELECT DISTINCT rel.to_id as parent_entity_id,
-             e_parent.name as parent_name,
-             f_parent.path as parent_file
-      FROM relations rel
-      JOIN entities e_parent ON rel.to_id = e_parent.id
-      JOIN scopes sc_parent ON e_parent.scope_id = sc_parent.id
-      JOIN files f_parent ON sc_parent.file_id = f_parent.id
-      WHERE rel.from_id = ? AND rel.kind = 'render'
-    `);
-
-    const findParentByRenderStmt = project.db!.db.prepare(`
-      SELECT DISTINCT e_from.id as parent_entity_id,
-             e_from.name as parent_name,
-             f_from.path as parent_file
-      FROM relations rel
-      JOIN entities e_from ON rel.from_id = e_from.id
-      JOIN scopes sc_from ON e_from.scope_id = sc_from.id
-      JOIN files f_from ON sc_from.file_id = f_from.id
-      WHERE rel.kind = 'usage-render-call'
-        AND json_extract(rel.data_json, '$.displayLabel') = ?
-    `);
-
-    const findRenderStmt = project.db!.db.prepare(`
-      SELECT r.*
-      FROM renders r
-      WHERE r.parent_entity_id = ? AND r.tag = ?
-      LIMIT 1
-    `);
-
-    const hasPropStmt = project.db!.db.prepare(`
-      SELECT 1 FROM entities e
-      JOIN scopes sc ON e.scope_id = sc.id
-      WHERE sc.entity_id = ? AND e.kind = 'prop' AND e.name = ?
-      LIMIT 1
-    `);
-
-    interface TraceResult {
-      chain: {
-        step: number;
-        component: string;
-        file: string;
-        renderLoc?: { line: number; column: number };
-        expression?: { type: string; name: string; refType?: string };
-      }[];
-      depth: number;
-      fieldFound: boolean;
+    if (startRows.length === 0) {
+      const packageLookup = this.openWorkspacePackageForComponent(
+        project,
+        componentName,
+      );
+      if (packageLookup) {
+        queryDb = packageLookup.db;
+        packageHandle = packageLookup.db;
+        packagePath = packageLookup.packagePath;
+        startRows = packageLookup.rows;
+      }
     }
 
-    const entities = findEntitiesStmt.all(componentName) as {
-      id: string;
-      symbol_id: string;
-      file: string;
-    }[];
-    if (entities.length === 0) {
+    if (startRows.length === 0) {
       return { error: `Component "${componentName}" not found.` };
     }
 
-    const traceFrom = (startEntity: {
-      id: string;
-      file: string;
-    }): TraceResult => {
-      const chain: TraceResult["chain"] = [];
-      let currentEntityId = startEntity.id;
-      let currentEntityFile = startEntity.file;
-      let currentName = componentName;
-      let currentField = fieldPath;
-      let currentDepth = 0;
-      let fieldFound = false;
+    const mapFile = (file: string): string =>
+      packagePath && file
+        ? this.mapPackageFile(projectPath, packagePath, file)
+        : file;
 
-      while (currentDepth < maxDepth) {
-        const parents = findParentStmt.all(currentEntityId) as {
-          parent_entity_id: string;
-          parent_name: string;
-          parent_file: string;
-        }[];
+    try {
+      const entities = startRows.map((row) => ({
+        id: row.entity_id,
+        file: mapFile(row.file),
+      }));
 
-        let allParents = [...parents];
+      // Render relations point from a component to the components/elements it
+      // renders, so a parent must be a component entity.
+      const findParentStmt = queryDb.prepare(`
+        SELECT DISTINCT rel.to_id as parent_entity_id,
+               COALESCE(s_parent.name, e_parent.name, '') as parent_name,
+               f_parent.path as parent_file
+        FROM relations rel
+        JOIN entities e_parent ON rel.to_id = e_parent.id
+        LEFT JOIN symbols s_parent ON s_parent.entity_id = e_parent.id
+        JOIN scopes sc_parent ON e_parent.scope_id = sc_parent.id
+        JOIN files f_parent ON sc_parent.file_id = f_parent.id
+        WHERE rel.from_id = ? AND rel.kind = 'render'
+          AND e_parent.kind = 'component'
+      `);
 
-        // Fallback: renders table when graph edges don't resolve
-        if (allParents.length === 0) {
-          const renderParents = findParentByRenderStmt.all(currentName) as {
-            parent_entity_id: string;
-            parent_name: string;
-            parent_file: string;
-          }[];
-          allParents = renderParents.filter(
-            (p) => p.parent_file !== currentEntityFile,
-          );
-        }
+      const findRenderStmt = queryDb.prepare(`
+        SELECT r.*
+        FROM renders r
+        WHERE r.parent_entity_id = ? AND r.tag = ?
+        LIMIT 1
+      `);
 
-        if (allParents.length === 0) {
-          chain.push({
-            step: currentDepth + 1,
-            component: currentName,
-            file: currentEntityFile,
-          });
-          break;
-        }
-
-        let found = false;
-        for (const parent of allParents) {
-          const renders = findRenderStmt.all(
-            parent.parent_entity_id,
-            currentName,
-          ) as RenderRow[];
-          for (const render of renders) {
-            if (!render.data_json) continue;
-            const data = JSON.parse(render.data_json);
-            const deps: Array<{
-              name: string;
-              value: { type: string; name: string; refType?: string };
-              valueId?: string;
-            }> = data.dependencies || [];
-            const dep = deps.find((d) => d.name === currentField);
-            if (dep) {
-              fieldFound = true;
-              const expression = {
-                type: dep.value.type,
-                name: dep.value.name,
-                refType: dep.value.refType,
-              };
-              chain.push({
-                step: currentDepth + 1,
-                component: currentName,
-                file: currentEntityFile,
-                renderLoc: {
-                  line: render.line || 0,
-                  column: render.column || 0,
-                },
-                expression,
-              });
-
-              // Recurse to parent if expression references a parent prop
-              if (
-                expression.type === "ref" &&
-                expression.refType === "named" &&
-                currentDepth + 1 < maxDepth
-              ) {
-                const hasProp = hasPropStmt.get(
-                  parent.parent_entity_id,
-                  expression.name,
-                ) as { "1": number } | undefined;
-                if (hasProp) {
-                  // eslint-disable-next-line no-useless-assignment
-                  currentEntityId = parent.parent_entity_id;
-                  currentEntityFile = parent.parent_file;
-                  currentName = parent.parent_name;
-                  currentField = expression.name;
-                  currentDepth++;
-                  found = true;
-                  break;
-                }
-              }
-              found = true;
-              break;
-            }
-          }
-          if (found) break;
-        }
-
-        if (!found) {
-          chain.push({
-            step: currentDepth + 1,
-            component: currentName,
-            file: currentEntityFile,
-          });
-        }
-        break;
+      interface ParentRow {
+        parent_entity_id: string;
+        parent_name: string;
+        parent_file: string;
       }
 
-      return { chain, depth: currentDepth, fieldFound };
-    };
+      interface UsageSource {
+        owners: Database.Statement<[string], { from_id: string }>;
+        resolve: Database.Statement<[string], { id: string; name: string; file: string }>;
+        mapFile: (file: string) => string;
+      }
 
-    const results = entities.map((e) => traceFrom(e));
-    results.sort((a, b) => {
-      if (a.fieldFound !== b.fieldFound) return b.fieldFound ? 1 : -1;
-      return b.depth - a.depth;
-    });
+      const usageSources: UsageSource[] = [];
+      const makeUsageSource = (
+        db: Database.Database,
+        resolveFile: (file: string) => string,
+      ): UsageSource => ({
+        owners: db.prepare(
+          `SELECT DISTINCT from_id FROM relations WHERE kind = 'usage-render-call' AND json_extract(data_json, '$.displayLabel') = ?`,
+        ) as unknown as UsageSource["owners"],
+        resolve: db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL) as unknown as UsageSource["resolve"],
+        mapFile: resolveFile,
+      });
+      usageSources.push(
+        makeUsageSource(queryDb, packageHandle ? mapFile : (file) => file),
+      );
+      if (packageHandle) {
+        usageSources.push(makeUsageSource(project.db!.db, (file) => file));
+      }
 
-    const best = results[0] || { chain: [], depth: 0, fieldFound: false };
+      const findNextParent = (
+        currentEntityId: string,
+        currentName: string,
+        visited: Set<string>,
+      ): ParentRow | null => {
+        const relationParents = (
+          findParentStmt.all(currentEntityId) as ParentRow[]
+        ).filter(
+          (parent) =>
+            parent.parent_entity_id !== currentEntityId &&
+            !visited.has(parent.parent_entity_id),
+        );
+        if (relationParents.length > 0) return relationParents[0];
 
-    return {
-      component: componentName,
-      field: fieldPath,
-      chain: best.chain,
-      note:
-        best.chain.length > 0
-          ? "Further resolution may require reading source at the final render location."
-          : "No render parent chain found for this component.",
-    };
+        // Fallback: usage-render-call rows matched by display label, with the
+        // owner entity mapped to its enclosing component via the scope chain.
+        for (const source of usageSources) {
+          const owners = source.owners.all(currentName);
+          for (const owner of owners) {
+            const resolved = source.resolve.get(owner.from_id);
+            if (!resolved) continue;
+            if (
+              visited.has(resolved.id) ||
+              resolved.id === currentEntityId ||
+              resolved.name === currentName
+            ) {
+              continue;
+            }
+            return {
+              parent_entity_id: resolved.id,
+              parent_name: resolved.name,
+              parent_file: source.mapFile(resolved.file),
+            };
+          }
+        }
+        return null;
+      };
+
+      interface TraceResult {
+        chain: {
+          step: number;
+          component: string;
+          file: string;
+          renderLoc?: { line: number; column: number };
+          expression?: { type: string; name: string; refType?: string };
+        }[];
+        depth: number;
+        fieldFound: boolean;
+      }
+
+      const traceFrom = (startEntity: {
+        id: string;
+        file: string;
+      }): TraceResult => {
+        const chain: TraceResult["chain"] = [];
+        const visited = new Set<string>([startEntity.id]);
+        let currentEntityId = startEntity.id;
+        let currentEntityFile = startEntity.file;
+        let currentName = componentName;
+        let currentField = fieldPath;
+        let currentDepth = 0;
+        let fieldFound = false;
+
+        while (currentDepth < maxDepth) {
+          const parent = findNextParent(currentEntityId, currentName, visited);
+
+          if (!parent) {
+            chain.push({
+              step: currentDepth + 1,
+              component: currentName,
+              file: currentEntityFile,
+            });
+            break;
+          }
+
+          const render = findRenderStmt.get(
+            parent.parent_entity_id,
+            currentName,
+          ) as RenderRow | undefined;
+
+          let expression:
+            | { type: string; name: string; refType?: string }
+            | undefined;
+          let nextField = currentField;
+          if (render?.data_json) {
+            try {
+              const data = JSON.parse(render.data_json) as {
+                dependencies?: Array<{
+                  name: string;
+                  value: { type: string; name: string; refType?: string };
+                }>;
+              };
+              const dep = (data.dependencies || []).find(
+                (candidate) => candidate.name === currentField,
+              );
+              if (dep) {
+                fieldFound = true;
+                expression = {
+                  type: dep.value.type,
+                  name: dep.value.name,
+                  refType: dep.value.refType,
+                };
+                if (
+                  expression.type === "ref" &&
+                  expression.refType === "named"
+                ) {
+                  nextField = expression.name;
+                }
+              }
+            } catch {
+              // Malformed dependency payload: advance without an expression.
+            }
+          }
+
+          chain.push({
+            step: currentDepth + 1,
+            component: currentName,
+            file: currentEntityFile,
+            ...(render
+              ? {
+                  renderLoc: {
+                    line: render.line || 0,
+                    column: render.column || 0,
+                  },
+                }
+              : {}),
+            ...(expression ? { expression } : {}),
+          });
+
+          currentEntityId = parent.parent_entity_id;
+          currentEntityFile = parent.parent_file;
+          currentName = parent.parent_name;
+          currentField = nextField;
+          visited.add(currentEntityId);
+          currentDepth++;
+        }
+
+        return { chain, depth: currentDepth, fieldFound };
+      };
+
+      const results = entities.map((entity) => traceFrom(entity));
+      results.sort((a, b) => {
+        if (a.fieldFound !== b.fieldFound) return b.fieldFound ? 1 : -1;
+        return b.depth - a.depth;
+      });
+
+      const best = results[0] || { chain: [], depth: 0, fieldFound: false };
+
+      return {
+        component: componentName,
+        field: fieldPath,
+        chain: best.chain,
+        note:
+          best.chain.length > 0
+            ? "Further resolution may require reading source at the final render location."
+            : "No render parent chain found for this component.",
+      };
+    } finally {
+      packageHandle?.close();
+    }
   }
 
   async getWorkspaceInfo(projectPath: string, subProject?: string) {
@@ -1981,14 +2386,26 @@ export class ProjectManager {
     subProject?: string,
   ): Promise<string[]> {
     const project = await this.openProject(projectPath, subProject);
-    const graph = project.graph!;
-    if (!graph.labels) graph.labels = {};
-    if (!graph.labels[id]) graph.labels[id] = [];
-    if (!graph.labels[id].includes(label)) {
-      graph.labels[id].push(label);
-      this._saveCache(project);
+    const labels = project.labels ?? new Map<string, string[]>();
+    project.labels = labels;
+    const current = labels.get(id) ?? [];
+    if (!current.includes(label)) {
+      current.push(label);
+      labels.set(id, current);
+      try {
+        project.db?.db
+          .prepare(
+            "INSERT OR IGNORE INTO labels (entity_id, label) VALUES (?, ?)",
+          )
+          .run(id, label);
+      } catch (e) {
+        console.error(
+          "Failed to persist label:",
+          e instanceof Error ? e.message : "Unknown error",
+        );
+      }
     }
-    return graph.labels[id];
+    return [...current];
   }
 
   async removeLabel(
@@ -1998,16 +2415,27 @@ export class ProjectManager {
     subProject?: string,
   ): Promise<string[]> {
     const project = await this.openProject(projectPath, subProject);
-    if (!project.graph || !project.graph.labels) return [];
-    if (project.graph.labels[id]) {
-      project.graph.labels[id] = project.graph.labels[id].filter(
-        (l) => l !== label,
-      );
-      if (project.graph.labels[id].length === 0)
-        delete project.graph.labels[id];
-      this._saveCache(project);
+    const labels = project.labels ?? new Map<string, string[]>();
+    project.labels = labels;
+    const current = labels.get(id);
+    if (!current) return [];
+    const next = current.filter((l) => l !== label);
+    if (next.length === 0) {
+      labels.delete(id);
+    } else {
+      labels.set(id, next);
     }
-    return project.graph.labels[id] || [];
+    try {
+      project.db?.db
+        .prepare("DELETE FROM labels WHERE entity_id = ? AND label = ?")
+        .run(id, label);
+    } catch (e) {
+      console.error(
+        "Failed to remove label:",
+        e instanceof Error ? e.message : "Unknown error",
+      );
+    }
+    return next;
   }
 
   async getLabels(
@@ -2015,7 +2443,10 @@ export class ProjectManager {
     subProject?: string,
   ): Promise<Record<string, string[]>> {
     const project = await this.openProject(projectPath, subProject);
-    return project.graph?.labels || {};
+    const labels = project.labels ?? new Map<string, string[]>();
+    return Object.fromEntries(
+      [...labels.entries()].map(([id, values]) => [id, [...values]]),
+    );
   }
 
   async findEntitiesByLabel(
@@ -2024,9 +2455,8 @@ export class ProjectManager {
     subProject?: string,
   ): Promise<string[]> {
     const project = await this.openProject(projectPath, subProject);
-    if (!project.graph || !project.graph.labels) return [];
     const ids: string[] = [];
-    for (const [id, labels] of Object.entries(project.graph.labels)) {
+    for (const [id, labels] of project.labels ?? []) {
       if (labels.includes(label)) ids.push(id);
     }
     return ids;
@@ -2179,45 +2609,47 @@ export class ProjectManager {
         name,
       );
 
-    const walkDir = (dir: string, rootRel: string) => {
+    const walkDir = async (dir: string, rootRel: string) => {
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
       } catch {
         return;
       }
 
       for (const entry of entries) {
+        if (results.length >= 100) return;
         const fullPath = path.join(dir, entry.name);
         const relPath = rootRel ? `${rootRel}/${entry.name}` : `/${entry.name}`;
 
         if (isExcluded(relPath) || isExcluded(entry.name)) continue;
 
         if (entry.isDirectory()) {
-          walkDir(fullPath, relPath);
+          await walkDir(fullPath, relPath);
         } else if (entry.isFile() && isSourceFile(entry.name)) {
+          let content: string;
           try {
-            const content = fs.readFileSync(fullPath, "utf-8");
-            const lines = content.split("\n");
-            for (let i = 0; i < lines.length; i++) {
-              if (regex.test(lines[i])) {
-                results.push({
-                  file: relPath,
-                  line: i + 1,
-                  content: lines[i].trim(),
-                });
-                if (results.length >= 100) return;
-              }
-            }
+            content = await fs.promises.readFile(fullPath, "utf-8");
           } catch {
-            // Skip binary or unreadable files
+            continue;
+          }
+          if (content.length > MAX_GREP_FILE_BYTES) continue;
+          const lines = content.split("\n");
+          for (let i = 0; i < lines.length; i++) {
+            if (regex.test(lines[i])) {
+              results.push({
+                file: relPath,
+                line: i + 1,
+                content: lines[i].trim(),
+              });
+              if (results.length >= 100) return;
+            }
           }
         }
-        if (results.length >= 100) return;
       }
     };
 
-    walkDir(analysisPath, "");
+    await walkDir(analysisPath, "");
     return results;
   }
 
@@ -2263,17 +2695,6 @@ export class ProjectManager {
         exitCode: err.code ?? 1,
       };
     }
-  }
-
-  private _saveCache(project: ProjectInfo) {
-    if (process.env.MODE === "production") {
-      return;
-    }
-    const { cacheFile } = this.getProjectStoragePaths(
-      project.projectPath,
-      project.subProject,
-    );
-    this.safeWriteFileSync(cacheFile, JSON.stringify(project.graph, null, 2));
   }
 
   async checkProjectStatus(directoryPath: string): Promise<ProjectStatus> {
@@ -2677,6 +3098,14 @@ export class ProjectManager {
   }
 
   async closeAll() {
+    for (const child of this.activeChildren) {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        /* already exited */
+      }
+    }
+    this.activeChildren.clear();
     for (const project of this.projects.values()) {
       if (project.subscription) await project.subscription.unsubscribe();
 
@@ -2685,8 +3114,43 @@ export class ProjectManager {
     this.projects.clear();
   }
 
+  /**
+   * subProject often arrives from an LLM guessing a directory name. Once a
+   * workspace root is open, only declared package roots may start their own
+   * analysis: analyzing an arbitrary directory blocks every MCP request until
+   * it finishes, which reads as a hang.
+   */
+  private normalizeSubProject(
+    projectPath: string,
+    subProject?: string,
+  ): string | undefined {
+    if (!subProject) return undefined;
+
+    const declared = this.projects.get(projectPath)?.workspacePackages;
+    if (!declared || declared.size === 0) return subProject;
+
+    const resolved = path.isAbsolute(subProject)
+      ? subProject
+      : path.join(projectPath, subProject.replace(/^\/+/, ""));
+    const candidates = new Set([
+      subProject,
+      subProject.replace(/^\/+/, ""),
+      resolved,
+      path.relative(projectPath, resolved),
+    ]);
+    for (const candidate of candidates) {
+      if (candidate && declared.has(candidate)) return subProject;
+    }
+
+    console.warn(
+      `Ignoring unknown subProject "${subProject}" for ${projectPath}; analyzing the workspace root instead.`,
+    );
+    return undefined;
+  }
+
   private getAnalysisPath(projectPath: string, subProject?: string): string {
     projectPath = this.ensureDirectory(projectPath);
+    subProject = this.normalizeSubProject(projectPath, subProject);
     if (!subProject) return projectPath;
     if (path.isAbsolute(subProject)) {
       // If it's inside projectPath, we can still use it.

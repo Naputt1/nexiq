@@ -22,9 +22,9 @@ vi.mock("@nexiq/fallback", () => ({
 }));
 
 const createMockStmt = () => ({
-  all: vi.fn<() => unknown[]>(() => []),
-  get: vi.fn<() => unknown>(() => undefined),
-  run: vi.fn(() => ({ changes: 0 })),
+  all: vi.fn<(...args: never[]) => unknown[]>(() => []),
+  get: vi.fn<(...args: never[]) => unknown>(() => undefined),
+  run: vi.fn((..._args: never[]) => ({ changes: 0 })),
   prepare: vi.fn(() => createMockStmt()),
 });
 
@@ -57,7 +57,9 @@ vi.mock("@nexiq/analyser/db/sqlite", () => ({
 
 vi.mock("better-sqlite3", () => {
   return {
-    default: vi.fn(() => mockDb),
+    default: vi.fn(function () {
+      return mockDb;
+    }),
   };
 });
 
@@ -67,9 +69,33 @@ describe("ProjectManager", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDb.prepare.mockReset();
-    mockDb.prepare.mockImplementation(
-      () => createMockStmt() as unknown as Database.Statement,
-    );
+    const labelRows: { entity_id: string; label: string }[] = [];
+    mockDb.prepare.mockImplementation((sql: string) => {
+      const stmt = createMockStmt();
+      if (sql.includes("INSERT OR IGNORE INTO labels")) {
+        stmt.run = vi.fn((id: string, label: string) => {
+          if (
+            !labelRows.some(
+              (row) => row.entity_id === id && row.label === label,
+            )
+          ) {
+            labelRows.push({ entity_id: id, label });
+          }
+          return { changes: 1 };
+        }) as unknown as typeof stmt.run;
+      } else if (sql.startsWith("DELETE FROM labels")) {
+        stmt.run = vi.fn((id: string, label: string) => {
+          const index = labelRows.findIndex(
+            (row) => row.entity_id === id && row.label === label,
+          );
+          if (index >= 0) labelRows.splice(index, 1);
+          return { changes: index >= 0 ? 1 : 0 };
+        }) as unknown as typeof stmt.run;
+      } else if (sql.includes("SELECT entity_id, label FROM labels")) {
+        stmt.all = vi.fn(() => labelRows.map((row) => ({ ...row })));
+      }
+      return stmt as unknown as Database.Statement;
+    });
     vi.spyOn(console, "error").mockImplementation(() => {});
     projectManager = new ProjectManager();
     vi.mocked(fs.existsSync).mockReturnValue(false);
@@ -93,40 +119,38 @@ describe("ProjectManager", () => {
     expect(analyzeProject).toHaveBeenCalledWith(
       projectPath,
       expect.objectContaining({
-        cacheFile: expect.any(String),
+        cacheFile: undefined,
         sqlitePath: expect.any(String),
       }),
     );
     expect(watcher.subscribe).toHaveBeenCalled();
   });
 
-  it("should NOT write JSON cache in production mode", async () => {
-    vi.stubEnv("MODE", "production");
-    try {
-      const projectPath = "/test/project-prod";
-      await projectManager.openProject(projectPath);
+  it("should not write a JSON graph cache by default", async () => {
+    const projectPath = "/test/project-prod";
+    await projectManager.openProject(projectPath);
 
-      // Should still call analyzeProject
-      expect(analyzeProject).toHaveBeenCalled();
+    // Should still call analyzeProject
+    expect(analyzeProject).toHaveBeenCalled();
 
-      // Should NOT call writeFileSync for the .json file
-      const writeCalls = vi.mocked(fs.writeFileSync).mock.calls;
-      const jsonWriteCall = writeCalls.find(
-        (call) => typeof call[0] === "string" && call[0].endsWith(".json"),
-      );
-      expect(jsonWriteCall).toBeUndefined();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const writeCalls = vi.mocked(fs.writeFileSync).mock.calls;
+    const jsonWriteCall = writeCalls.find(
+      (call) => typeof call[0] === "string" && call[0].endsWith(".json"),
+    );
+    expect(jsonWriteCall).toBeUndefined();
   });
 
-  it("should write JSON cache in non-production mode", async () => {
+  it("should write a JSON graph cache only when NEXIQ_GRAPH_CACHE=1", async () => {
+    vi.stubEnv("NEXIQ_GRAPH_CACHE", "1");
     vi.stubEnv("MODE", "development");
     try {
       const projectPath = "/test/project-dev";
       await projectManager.openProject(projectPath);
 
-      // Should call writeFileSync for the .json file
+      expect(analyzeProject).toHaveBeenCalledWith(
+        projectPath,
+        expect.objectContaining({ cacheFile: expect.any(String) }),
+      );
       const writeCalls = vi.mocked(fs.writeFileSync).mock.calls;
       const jsonWriteCall = writeCalls.find(
         (call) => typeof call[0] === "string" && call[0].endsWith(".json"),
@@ -147,7 +171,7 @@ describe("ProjectManager", () => {
     expect(analyzeProject).toHaveBeenCalledWith(
       expectedAnalysisPath,
       expect.objectContaining({
-        cacheFile: expect.any(String),
+        cacheFile: undefined,
         sqlitePath: expect.any(String),
       }),
     );
@@ -163,9 +187,51 @@ describe("ProjectManager", () => {
     expect(analyzeProject).toHaveBeenCalledWith(
       expectedAnalysisPath,
       expect.objectContaining({
-        cacheFile: expect.any(String),
+        cacheFile: undefined,
         sqlitePath: expect.any(String),
       }),
+    );
+  });
+
+  function mockWorkspacePackages(projectPath: string) {
+    mockDb.prepare.mockImplementation((sql: string) => {
+      const stmt = createMockStmt();
+      if (sql.includes("sqlite_master")) {
+        stmt.get.mockReturnValue({ name: "workspace_packages" });
+      } else if (sql.includes("FROM workspace_packages")) {
+        stmt.all.mockReturnValue([
+          { path: path.join(projectPath, "packages/app") },
+        ]);
+      }
+      return stmt as unknown as Database.Statement;
+    });
+  }
+
+  it("ignores a subProject that is not a declared workspace package", async () => {
+    const projectPath = "/test/project";
+    mockWorkspacePackages(projectPath);
+
+    await projectManager.openProject(projectPath);
+    const info = await projectManager.openProject(projectPath, "test");
+
+    expect(info.subProject).toBeUndefined();
+    const analyzed = vi
+      .mocked(analyzeProject)
+      .mock.calls.map((call) => call[0]);
+    expect(analyzed).not.toContain(path.join(projectPath, "test"));
+  });
+
+  it("keeps a subProject that is a declared workspace package", async () => {
+    const projectPath = "/test/project";
+    mockWorkspacePackages(projectPath);
+
+    await projectManager.openProject(projectPath);
+    const info = await projectManager.openProject(projectPath, "packages/app");
+
+    expect(info.subProject).toBe("packages/app");
+    expect(analyzeProject).toHaveBeenCalledWith(
+      path.join(projectPath, "packages/app"),
+      expect.objectContaining({ cacheFile: undefined }),
     );
   });
 
@@ -221,7 +287,7 @@ describe("ProjectManager", () => {
     expect(analyzeProject).toHaveBeenCalledWith(
       projectPath,
       expect.objectContaining({
-        cacheFile: expect.any(String),
+        cacheFile: undefined,
         sqlitePath: expect.any(String),
         ignorePatterns: ["*.test.ts"],
       }),
@@ -355,7 +421,9 @@ describe("ProjectManager", () => {
         "important",
       );
       expect(labels).toEqual(["important"]);
-      expect(fs.writeFileSync).toHaveBeenCalled();
+      expect(mockDb.prepare).toHaveBeenCalledWith(
+        expect.stringContaining("INSERT OR IGNORE INTO labels"),
+      );
 
       const allLabels = await projectManager.getLabels(projectPath);
       expect(allLabels["id1"]).toEqual(["important"]);
@@ -591,7 +659,7 @@ describe("ProjectManager", () => {
       expect(analyzeProject).toHaveBeenCalledWith(
         "/new-project",
         expect.objectContaining({
-          cacheFile: expect.any(String),
+          cacheFile: undefined,
           sqlitePath: expect.any(String),
         }),
       );
@@ -856,7 +924,7 @@ describe("ProjectManager", () => {
       expect(analyzeProject).toHaveBeenCalledWith(
         "/new-project",
         expect.objectContaining({
-          cacheFile: expect.any(String),
+          cacheFile: undefined,
           sqlitePath: expect.any(String),
         }),
       );
@@ -925,6 +993,78 @@ describe("ProjectManager", () => {
       expect(results.definitions[0].name).toBe("App");
       expect(results.externalUsages).toHaveLength(0);
     });
+
+    it("collects call-shaped usages of imported symbols, deduped by file", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("FROM symbols s")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("uc.kind = 'usage-call'")) {
+          s.all.mockReturnValue([
+            {
+              line: 96,
+              column: 15,
+              data_json: JSON.stringify({
+                displayLabel: "connect",
+                ownerKind: "module",
+                filePath: "/src/Home/MainView.js",
+              }),
+              file: "/src/Home/MainView.js",
+            },
+            {
+              line: 96,
+              column: 15,
+              data_json: JSON.stringify({
+                displayLabel: "connect",
+                ownerKind: "module",
+                filePath: "/src/Home/MainView.js",
+              }),
+              file: "/src/Home/MainView.js",
+            },
+            {
+              line: 73,
+              column: 15,
+              data_json: JSON.stringify({
+                displayLabel: "connect",
+                ownerKind: "module",
+                filePath: "/src/Home/index.js",
+              }),
+              file: "/src/Home/index.js",
+            },
+          ]);
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const results = await projectManager.findSymbol(
+        projectPath,
+        "connect",
+        undefined,
+        true,
+        false,
+        true,
+      );
+
+      expect(results.definitions).toHaveLength(0);
+      expect(results.externalUsages).toEqual([
+        {
+          kind: "call",
+          name: "connect",
+          file: "/src/Home/MainView.js",
+          loc: { line: 96, column: 15 },
+          in: "module",
+        },
+        {
+          kind: "call",
+          name: "connect",
+          file: "/src/Home/index.js",
+          loc: { line: 73, column: 15 },
+          in: "module",
+        },
+      ]);
+    });
   });
 
   describe("trace_data_flow", () => {
@@ -938,76 +1078,360 @@ describe("ProjectManager", () => {
     });
 
     it("should iterate all entities and pick the one with the traceable field", async () => {
-      let queryIndex = 0;
       mockDb.prepare.mockImplementation((sql: string) => {
         const s = createMockStmt();
-        if (sql.includes("FROM entities e") && sql.includes("JOIN scopes sc")) {
-          queryIndex++;
-          if (queryIndex === 1) {
-            s.all.mockReturnValue([
-              { id: "ent-virtual", symbol_id: "sym-v", file: "/src/post_list_virtualized.tsx" },
-              { id: "ent-outer", symbol_id: "sym-o", file: "/src/post_list.tsx" },
-            ]);
-          } else {
-            s.all.mockReturnValue([]);
-          }
-        } else if (sql.includes("DISTINCT")) {
-          // findParentByRenderStmt (usage-render-call fallback)
-          s.all.mockReturnValue([{
-            parent_entity_id: "ent-parent",
-            parent_name: "PostView",
-            parent_file: "/src/post_view.tsx",
-          }]);
-        } else if (sql.includes("FROM relations rel")) {
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ? AND e.kind = 'component'")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-v",
+              entity_id: "ent-virtual",
+              name: "PostList",
+              file: "/src/post_list_virtualized.tsx",
+            },
+            {
+              id: "sym-o",
+              entity_id: "ent-outer",
+              name: "PostList",
+              file: "/src/post_list.tsx",
+            },
+          ]);
+        } else if (sql.includes("rel.kind = 'render'")) {
           s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([{ from_id: "owner-post-list" }]);
+        } else if (sql.includes("WITH RECURSIVE ancestry")) {
+          s.get.mockReturnValue({
+            id: "ent-parent",
+            name: "PostView",
+            file: "/src/post_view.tsx",
+          });
         } else if (sql.includes("SELECT r.*")) {
-          // findRenderStmt (has SELECT r.* and LIMIT 1)
-          s.all.mockReturnValue([{
+          s.get.mockReturnValue({
             data_json: JSON.stringify({
-              dependencies: [{ name: "postListIds", value: { type: "ref", name: "formattedPostIds", refType: "named" } }],
+              dependencies: [
+                {
+                  name: "postListIds",
+                  value: {
+                    type: "ref",
+                    name: "formattedPostIds",
+                    refType: "named",
+                  },
+                },
+              ],
             }),
-            line: 50, column: 10,
-          }]);
-        } else if (sql.includes("WHERE sc.entity_id = ? AND e.kind = 'prop'")) {
-          s.get.mockReturnValue({ "1": 1 });
+            line: 50,
+            column: 10,
+          });
         }
         return s as unknown as Database.Statement;
       });
 
-      const result = await projectManager.traceDataFlow(projectPath, "PostList", "postListIds", undefined, 3);
-      expect(result.chain!).toHaveLength(1);
+      const result = await projectManager.traceDataFlow(
+        projectPath,
+        "PostList",
+        "postListIds",
+        undefined,
+        3,
+      );
+      expect(result.chain!).toHaveLength(2);
       expect(result.chain![0].component).toBe("PostList");
       expect(result.chain![0].expression).toBeDefined();
       expect(result.chain![0].expression!.name).toBe("formattedPostIds");
+      expect(result.chain![1].component).toBe("PostView");
     });
 
     it("should fall back to renders table when graph edges are missing", async () => {
       mockDb.prepare.mockImplementation((sql: string) => {
         const s = createMockStmt();
-        if (sql.includes("FROM entities e") && sql.includes("JOIN scopes sc")) {
-          s.all.mockReturnValue([{ id: "ent-outer", symbol_id: "sym-o", file: "/src/post_list.tsx" }]);
-        } else if (sql.includes("DISTINCT")) {
-          s.all.mockReturnValue([{
-            parent_entity_id: "ent-parent", parent_name: "PostView", parent_file: "/src/post_view.tsx",
-          }]);
-        } else if (sql.includes("FROM relations rel")) {
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ? AND e.kind = 'component'")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-o",
+              entity_id: "ent-outer",
+              name: "PostList",
+              file: "/src/post_list.tsx",
+            },
+          ]);
+        } else if (sql.includes("rel.kind = 'render'")) {
           s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([{ from_id: "owner-post-list" }]);
+        } else if (sql.includes("WITH RECURSIVE ancestry")) {
+          s.get.mockReturnValue({
+            id: "ent-parent",
+            name: "PostView",
+            file: "/src/post_view.tsx",
+          });
         } else if (sql.includes("SELECT r.*")) {
-          s.all.mockReturnValue([{
+          s.get.mockReturnValue({
             data_json: JSON.stringify({
-              dependencies: [{ name: "postListIds", value: { type: "ref", name: "formattedPostIds", refType: "named" } }],
+              dependencies: [
+                {
+                  name: "postListIds",
+                  value: {
+                    type: "ref",
+                    name: "formattedPostIds",
+                    refType: "named",
+                  },
+                },
+              ],
             }),
-            line: 50, column: 10,
-          }]);
-        } else if (sql.includes("WHERE sc.entity_id = ? AND e.kind = 'prop'")) {
-          s.get.mockReturnValue({ "1": 1 });
+            line: 50,
+            column: 10,
+          });
         }
         return s as unknown as Database.Statement;
       });
 
-      const result = await projectManager.traceDataFlow(projectPath, "PostList", "postListIds", undefined, 3);
-      expect(result.chain!).toHaveLength(1);
+      const result = await projectManager.traceDataFlow(
+        projectPath,
+        "PostList",
+        "postListIds",
+        undefined,
+        3,
+      );
+      expect(result.chain!).toHaveLength(2);
       expect(result.chain![0].file).toBe("/src/post_list.tsx");
+      expect(result.chain![1].component).toBe("PostView");
+    });
+
+    it("should stop at maxDepth and protect against cycles", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ? AND e.kind = 'component'")
+        ) {
+          s.all.mockReturnValue([
+            { id: "sym-a", entity_id: "ent-a", name: "A", file: "/src/a.tsx" },
+          ]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockImplementation((name: string) => [
+            { from_id: name === "A" ? "owner-a" : "owner-b" },
+          ]);
+        } else if (sql.includes("WITH RECURSIVE ancestry")) {
+          s.get.mockImplementation((ownerId: string) =>
+            ownerId === "owner-a"
+              ? { id: "ent-b", name: "B", file: "/src/b.tsx" }
+              : { id: "ent-a", name: "A", file: "/src/a.tsx" },
+          );
+        }
+        return s as unknown as Database.Statement;
+      });
+
+      const result = await projectManager.traceDataFlow(
+        projectPath,
+        "A",
+        "field",
+        undefined,
+        5,
+      );
+      expect(result.chain!.map((step) => step.component)).toEqual(["A", "B"]);
+    });
+  });
+
+  describe("render graph fallbacks", () => {
+    const projectPath = "/test/project";
+
+    it("should resolve renderedBy from usage-render-call owners and dedupe by file", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-app",
+              entity_id: "ent-app",
+              name: "App",
+              file: "/src/App.tsx",
+            },
+          ]);
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-app", name: "App" });
+        } else if (sql.includes("FROM renders r")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([
+            { from_id: "o1" },
+            { from_id: "o2" },
+            { from_id: "o3" },
+            { from_id: "o4" },
+          ]);
+        } else if (sql.includes("WITH RECURSIVE ancestry")) {
+          s.get.mockImplementation((ownerId: string) => {
+            if (ownerId === "o1" || ownerId === "o2") {
+              return { id: "ent-home", name: "Home", file: "/src/Home.tsx" };
+            }
+            if (ownerId === "o3") {
+              return { id: "ent-root", name: "Root", file: "/src/index.tsx" };
+            }
+            return { id: "ent-app", name: "App", file: "/src/App.tsx" };
+          });
+        }
+        return s as unknown as Database.Statement;
+      });
+      await projectManager.openProject(projectPath);
+
+      const result = (await projectManager.getComponentHierarchy(
+        projectPath,
+        "App",
+      )) as {
+        component: string;
+        renderedBy: { id: string; name: string; file: string }[];
+      };
+
+      expect(result.renderedBy).toEqual([
+        { id: "ent-home", name: "Home", file: "/src/Home.tsx" },
+        { id: "ent-root", name: "Root", file: "/src/index.tsx" },
+      ]);
+    });
+
+    it("should use startComponents entity ids for renderedBy with duplicate names", async () => {
+      const relationArgs: string[] = [];
+      const preparedSql: string[] = [];
+      mockDb.prepare.mockImplementation((sql: string) => {
+        preparedSql.push(sql);
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-plain",
+              entity_id: "ent-plain",
+              name: "PostList",
+              file: "/src/post_list.tsx",
+            },
+            {
+              id: "sym-virtual",
+              entity_id: "ent-virtual",
+              name: "PostList",
+              file: "/src/post_list_virtualized.tsx",
+            },
+          ]);
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-plain", name: "PostList" });
+        } else if (sql.includes("FROM renders r")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockImplementation((entityId: string) => {
+            relationArgs.push(entityId);
+            return [
+              {
+                id: `parent-${entityId}`,
+                name: `Parent ${entityId}`,
+                file: `/src/${entityId}.tsx`,
+              },
+            ];
+          });
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([]);
+        }
+        return s as unknown as Database.Statement;
+      });
+      await projectManager.openProject(projectPath);
+
+      const result = (await projectManager.getComponentHierarchy(
+        projectPath,
+        "PostList",
+      )) as {
+        component: string;
+        renderedBy: { id: string; name: string; file: string }[];
+      };
+
+      expect(relationArgs).toEqual(
+        expect.arrayContaining(["ent-plain", "ent-virtual"]),
+      );
+      expect(result.renderedBy.map((row) => row.name)).toEqual([
+        "Parent ent-plain",
+        "Parent ent-virtual",
+      ]);
+      expect(
+        preparedSql.some((sql) =>
+          sql.includes(
+            "SELECT entity_id FROM symbols WHERE name = ? LIMIT 1",
+          ),
+        ),
+      ).toBe(false);
+    });
+
+    it("should find a component in a workspace package via package_export_index", async () => {
+      const workspacePath = "/test/workspace";
+      let startCalls = 0;
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (sql.includes("sqlite_master")) {
+          s.get.mockReturnValue({ name: "workspace_packages" });
+        } else if (sql.includes("FROM workspace_packages")) {
+          s.all.mockReturnValue([
+            {
+              name: "@pkg/components",
+              path: "/test/workspace/packages/components",
+              db_path: "/test/workspace/.nexiq/packages/components.sqlite",
+            },
+          ]);
+        } else if (sql.includes("package_export_index")) {
+          s.all.mockReturnValue([{ package_name: "@pkg/components" }]);
+        } else if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          startCalls++;
+          s.all.mockReturnValue(
+            startCalls === 1
+              ? []
+              : [
+                  {
+                    id: "sym-gm",
+                    entity_id: "ent-gm",
+                    name: "GenericModal",
+                    file: "/src/generic_modal/generic_modal.tsx",
+                  },
+                ],
+          );
+        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+          s.get.mockReturnValue({ id: "sym-gm", name: "GenericModal" });
+        } else if (sql.includes("FROM renders r")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([]);
+        }
+        return s as unknown as Database.Statement;
+      });
+      vi.mocked(fs.existsSync).mockImplementation((candidate: unknown) =>
+        String(candidate).includes(".nexiq"),
+      );
+      await projectManager.openProject(workspacePath);
+
+      const result = (await projectManager.getComponentHierarchy(
+        workspacePath,
+        "GenericModal",
+      )) as {
+        component: string;
+        hierarchies: ComponentHierarchyNode[];
+      };
+
+      expect(result.component).toBe("GenericModal");
+      expect(result.hierarchies[0].name).toBe("GenericModal");
+      expect(vi.mocked(Database)).toHaveBeenCalledWith(
+        "/test/workspace/.nexiq/packages/components.sqlite",
+        { readonly: true },
+      );
     });
   });
 
