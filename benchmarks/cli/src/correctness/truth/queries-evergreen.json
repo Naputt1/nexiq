@@ -1,0 +1,309 @@
+{
+  "version": 1,
+  "passBar": {
+    "toolMacroF1": 0.9,
+    "silentMissRate": 0.1,
+    "agentF1Advantage": 0.2
+  },
+  "corpora": [
+    {
+      "id": "evergreen",
+      "root": "benchmarks/projects/evergreen",
+      "commit": "9b774aee2d794f6cf2f73a054bd33066ca5898a9",
+      "description": "Segment Evergreen UI library (~900 js files, memo/forwardRef-heavy, ui-box composition). Pre-registered phase-5 fresh suite: truth derived from ripgrep only, before any nexiq tool ran against this corpus."
+    }
+  ],
+  "queries": [
+    {
+      "id": "evergreen-A1",
+      "corpus": "evergreen",
+      "class": "renderer-discovery",
+      "tag": "direct",
+      "prompt": "List every file in this project that renders the <Positioner> component.",
+      "tool": {
+        "name": "get_component_hierarchy",
+        "args": {
+          "componentName": "Positioner",
+          "depth": 1
+        }
+      },
+      "extractor": "renderedByFiles",
+      "truth": [
+        "src/tooltip/src/Tooltip.js",
+        "src/popover/src/Popover.js"
+      ],
+      "notes": "Positioner defined at src/positioner/src/Positioner.js; rendered by Tooltip and Popover only (grep-verified)."
+    },
+    {
+      "id": "evergreen-A2",
+      "corpus": "evergreen",
+      "class": "renderer-discovery",
+      "tag": "hoc",
+      "prompt": "List every file in this project that renders the <IconButton> component.",
+      "tool": {
+        "name": "get_component_hierarchy",
+        "args": {
+          "componentName": "IconButton",
+          "depth": 1
+        }
+      },
+      "extractor": "renderedByFiles",
+      "truth": [
+        "src/alert/src/Alert.js",
+        "src/combobox/src/Combobox.js",
+        "src/corner-dialog/src/CornerDialog.js",
+        "src/dialog/src/Dialog.js",
+        "src/file-uploader/src/FileCard.js",
+        "src/pagination/src/Pagination.js",
+        "src/select-menu/src/SelectMenuContent.js"
+      ],
+      "notes": "IconButton = memo(forwardRef(...)) in src/buttons/src/IconButton.js; 7 renderer files."
+    },
+    {
+      "id": "evergreen-A3",
+      "corpus": "evergreen",
+      "class": "renderer-discovery",
+      "tag": "hoc",
+      "prompt": "List every file in this project that renders the <Portal> component.",
+      "tool": {
+        "name": "get_component_hierarchy",
+        "args": {
+          "componentName": "Portal",
+          "depth": 1
+        }
+      },
+      "extractor": "renderedByFiles",
+      "truth": [
+        "src/corner-dialog/src/CornerDialog.js",
+        "src/overlay/src/Overlay.js",
+        "src/positioner/src/Positioner.js",
+        "src/table/src/EditableCell.js"
+      ],
+      "notes": "Portal renders via portals - 4 files: Positioner, CornerDialog, EditableCell, Overlay."
+    },
+    {
+      "id": "evergreen-B1",
+      "corpus": "evergreen",
+      "class": "prop-origin",
+      "tag": "alias",
+      "prompt": "Trace where the options prop of the OptionsList component comes from, up to the component that owns the data. Return the chain, child component first.",
+      "tool": {
+        "name": "trace_data_flow",
+        "args": {
+          "componentName": "OptionsList",
+          "fieldPath": "options",
+          "maxDepth": 5
+        }
+      },
+      "extractor": "traceChain",
+      "truth": [
+        "OptionsList@src/select-menu/src/OptionsList.js",
+        "SelectMenuContent@src/select-menu/src/SelectMenuContent.js",
+        "SelectMenu@src/select-menu/src/SelectMenu.js"
+      ],
+      "notes": "SelectMenu renders <SelectMenuContent options={options}> which renders <OptionsList options={options}>."
+    },
+    {
+      "id": "evergreen-B2",
+      "corpus": "evergreen",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "List every file in this project that calls the useStyleConfig hook.",
+      "tool": {
+        "name": "get_symbol_info",
+        "args": {
+          "query": "useStyleConfig",
+          "usages": true
+        }
+      },
+      "extractor": "usageFiles",
+      "truth": [
+        "src/alert/src/Alert.js",
+        "src/alert/src/InlineAlert.js",
+        "src/avatar/src/Avatar.js",
+        "src/badges/src/Badge.js",
+        "src/buttons/src/Button.js",
+        "src/buttons/src/IconButton.js",
+        "src/buttons/src/TextDropdownButton.js",
+        "src/checkbox/src/Checkbox.js",
+        "src/dialog/src/Dialog.js",
+        "src/file-uploader/src/FileCard.js",
+        "src/file-uploader/src/FileUploader.js",
+        "src/group/src/Group.js",
+        "src/icons/src/Icon.js",
+        "src/layers/src/Card.js",
+        "src/menu/src/MenuItem.js",
+        "src/menu/src/MenuOption.js",
+        "src/radio/src/Radio.js",
+        "src/select-menu/src/Option.js",
+        "src/select/src/Select.js",
+        "src/spinner/src/Spinner.js",
+        "src/switch/src/Switch.js",
+        "src/table/src/Table.js",
+        "src/table/src/TableCell.js",
+        "src/table/src/TableHead.js",
+        "src/table/src/TableRow.js",
+        "src/tabs/src/Tab.js",
+        "src/tag-input/src/TagInput.js",
+        "src/text-input/src/TextInput.js",
+        "src/textarea/src/Textarea.js",
+        "src/tooltip/src/TooltipStateless.js",
+        "src/typography/src/Code.js",
+        "src/typography/src/Heading.js",
+        "src/typography/src/Label.js",
+        "src/typography/src/Link.js",
+        "src/typography/src/OrderedList.js",
+        "src/typography/src/Paragraph.js",
+        "src/typography/src/Text.js",
+        "src/typography/src/UnorderedList.js"
+      ],
+      "notes": "39 call sites minus the definition file src/hooks/use-style-config.js."
+    },
+    {
+      "id": "evergreen-B3",
+      "corpus": "evergreen",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "List every file in this project that calls the useTheme hook.",
+      "tool": {
+        "name": "get_symbol_info",
+        "args": {
+          "query": "useTheme",
+          "usages": true
+        }
+      },
+      "extractor": "usageFiles",
+      "truth": [
+        "src/empty-states/src/EmptyState.js",
+        "src/file-uploader/src/BrowseOrDragText.js",
+        "src/file-uploader/src/FileCard.js",
+        "src/file-uploader/src/FileUploader.js",
+        "src/hooks/use-style-config.js",
+        "src/overlay/src/Overlay.js",
+        "src/pagination/src/Pagination.js",
+        "src/pulsar/src/Pulsar.js",
+        "src/select-menu/src/OptionsList.js",
+        "src/text-input/src/TextInput.js",
+        "src/textarea/src/Textarea.js",
+        "src/typography/src/Paragraph.js",
+        "src/typography/src/Text.js"
+      ],
+      "notes": "14 call sites minus the definition file src/theme/src/useTheme.js."
+    },
+    {
+      "id": "evergreen-C1",
+      "corpus": "evergreen",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "List every file that would need changing if the Button component's appearance prop behavior changed.",
+      "tool": {
+        "name": "get_symbol_info",
+        "args": {
+          "query": "Button",
+          "usages": true
+        }
+      },
+      "extractor": "usageFiles",
+      "truth": [
+        "src/buttons/src/IconButton.js",
+        "src/corner-dialog/src/CornerDialog.js",
+        "src/dialog/src/Dialog.js",
+        "src/empty-states/src/EmptyState.js",
+        "src/file-picker/src/FilePicker.js",
+        "src/pagination/src/Pagination.js",
+        "src/tag-input/src/TagInput.js"
+      ],
+      "notes": "Button defined at src/buttons/src/Button.js; 7 renderer files; definition itself excluded from truth (usage-set contract)."
+    },
+    {
+      "id": "evergreen-C2",
+      "corpus": "evergreen",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "List every file that would need changing if the Pane component's elevation prop behavior changed.",
+      "tool": {
+        "name": "get_symbol_info",
+        "args": {
+          "query": "Pane",
+          "usages": true
+        }
+      },
+      "extractor": "usageFiles",
+      "truth": [
+        "src/alert/src/Alert.js",
+        "src/alert/src/InlineAlert.js",
+        "src/autocomplete/src/Autocomplete.js",
+        "src/corner-dialog/src/CornerDialog.js",
+        "src/dialog/src/Dialog.js",
+        "src/empty-states/src/EmptyState.js",
+        "src/form-field/src/FormFieldValidationMessage.js",
+        "src/layers/src/Card.js",
+        "src/menu/src/Menu.js",
+        "src/menu/src/MenuDivider.js",
+        "src/menu/src/MenuGroup.js",
+        "src/menu/src/MenuItem.js",
+        "src/menu/src/MenuOption.js",
+        "src/menu/src/MenuOptionsGroup.js",
+        "src/pagination/src/Pagination.js",
+        "src/pulsar/src/Pulsar.js",
+        "src/radio/src/RadioGroup.js",
+        "src/select-menu/src/Option.js",
+        "src/select-menu/src/OptionsList.js",
+        "src/select-menu/src/SelectMenuContent.js",
+        "src/side-sheet/src/SideSheet.js",
+        "src/table/src/Table.js",
+        "src/table/src/TableBody.js",
+        "src/table/src/TableCell.js",
+        "src/table/src/TableHead.js",
+        "src/table/src/TableRow.js",
+        "src/table/src/TableVirtualBody.js",
+        "src/tooltip/src/TooltipStateless.js"
+      ],
+      "notes": "Pane defined at src/layers/src/Pane.js; 28 renderer files; definition excluded."
+    },
+    {
+      "id": "evergreen-C3",
+      "corpus": "evergreen",
+      "class": "impact",
+      "tag": "re-export",
+      "prompt": "List every file in this project that references the StackingOrder constant.",
+      "tool": {
+        "name": "get_symbol_info",
+        "args": {
+          "query": "StackingOrder",
+          "usages": true
+        }
+      },
+      "extractor": "usageFiles",
+      "truth": [
+        "src/constants/index.js",
+        "src/overlay/src/Overlay.js",
+        "src/positioner/src/Positioner.js",
+        "src/search-input/src/SearchInput.js",
+        "src/stack/src/Stack.js",
+        "src/stack/src/StackingContext.js",
+        "src/toaster/src/ToastManager.js"
+      ],
+      "notes": "Expression-position constant usage; 7 files including the barrel re-export src/constants/index.js."
+    },
+    {
+      "id": "evergreen-C4",
+      "corpus": "evergreen",
+      "class": "impact",
+      "tag": "hoc",
+      "prompt": "List every file that would need changing if the TooltipStateless component's props changed.",
+      "tool": {
+        "name": "get_symbol_info",
+        "args": {
+          "query": "TooltipStateless",
+          "usages": true
+        }
+      },
+      "extractor": "usageFiles",
+      "truth": [
+        "src/tooltip/src/Tooltip.js"
+      ],
+      "notes": "TooltipStateless rendered only by Tooltip (memo wrapper) at src/tooltip/src/Tooltip.js line 130; definition excluded."
+    }
+  ]
+}
