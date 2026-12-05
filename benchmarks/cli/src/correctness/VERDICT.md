@@ -429,3 +429,27 @@ Recorded as backlog, not patched post-hoc against the pre-registered suite.
 
 Artifacts: `results/correctness_2026-12-05T19-23-23.405Z.json` (post-merge
 evergreen), `results/correctness_2026-12-05T19-2*.json` (tuned), PRs #31–#35.
+
+## Phase 8 — ship readiness close (2026-12-06)
+
+- **Contract categories (PR #39):** `get_symbol_info` now returns `references`
+  (direct barrel re-export sites, `kind: "re-export"`) alongside
+  `definitions`/`externalUsages`. The `StackingOrder` barrel is a reference
+  again, without re-blurring uses and references: transitive barrel hops are
+  excluded and documented. Fresh evergreen suite: **hard macro-F1 0.90 — gate
+  PASS**, silent 0%; tuned suite unchanged (macro 0.95, hard 1.00).
+- **Publish readiness (PR #37):** all five `@nexiq/*` packages at 1.1.0, dist
+  allowlists, `engines`, `prepublishOnly` guards, server `exports` map,
+  `pnpm pack` smoke-tested dist-only; lockfile resynced to the manifests.
+  Actual publish (`pnpm -r publish`) stays a manual OTP-protected action.
+- **Docs (PR #38):** README Measured Cost refreshed to the final head-to-head
+  (−35% tokens / −30% calls at equal accuracy, worst graph-miss penalty +61%).
+- **CI:** pre-existing workflows cover build/test/lint/typecheck on push+PR;
+  CI under Node 22 unblocked in #36.
+
+Final gates, all suites, deterministic tool layer:
+tuned hard **1.00** / fresh hard **0.90** (both ≥ 0.90 PASS) · silent **0%**
+(≤ 10% PASS) · no regression. The pre-registered interpretation from phase 5
+now holds with the contract made explicit. This is the freeze point: the
+artifact — validated engine, measured claims, installable packages, honest
+limits — is complete.
