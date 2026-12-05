@@ -7,6 +7,14 @@
   snapshots), and have `get_symbol_info` resolve names that exist only as a
   re-export while flagging the answer `completeness: "partial"` with a
   `partialReason`.
+- `get_symbol_info` now returns an explicit `references` array alongside
+  `definitions` and `externalUsages`. A reference is an occurrence in reference
+  position — currently a barrel that directly re-exports the symbol (`kind:
+  "re-export"`, with the barrel file and location). Renaming or removing the
+  export breaks these files, so they are no longer dropped from the answer.
+  The array is always present and empty when the symbol is not re-exported;
+  `externalUsages` semantics are unchanged. The correctness harness counts
+  `references` when deriving usage files.
 
 ## 2026-12-05
 

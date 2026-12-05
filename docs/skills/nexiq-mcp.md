@@ -51,6 +51,14 @@ not a warning. When present:
 The fields may appear once the server version shipping them is in use. Treat a missing field as
 the old behavior: answer stands, no verification pass.
 
+### Uses vs references
+
+`get_symbol_info` separates the two. `externalUsages` (with `usages: true`) are consumers: render
+sites, call sites, and expression-position reads. `references` are files that expose the symbol
+through a direct re-export (a barrel): they do not consume it, but renaming or removing the export breaks
+them. `references` is always present, empty when the symbol is not re-exported. For "what would
+need changing", include both sets.
+
 ## Choosing Your Phase
 
 | If the task is... | Your phases | Example |

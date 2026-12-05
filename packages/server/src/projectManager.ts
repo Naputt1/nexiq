@@ -212,6 +212,21 @@ interface GraphQuerySource {
   mapFile: (file: string) => string;
 }
 
+/** Row shape of the `re-export` relation lookup in `findSymbol`. */
+interface ReExportRow {
+  from_id: string;
+  to_id: string;
+  line: number | null;
+  column: number | null;
+  data_json: string | null;
+  barrel_file: string;
+  target_name: string | null;
+  target_kind: string | null;
+  target_line: number | null;
+  target_column: number | null;
+  target_file: string | null;
+}
+
 export interface CompletenessFields {
   completeness: Completeness;
   partialReason?: string;
@@ -220,6 +235,13 @@ export interface CompletenessFields {
 export interface SymbolInfo {
   definitions: SymbolSearchResult[];
   externalUsages?: SymbolSearchResult[];
+  /**
+   * Occurrences in reference position: currently barrels that directly
+   * re-export the symbol. Renaming or removing the symbol's export breaks these
+   * files, even though they do not consume it. Always present (empty when
+   * none).
+   */
+  references?: SymbolSearchResult[];
   completeness?: Completeness;
   partialReason?: string;
 }
@@ -1082,47 +1104,81 @@ export class ProjectManager {
       definitions_results.push(definition);
     }
 
+    // Re-export relations are the only record of a barrel exposing this
+    // symbol. Query the existing `re-export` edges once: `references` reports
+    // each barrel occurrence, and the definition fallback below reuses the same
+    // rows when the name has no local declaration. No new analysis is done
+    // here.
+    const reExports = project
+      .db!.db.prepare(
+        `
+        SELECT rel.from_id, rel.to_id, rel.line, rel.column, rel.data_json,
+               f.path AS barrel_file,
+               e.name AS target_name, e.kind AS target_kind,
+               e.line AS target_line, e.column AS target_column,
+               tf.path AS target_file
+        FROM relations rel
+        JOIN files f ON rel.file_id = f.id
+        LEFT JOIN entities e ON e.id = rel.to_id
+        LEFT JOIN scopes sc ON e.scope_id = sc.id
+        LEFT JOIN files tf ON sc.file_id = tf.id
+        WHERE rel.kind = 're-export'
+          AND (json_extract(rel.data_json, '$.name') = ? OR e.name = ?)
+      `,
+      )
+      .all(query, query) as ReExportRow[];
+
+    const barrelFiles = new Set(reExports.map((row) => row.barrel_file));
+    const references: SymbolSearchResult[] = [];
+    const seenReferences = new Set<string>();
+    for (const row of reExports) {
+      const declaredFile = row.target_file ?? row.barrel_file;
+      if (isExcluded(row.barrel_file) || isExcluded(declaredFile)) continue;
+
+      let name = query;
+      let source: string | undefined;
+      if (row.data_json) {
+        try {
+          const data = JSON.parse(row.data_json) as {
+            name?: unknown;
+            source?: unknown;
+          };
+          if (typeof data.name === "string") name = data.name;
+          if (typeof data.source === "string") source = data.source;
+        } catch {
+          /* keep the queried name */
+        }
+      }
+
+      // A barrel that re-exports another matching barrel is a transitive
+      // hop: its reference position is that intermediate barrel, which is
+      // reported on its own row. Only direct re-exports are references.
+      if (source !== undefined && barrelFiles.has(source)) continue;
+
+      const line = row.line ?? 0;
+      const column = row.column ?? 0;
+      const key = `${name}:${row.barrel_file}:${line}:${column}`;
+      if (seenReferences.has(key)) continue;
+      seenReferences.add(key);
+
+      references.push({
+        kind: "re-export",
+        name,
+        file: row.barrel_file,
+        loc: { line, column },
+      });
+    }
+
     // Re-export indirection: a barrel can expose a symbol that has no local
     // declaration, either because the name is an alias or because the original
-    // lives outside the analysed file set. Follow the dedicated `re-export`
-    // edge so the answer still points at the declaring file when it is
-    // available, and mark the result partial because usages are not complete.
+    // lives outside the analysed file set. Follow the same `re-export` edge so
+    // the answer still points at the declaring file when it is available, and
+    // mark the result partial because usages are not complete.
     let resolvedViaReExport = false;
     let reExportPartialReason: string | undefined;
     if (definitions_results.length === 0) {
-      const reExports = project
-        .db!.db.prepare(
-          `
-          SELECT rel.from_id, rel.to_id, rel.line, rel.column, rel.data_json,
-                 f.path AS barrel_file,
-                 e.name AS target_name, e.kind AS target_kind,
-                 e.line AS target_line, e.column AS target_column,
-                 tf.path AS target_file
-          FROM relations rel
-          JOIN files f ON rel.file_id = f.id
-          LEFT JOIN entities e ON e.id = rel.to_id
-          LEFT JOIN scopes sc ON e.scope_id = sc.id
-          LEFT JOIN files tf ON sc.file_id = tf.id
-          WHERE rel.kind = 're-export'
-            AND (json_extract(rel.data_json, '$.name') = ? OR e.name = ?)
-        `,
-        )
-        .all(query, query) as Array<{
-        from_id: string;
-        to_id: string;
-        line: number | null;
-        column: number | null;
-        data_json: string | null;
-        barrel_file: string;
-        target_name: string | null;
-        target_kind: string | null;
-        target_line: number | null;
-        target_column: number | null;
-        target_file: string | null;
-      }>;
-
       const seenDefinitions = new Set<string>();
-      const barrelFiles = new Set<string>();
+      const resolvedBarrelFiles = new Set<string>();
 
       for (const row of reExports) {
         const declaredFile = row.target_file ?? row.barrel_file;
@@ -1143,11 +1199,11 @@ export class ProjectManager {
           loc: { line, column },
         });
         resolvedViaReExport = true;
-        barrelFiles.add(row.barrel_file);
+        resolvedBarrelFiles.add(row.barrel_file);
       }
 
       if (resolvedViaReExport) {
-        const via = [...barrelFiles].join(", ");
+        const via = [...resolvedBarrelFiles].join(", ");
         reExportPartialReason =
           `Symbol "${query}" was resolved through a re-export in ${via}; ` +
           `definitions and usages may be incomplete. Use 'search_workspace_symbol' or 'grep_search' to verify.`;
@@ -1373,6 +1429,7 @@ export class ProjectManager {
         return {
           definitions: definitions_results,
           externalUsages,
+          references,
           completeness: "partial",
           partialReason:
             `Symbol "${query}" was not found in the local analysis but is exported by workspace package "${owningPackage}"; ` +
@@ -1385,6 +1442,7 @@ export class ProjectManager {
       return {
         definitions: definitions_results,
         externalUsages,
+        references,
         completeness: "partial",
         partialReason: reExportPartialReason,
       };
@@ -1393,6 +1451,7 @@ export class ProjectManager {
     return {
       definitions: definitions_results,
       externalUsages,
+      references,
       completeness: "verified",
     };
   }

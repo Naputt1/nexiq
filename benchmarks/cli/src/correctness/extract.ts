@@ -94,14 +94,18 @@ export function extract(
       return unique(collectFiles(asArray(record.definitions), rootAbs));
 
     case "usageFiles": {
-      // `externalUsages` is the cross-file usage list. `definitions[].usages`
-      // also contains the definition's own file and same-file noise, which is
-      // not what "which files use this" means. Prefer externalUsages whenever
-      // the tool reports that key (even if empty).
+      // `externalUsages` is the cross-file consumer list; `references` adds
+      // barrels that re-export the symbol, which also break when its export
+      // changes. `definitions[].usages` also contains the definition's own
+      // file and same-file noise, which is not what "which files use this"
+      // means. Prefer the explicit lists whenever the tool reports them.
       if (Array.isArray(record.externalUsages)) {
-        return unique(collectFiles(asArray(record.externalUsages), rootAbs));
+        return unique([
+          ...collectFiles(asArray(record.externalUsages), rootAbs),
+          ...collectFiles(asArray(record.references), rootAbs),
+        ]);
       }
-      const out: string[] = [];
+      const out = collectFiles(asArray(record.references), rootAbs);
       for (const definition of asArray(record.definitions)) {
         const def = asRecord(definition);
         if (!def) continue;
