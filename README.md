@@ -40,9 +40,50 @@ Add the following to your `claude_desktop_config.json`:
 }
 ```
 
-### Token Optimization
+### Measured Cost
 
-For efficient MCP tool usage — optimal tool sequences, field filtering, and anti-patterns — see the [nexiq MCP skill](docs/skills/nexiq-mcp.md).
+Two different numbers, often conflated:
+
+- **Raw tool output** is ~87% smaller than reading the same files.
+- **In an agent loop**, on a 15-sample head-to-head against a ripgrep-only agent
+  (deepseek-v4.1-flash, temperature 0, two pinned corpora including
+  mattermost-webapp), nexiq measured **−32% tokens and −38% tool calls at equal
+  accuracy** (macro-F1 0.99 both arms).
+
+The graph does not produce more-correct answers than grep. It produces equally
+correct answers with less context, because the agent stops reading whole files.
+On questions the graph cannot answer, trying it first costs a penalty (worst
+measured +32% tokens), so the skill steers a fallback to grep on empty, error,
+or `completeness: "partial"`.
+
+### How we measure
+
+Scoring is exact match against hand-derived ground truth, no LLM judge, with
+pinned corpus commits and pre-registered gates. The full method, per-query
+results, and phase-by-phase trajectory (−5% → −21% → −32% tokens at unchanged
+accuracy) are in [benchmarks/cli/src/correctness/VERDICT.md](./benchmarks/cli/src/correctness/VERDICT.md).
+
+Reproduce:
+
+```bash
+pnpm --filter=@nexiq/benchmark-cli correctness --layer=all --trials=3
+```
+
+### Fixed by the benchmark
+
+The measurement surfaced real bugs, all fixed:
+
+- A hallucinated `subProject` used to trigger a second full analysis and wedge
+  every MCP call for minutes.
+- `grepSearch` used to block the server event loop for ~29s on large repos under
+  a custom exclude list; it is now async and skips files over 2MB.
+- Graph correctness: class `render()` trees, HOC/barrel export linking
+  (`connect`/`memo`/`forwardRef`, re-exports), tsconfig `baseUrl`/`paths`
+  aliases, real `trace_data_flow` iteration, and module-level call usage in
+  `get_symbol_info`.
+
+For efficient MCP tool usage — optimal tool sequences, field filtering, and
+anti-patterns — see the [nexiq MCP skill](./DOCS/skills/nexiq-mcp.md).
 
 ## Key Features
 

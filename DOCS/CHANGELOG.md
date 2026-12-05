@@ -1,0 +1,75 @@
+# Changelog
+
+## 2026-12-05
+
+Correctness benchmark and the fixes it drove. Method, gates, and per-query
+results: `benchmarks/cli/src/correctness/VERDICT.md`.
+
+### Server
+
+- Normalize `subProject`: an unknown value no longer starts a second analysis
+  root. A hallucinated `subProject` used to trigger a full re-analysis and wedge
+  every MCP call for minutes.
+- `grepSearch` is async and skips files over 2 MB. It used to block the event
+  loop for ~29 s on the Mattermost corpus under a custom exclude list, timing
+  out concurrent requests.
+- Correct `find_files` output schema (`string[]`, not `object[]`).
+- Resolve module-level calls: imported bindings used at module scope emit
+  `usage-call` and `findSymbol` reads them. Fixes `get_symbol_info` usage sets
+  for imported-symbol calls.
+- `trace_data_flow` iterates: visited set, `maxDepth`, advances even when prop
+  validation fails. Multi-hop chains instead of one step.
+- Workspace/package-aware component lookup via `package_export_index`; entity-id
+  resolution instead of `LIMIT 1`.
+- `renderedBy` falls back to `usage-render-call` with scope-chain owner mapping,
+  covering `connect()`-wrapped and barrel-exported components.
+- Completeness fields (`completeness: "verified" | "partial"`, `partialReason`)
+  on the main answer tools: pending, landing in a parallel server change.
+
+### Analyser
+
+- Class `render()` JSX now roots correctly; class render trees are no longer
+  dropped.
+- HOC default-export linking: `connect`, `memo`, and `forwardRef` link to the
+  wrapped entity.
+- Barrel re-exports resolve to real entities.
+- tsconfig `baseUrl`/`paths` aliases and workspace package imports resolve.
+- `renders` rows persist after dependency resolution (post-resolve persistence).
+- Map-callback linkage: the `.map` handler had been dead code from a
+  `mergeVisitors` registration bug; registered now, with the callback parameter
+  linked to the iterated expression via `valuePath`.
+- Prop entity extraction records `props.X`, `this.props.X`, destructured, and
+  optional-chain reads as `prop` entities with `usage-read`.
+- JSX living only inside `switch` cases is recognized as a component.
+- Destructured prop member reads are recorded.
+
+### Benchmark harness
+
+- Exact-match correctness benchmark: hand-derived truth, no LLM judge, pinned
+  corpus commits, pre-registered gates.
+- Corner-fixture suite: 18 fixtures asserting known extraction edge cases,
+  including remaining gaps (duplicate `renders` row collapse,
+  `.filter/.sort().map()` chains, object-pattern map callbacks, cross-package
+  render sites).
+- Differential grep-vs-graph harness with a `correctness:diff` entry point.
+
+### Measured results
+
+Agent head-to-head, deepseek-v4.1-flash, temperature 0, 5 queries × 3 trials,
+two pinned corpora including mattermost-webapp:
+
+| arm | macro-F1 | tokens | calls |
+|---|---|---|---|
+| nexiq | 0.99 | 194,924 | 123 |
+| grep | 0.99 | 285,594 | 199 |
+| | tie | **−32%** | **−38%** |
+
+Tool layer: hard-subset macro-F1 0.98 (gate ≥ 0.90 passes), up from 0.00 before
+the graph fixes. Trajectory over three phases: −5% → −21% → −32% tokens at
+unchanged accuracy. Every gain came from graph correctness, not the model or
+prompts.
+
+Honest limits: accuracy is equal, not better. On a query the graph cannot
+answer, trying it first costs a penalty (worst measured +32% tokens).
+Completeness is the open integrity gap: silent partial answers are why the
+server change adds `completeness`/`partialReason`.

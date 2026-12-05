@@ -7,6 +7,50 @@ description: Use nexiq for codebase comprehension — understand scope, trace da
 
 Use nexiq for planning and comprehension. Use generic tools for editing. These are separate phases.
 
+## Graph First
+
+For component, renderer, prop-origin, and usage questions, try the graph tools before grep.
+
+| Question | Try first |
+|---|---|
+| What renders `ComponentName`? | `get_component_hierarchy` or `get_symbol_info(usages: true)` |
+| Where does `propName` come from? | `trace_data_flow` |
+| Which files use `SymbolName`? | `get_symbol_info(usages: true)` |
+| Who reads `field` through `HookName`? | `get_field_accesses` |
+| What does `ComponentName` render? | `get_relations(direction: "outgoing")` |
+
+Two rules keep the win:
+
+1. **Fall back to grep on empty, error, or `completeness: "partial"`.** Do not retry the same
+   graph call or reword it.
+2. **Do not re-verify a verified answer with grep.** If the graph returned a non-empty answer with
+   `completeness: "verified"` (or no `completeness` field), it is the answer; grep costs the tokens
+   the graph just saved.
+
+Measured with graph-first steering on renderer queries: 3 tool calls instead of 6, ~50% fewer
+tokens than an unsteered agent. Across the full 15-sample head-to-head, graph-first was −32% tokens
+and −38% tool calls at identical accuracy.
+
+### What to expect
+
+Graph answers are equal-or-better *structured*: exact symbol usage sets, resolved render trees,
+prop chains, and raw tool output ~87% smaller than reading files. They are **not** guaranteed more
+correct than grep. Accuracy is a tie; the measured win is fewer tokens and calls. On a query the
+graph cannot answer, trying it first costs a penalty (worst measured +32% tokens), so a quick
+fallback matters more than persistence.
+
+### Completeness signal
+
+When present, graph answers carry `completeness: "verified" | "partial"` and, on partial,
+`partialReason` containing "may be incomplete". Older servers do not send these fields; absence is
+not a warning. When present:
+
+- `verified` — trust it; skip grep verification.
+- `partial` — the answer is a subset. Verify with `grep_search` before answering or acting.
+
+The fields may appear once the server version shipping them is in use. Treat a missing field as
+the old behavior: answer stands, no verification pass.
+
 ## Choosing Your Phase
 
 | If the task is... | Your phases | Example |
@@ -34,6 +78,7 @@ get_symbol_info("ComponentName", usages: true)
 trace_data_flow("ComponentName", "propName")
   → walks up the render tree automatically
   → returns chain: [{component, renderLoc, expression}]
+  → real iteration: multi-hop chains, depth-capped
 ```
 
 ### Find all files accessing a field
@@ -63,13 +108,14 @@ get_symbol_info("SymbolName", usages: true)          → deep dive
 
 ```
 get_symbol_content("ComponentName")                  → symbol body only
-get_prop_definitions("ComponentName")                → typed props
-get_component_hierarchy("ComponentName", depth: 1)   → render tree
+get_prop_definitions("ComponentName")                → typed props, incl. destructured/optional
+get_component_hierarchy("ComponentName", depth: 1)   → render tree, class render() included
 ```
 
 ## Phase 2: Code with Generic Tools
 
-Once you know the scope, switch to generic tools and do not use nexiq again.
+Once you know the scope, switch to generic tools. Return to nexiq only if the task turns up a new
+component, prop, or usage question.
 
 ```
 read_file(path)                         → full file context
@@ -96,13 +142,17 @@ Only these four tools during this phase.
 
 Nexiq tools work on analyzed project source code. They do not work for `node_modules/`, external packages, or code outside the analysis scope.
 
-**Detection**: `"Symbol not found"`, `{definitions: []}`, `{props: []}`, empty `results`.
+**Detection**: `"Symbol not found"`, `{definitions: []}`, `{props: []}`, empty `results`,
+`completeness: "partial"`.
 
-**Fallback**: If a nexiq tool returns empty, the code is outside scope. Use `grep_search` or `read_file` instead. Do not chase external code.
+**Fallback**: If a nexiq tool returns empty, an error, or `partial`, the graph could not answer.
+Use `grep_search` or `read_file` instead. Do not chase external code.
 
 ## Tips
 
+- Pass `projectPath` on every call — a directory, not a file path.
 - `get_symbol_info` without `usages` is ~80% smaller
-- `grep_search` costs ~20 tokens — cheaper than specialized tools for simple searches
-- `projectPath` must be a directory, not a file path
+- `grep_search` costs ~20 tokens — the right fallback, not a verification step for verified answers
 - Default excludes (node_modules, test, build) are applied to all tools
+- Raw tool output is ~87% smaller than reading the same files; in an agent loop that becomes
+  −32% tokens / −38% calls, not −87%, because the agent still greps some questions
