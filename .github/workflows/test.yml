@@ -24,6 +24,7 @@ jobs:
         run: |
           pnpm --filter @nexiq/shared build
           pnpm --filter @nexiq/extension-sdk build
+          pnpm --filter @nexiq/analyser build
 
       - name: Run Analyser Tests
         run: pnpm --filter @nexiq/analyser test

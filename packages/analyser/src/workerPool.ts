@@ -303,7 +303,7 @@ export class WorkerPool {
       }
       queued.reject(new Error("WorkerPool terminated"));
     }
-    for (const [worker, task] of this.currentTasks) {
+    for (const [, task] of this.currentTasks) {
       if (task.entry.timer) {
         clearTimeout(task.entry.timer);
       }

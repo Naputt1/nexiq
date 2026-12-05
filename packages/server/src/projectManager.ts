@@ -1858,7 +1858,7 @@ export class ProjectManager {
         }
       }
       return null;
-    } catch (error) {
+    } catch {
       return null;
     } finally {
       central?.close();

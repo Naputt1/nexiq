@@ -8,7 +8,6 @@ import { WorkerPool } from "./workerPool.ts";
 import path from "path";
 import fs from "fs";
 import os from "os";
-import { fileURLToPath } from "node:url";
 
 describe("analyser robustness", () => {
   it("should handle problematic React patterns without crashing", async () => {

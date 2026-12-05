@@ -27,7 +27,7 @@ export default function ClassProperty(
       const isState = !isPrivate && t.isIdentifier(node.key, { name: "state" });
       const kind = isState ? "state" : "property";
 
-      const id = componentDB.addVariable(
+      componentDB.addVariable(
         fileName,
         {
           name: pattern,

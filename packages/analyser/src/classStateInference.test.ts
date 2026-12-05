@@ -2,11 +2,27 @@ import { describe, it, expect } from "vitest";
 import analyzeFiles from "./analyzer/index.ts";
 import { PackageJson } from "./db/packageJson.ts";
 import path from "path";
+import os from "os";
 import fs from "fs";
 
 describe("analyser class state inference", () => {
+  /**
+   * Creates an isolated temp project so tests never write into the shared
+   * sample-project directory — parallel vitest workers analyze that directory
+   * concurrently (multiThreaded.test.ts) and would race with these writes.
+   */
+  function setupTempProject(fileName: string, code: string) {
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-state-"));
+    fs.writeFileSync(
+      path.join(projectPath, "package.json"),
+      JSON.stringify({ name: "state-inference-test", version: "0.0.0" }),
+    );
+    const filePath = path.resolve(projectPath, fileName);
+    fs.writeFileSync(filePath, code);
+    return { projectPath, filePath };
+  }
+
   it("should infer state properties from setState keys and object literal", async () => {
-    const projectPath = path.resolve(process.cwd(), "../sample-project/simple");
     const fileName = "StateInferenceTest.tsx";
     const code = `
       import React from 'react';
@@ -22,8 +38,7 @@ describe("analyser class state inference", () => {
       }
     `;
 
-    const filePath = path.resolve(projectPath, fileName);
-    fs.writeFileSync(filePath, code);
+    const { projectPath, filePath } = setupTempProject(fileName, code);
 
     try {
       const packageJson = new PackageJson(projectPath);
@@ -75,11 +90,11 @@ describe("analyser class state inference", () => {
       });
     } finally {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      fs.rmSync(projectPath, { recursive: true, force: true });
     }
   });
 
   it("should infer state properties from variable spread", async () => {
-    const projectPath = path.resolve(process.cwd(), "../sample-project/simple");
     const fileName = "StateSpreadTest.tsx";
     const code = `
       import React from 'react';
@@ -92,8 +107,7 @@ describe("analyser class state inference", () => {
       }
     `;
 
-    const filePath = path.resolve(projectPath, fileName);
-    fs.writeFileSync(filePath, code);
+    const { projectPath, filePath } = setupTempProject(fileName, code);
 
     try {
       const packageJson = new PackageJson(projectPath);
@@ -133,11 +147,11 @@ describe("analyser class state inference", () => {
       });
     } finally {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      fs.rmSync(projectPath, { recursive: true, force: true });
     }
   });
 
   it("should create relations between setState call and state variables", async () => {
-    const projectPath = path.resolve(process.cwd(), "../sample-project/simple");
     const fileName = "StateRelationTest.tsx";
     const code = `
       import React from 'react';
@@ -149,8 +163,7 @@ describe("analyser class state inference", () => {
       }
     `;
 
-    const filePath = path.resolve(projectPath, fileName);
-    fs.writeFileSync(filePath, code);
+    const { projectPath, filePath } = setupTempProject(fileName, code);
 
     try {
       const packageJson = new PackageJson(projectPath);
@@ -194,6 +207,7 @@ describe("analyser class state inference", () => {
       expect(setRelation).toBeDefined();
     } finally {
       if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+      fs.rmSync(projectPath, { recursive: true, force: true });
     }
   });
 });
