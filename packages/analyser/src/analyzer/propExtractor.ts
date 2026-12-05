@@ -7,6 +7,21 @@ import { getExpressionData } from "./type/helper.ts";
 
 const generateFn: typeof generate.default = generate.default || generate;
 
+type TypeAnnotationHolder = {
+  typeAnnotation?:
+    | t.TSTypeAnnotation
+    | t.TypeAnnotation
+    | t.Noop
+    | null
+    | undefined;
+};
+
+function getAnnotatedType(node: TypeAnnotationHolder): string {
+  const annotation = node.typeAnnotation;
+  if (!annotation || annotation.type === "Noop") return "any";
+  return annotation.typeAnnotation.type;
+}
+
 function getPropHash(prop: Omit<PropData, "id" | "hash">): string {
   const { name, type, kind, props, defaultValue } = prop;
   let base = `${name}:${type}:${kind}`;
@@ -155,9 +170,7 @@ export function extractFromPattern(
           if (t.isIdentifier(value)) {
             const propBase: Omit<PropData, "id" | "hash"> = {
               name: value.name,
-              type: property.value?.typeAnnotation?.typeAnnotation
-                ? property.value.typeAnnotation.typeAnnotation.type
-                : "any",
+              type: getAnnotatedType(value),
               kind: "prop" as const,
               defaultValue,
               loc: value.loc
@@ -178,9 +191,7 @@ export function extractFromPattern(
             const nestedProps = extractFromPattern(value, componentId);
             const propBase: Omit<PropData, "id" | "hash"> = {
               name: propName,
-              type: property.value?.typeAnnotation?.typeAnnotation
-                ? property.value.typeAnnotation.typeAnnotation.type
-                : "any",
+              type: getAnnotatedType(value),
               kind: "prop" as const,
               props: nestedProps,
               defaultValue,
@@ -204,9 +215,7 @@ export function extractFromPattern(
         if (t.isIdentifier(property.argument)) {
           const propBase = {
             name: property.argument.name,
-            type: property.argument?.typeAnnotation?.typeAnnotation
-              ? property.argument.typeAnnotation.typeAnnotation.type
-              : "any",
+            type: getAnnotatedType(property.argument),
             kind: "spread" as const,
             loc: property.argument.loc
               ? {
@@ -234,9 +243,7 @@ export function extractFromPattern(
   } else if (t.isIdentifier(pattern)) {
     const propBase = {
       name: pattern.name,
-      type: pattern?.typeAnnotation?.typeAnnotation
-        ? pattern.typeAnnotation.typeAnnotation.type
-        : "any",
+      type: getAnnotatedType(pattern),
       kind: "prop" as const,
       loc: pattern.loc
         ? {
@@ -255,6 +262,94 @@ export function extractFromPattern(
   }
 
   return props;
+}
+
+/**
+ * Extract prop entities from a props destructuring pattern such as
+ * `const { article, tags: [first] } = this.props` or `({ a, b }) = props`.
+ *
+ * Unlike {@link extractFromPattern}, this reports the *source* property key
+ * (`tags`, not the local alias `first`) because prop entities are keyed by the
+ * prop name that consumers pass in. The output shape is the same PropData used
+ * by parameter extraction, so both paths feed the same persistence machinery.
+ */
+export function extractAccessedProps(
+  pattern: t.LVal,
+  componentId?: string,
+): PropData[] {
+  if (t.isAssignmentPattern(pattern)) {
+    return extractAccessedProps(pattern.left as t.LVal, componentId);
+  }
+
+  if (t.isObjectPattern(pattern)) {
+    const props: PropData[] = [];
+
+    for (const property of pattern.properties) {
+      if (t.isObjectProperty(property) && !property.computed) {
+        const key = property.key;
+        let name: string | undefined;
+        if (t.isIdentifier(key)) {
+          name = key.name;
+        } else if (t.isStringLiteral(key)) {
+          name = key.value;
+        }
+        if (!name) continue;
+
+        let value = property.value;
+        let defaultValue: PropDataType | undefined;
+        if (t.isAssignmentPattern(value)) {
+          defaultValue = getExpressionData(value.right) ?? undefined;
+          value = value.left;
+        }
+
+        const nested =
+          t.isObjectPattern(value) || t.isArrayPattern(value)
+            ? extractAccessedProps(value as t.LVal, componentId)
+            : undefined;
+
+        const propBase: Omit<PropData, "id" | "hash"> = {
+          name,
+          type: getAnnotatedType(value as TypeAnnotationHolder),
+          kind: "prop",
+          ...(nested ? { props: nested } : {}),
+          defaultValue,
+          loc: key.loc
+            ? { line: key.loc.start.line, column: key.loc.start.column }
+            : undefined,
+        };
+        props.push({
+          id: componentId
+            ? `${componentId}:prop:${name}`
+            : getDeterministicId(name),
+          ...propBase,
+          hash: getPropHash(propBase),
+        });
+      } else if (t.isRestElement(property) && t.isIdentifier(property.argument)) {
+        const propBase: Omit<PropData, "id" | "hash"> = {
+          name: property.argument.name,
+          type: getAnnotatedType(property.argument),
+          kind: "spread",
+          loc: property.argument.loc
+            ? {
+                line: property.argument.loc.start.line,
+                column: property.argument.loc.start.column,
+              }
+            : undefined,
+        };
+        props.push({
+          id: componentId
+            ? `${componentId}:prop:${propBase.name}`
+            : getDeterministicId(propBase.name),
+          ...propBase,
+          hash: getPropHash(propBase),
+        });
+      }
+    }
+
+    return props;
+  }
+
+  return [];
 }
 
 export function getProps(
