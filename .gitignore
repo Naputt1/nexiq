@@ -166,6 +166,7 @@ packages/ui/test-results/
 server_error*.log
 
 benchmarks/results/
+benchmarks/cli/src/correctness/results/
 benchmarks/snapshots/
 benchmarks/cli/src/components/
 

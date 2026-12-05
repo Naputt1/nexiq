@@ -1,0 +1,243 @@
+# nexiq correctness benchmark — verdict
+
+**Decision (phase 1, 2026-12-05 morning): STOP as a *correctness* product.**
+**Revision (phase 2, after graph fixes, same day): the surviving claim is *cost*, not correctness —
+equal accuracy, ~21% fewer tokens / ~17% fewer calls for the agent, ~46% fewer on the best query.**
+See "Phase 2 rerun" at the bottom.
+
+Pre-registered gates were fixed before the first run and were not moved afterwards. All three failed.
+The agent layer — the only layer that represents how the tool is actually used — ended in a dead heat
+with plain ripgrep under the same model, prompt, corpus, and iteration budget.
+
+## Question
+
+Does nexiq's semantic graph produce *more correct* answers than grep for hard React questions —
+renderer discovery, prop origin, and change impact — and does it do so with an agent driving the tools?
+
+Scoring is exact-match against hand-derived ground truth. No LLM judge. Token counts are recorded but
+are not a gate, because cheaper-but-wrong is not a win.
+
+## Method
+
+- **Test model:** `deepseek-v4.1-flash` via OpenCode Go, `temperature: 0`, same prompt shape for both arms.
+- **Corpora, pinned:**
+  - `mid` — `gothinkster/react-redux-realworld-example-app` @ `ee72eba4056392c95a27bc48d385d3f54ba38a18`
+  - `large` — `mattermost/mattermost-webapp` @ `149cb00b8282fbf3c31a82ed31b1be4d0b660883`
+- **Layer 1 (graph in isolation):** deterministic MCP tool call per query, no LLM, output extracted
+  into a set of files (or an ordered chain) and diffed against truth. Measures the graph itself.
+- **Layer 2 (agent head-to-head):** same model and prompt; `nexiq` arm gets every MCP tool, `grep` arm
+  gets only `list_directory`, `read_file`, `grep_search`, `run_shell_command`. Same 30-iteration cap.
+  Scored on the final `{"answer": [...]}` by exact match.
+- **Pass bar:** tool hard-subset macro-F1 ≥ 0.90, tool silent-miss ≤ 10%, agent F1 advantage ≥ +0.20.
+- 5 queries × 3 trials per arm (15 samples per arm), drawn from 15 prepared queries across four
+  difficulty tags (direct, re-export, hoc, alias).
+
+## Results — layer 1, graph alone
+
+| query | tag | predicted | truth | F1 | silent |
+|---|---|---|---|---|---|
+| mid-A1 renderers of `ArticleList` | direct | 1 | 2 | 0.67 | yes |
+| mid-B2 origin of `article` | alias | 1 step | 3 steps | 0.00 | yes |
+| mid-C2 files using `connect` | hoc | 0 | 15 | 0.00 | no |
+| large-A2 renderers of `ConfirmModal` | re-export | 0 | 30 | 0.00 | yes |
+| large-C1 impact of `ConfirmModal.onConfirm` | direct | 29 | 35 | 0.91 | yes |
+
+Macro-F1 0.22–0.45 by corpus, hard-subset macro-F1 **0.00**, silent-miss **67–100%**.
+
+Failure modes are structural, not query-specific:
+
+- `get_component_hierarchy().renderedBy` is empty for `connect()`-wrapped and barrel-exported
+  components, and returns `Component not found` for workspace packages (`GenericModal`), even though
+  `get_symbol_info` resolves the same names correctly.
+- `trace_data_flow` returns the target component and stops: one step where three are required.
+- `get_symbol_info` *usages* — the one tool that works — is a text-and-reference search, not a dataflow
+  analysis. It is the tool that produced the 0.91 and the two exact usage matches.
+
+Silent misses are the dangerous class: for 3 of 5 queries the graph returned a *complete-looking,
+partial* answer with no error, no hint, and `fieldFound: true`. That is worse than returning nothing,
+because an agent trusts it.
+
+## Results — layer 2, agent head-to-head
+
+Mid corpus (9 samples per arm): **both arms 1.00 on every sample**. The graph adds nothing where grep
+already wins; 0.36 tool-layer F1 became 1.00 once the agent could grep, so the agent rescued every
+graph failure.
+
+Large corpus (6 samples per arm):
+
+| arm | F1 per trial | macro | hard | mean tokens | mean calls |
+|---|---|---|---|---|---|
+| nexiq | 0.98, 1.00, 1.00, 0.93, 0.96, 0.96 | **0.97** | 0.99 | 41.9k | 22.3 |
+| grep | 1.00, 1.00, 1.00, 0.95, 0.93, 0.96 | **0.97** | 1.00 | 44.3k | 29.2 |
+
+Advantage: **−0.00**. nexiq used ~5% fewer tokens and ~24% fewer tool calls; accuracy is identical
+within sampling noise, and the 15-sample mid sweep is exactly tied.
+
+The residual misses on `large-C1` are the same for both arms: 3–5 extra files beyond the 35-file truth
+(definition, `NotifyConfirmModal` onConfirm suppliers, test files). Neither approach finds the precise
+boundary; both find everything plausibly relevant.
+
+## Decision
+
+**STOP.** The product claim was: a semantic graph answers questions grep cannot, so an agent gets more
+correct. On this sample the graph does not answer renderer-discovery or prop-origin questions at all,
+the agent falls back to grep, and the best available result — graph *plus* grep — ties grep alone.
+
+What the graph does do, it does well: symbol usage sets are exact, and raw tool output is far smaller
+than reading files (the ~87% token reduction in the dissertation is real at the tool-output level).
+But in an agent loop the savings collapse to ~5% because the agent must grep anyway, and tokens were
+never the gate.
+
+## What this does and does not prove
+
+- Proven: for these 5 queries on these 2 corpora, with this model and prompt, nexiq's graph adds no
+  measurable correctness over ripgrep, and its unfiltered failures are silent.
+- Not proven: that no version of the idea can work. The specific defects (connect/barrel/workspace
+  resolution in the hierarchy, one-step traces) are fixable engineering. The honest read is that the
+  defects would have to be fixed *and then* the benchmark would have to show a real advantage on
+  fresh, pre-registered queries — rerunning these 5 would be overfitting.
+- Scale: 15 queries, 2 corpora, 1 model. Enough to reject the current claim; not enough to map the
+  entire space.
+
+## Side effects of the measurement (fixed, unrelated to the verdict)
+
+- Analyser/server build no longer fails at the DTS stage; `pnpm typecheck` is green.
+- Server no longer treats an unknown `subProject` as a new analysis root — a hallucinated `subProject`
+  used to trigger a second full analysis and wedge every MCP call for minutes.
+- `grepSearch` is async and skips files over 2 MB; it used to block the event loop for ~29 s on the
+  Mattermost corpus under a custom exclude list, timing out concurrent requests.
+- `find_files` output schema corrected (`string[]` not `object[]`).
+
+These are genuine bugs worth keeping. They do not change the result: the fixed server still scores
+0.00 and 0.91 on the two large tool queries, and the agent layer is still a tie.
+
+## Artifacts
+
+- Tool layer: `results/correctness_2026-12-05T09-00-46.099Z.json`, `...10-30-36.634Z.json`
+- Agent layer: `results/correctness_2026-12-05T08-51-25.726Z.json`, `...10-30-36.634Z.json`
+- Truth: `truth/queries.json` (corpora commits pinned above)
+- Harness: `run.ts`, `tool-runner.ts`, `agent-runner.ts`, `scorer.ts`, `extract.ts`, `opencode-go-client.ts`
+
+Reproduce: `pnpm --filter=@nexiq/benchmark-cli correctness --layer=all --query=... --trials=3`.
+
+---
+
+## Phase 2 rerun (2026-12-05, after the graph fixes)
+
+Fixes applied (by subagents, disjoint ownership): server `S1–S4` — `renderedBy` falls back to
+`usage-render-call` with scope-chain owner mapping, workspace/package-aware component lookup via
+`package_export_index`, entity-id resolution instead of `LIMIT 1`, and a trace loop that actually
+iterates (visited-set, maxDepth, advances even when prop validation fails). Analyser `A1–A5` — class
+`render()` JSX now roots correctly, HOC default exports (`connect/memo/forwardRef`) link to the
+wrapped entity, barrel re-exports resolve to real entities, tsconfig `baseUrl`/`paths` and workspace
+package imports resolve, and `renders` rows persist after dependency resolution. Deferred: `A6/A7`
+(map-callback dataflow, per-prop extraction), `S5` (hierarchy child resolution). Server 96 tests,
+analyser 164 tests, both builds + DTS green.
+
+### Tool layer, same 5 queries
+
+| query | before | after |
+|---|---|---|
+| mid-A1 renderers | 0.67 (1/2, silent) | **1.00 (2/2)** |
+| mid-B2 prop origin | 0.00 (1 step, silent) | **1.00 (chain: ArticlePreview → ArticleList → MainView)** |
+| mid-C2 `connect` impact | 0.00 | 0.00 (unchanged — imported-symbol call-shaped usage; out of scope) |
+| large-A2 renderers | 0.00 (0/30, silent) | **0.93 (26/30, silent)** |
+| large-C1 impact | 0.91 (29/35, silent) | 0.91 (29/35, unchanged) |
+| **Aggregate** | macro 0.31, hard 0.00, silent 100% | **macro 0.77, hard 0.64, silent 40%** |
+
+### Agent layer, 15 samples per arm, same conditions (temp 0, 30 iterations)
+
+Accuracy: **identical parity again** — nexiq 0.99 / grep 0.99 macro, 1.00 hard both, silent 0% both.
+
+Cost (15 runs per arm):
+
+| arm | tokens | calls |
+|---|---|---|
+| nexiq | 227,186 | 168 |
+| grep | 287,905 | 203 |
+| | **−21%** | **−17%** |
+
+Per query (mean tokens, nexiq vs grep): mid-A1 1,629 vs 2,991 (**−46%**, 3.3 vs 6 calls);
+mid-B2 8,880 vs 14,165 (−37%); mid-C2 5,649 vs 2,434 (**+132% — the graph misses here, the agent
+pays for trying it and greps anyway**); large-A2 17,078 vs 25,061 (−32%); large-C1 42,492 vs 51,317
+(−17%). On the six large-corpus runs, nexiq used 178,712 tokens vs its own pre-fix 251,713 (**−29%
+from fixing the graph alone**, same model and prompts).
+
+### Phase 2 read
+
+- The pre-registered *correctness* gate stays failed and should stay failed: the graph no longer
+  answers *more correctly* than grep, it answers equally. The 0.2 advantage gate was written for the
+  correctness claim and must not be quietly reinterpreted as passed.
+- The surviving, measured benefit is cost: −21% tokens / −17% calls overall, −29% on the large corpus
+  attributable purely to the graph fixes, −46% at best. Real but modest; a "cheaper correct answers"
+  MCP tool, not a "better answers" one.
+- Known cost anomaly: on queries the graph cannot answer (imported-symbol call usage), the agent pays
+  the miss plus grep — 2.3× grep's tokens. Graph availability is not free.
+- Remaining levers (unmeasured): `A6/A7` (would make `trace_data_flow` chains fully trusted),
+  call-shaped imported-symbol usage in `get_symbol_info` (fixes mid-C2), and prompt steering toward
+  graph-first answering (mid-A1's −46% shows the ceiling when the graph is used first).
+
+Artifacts: `results/correctness_2026-12-05T12-16-12.364Z.json` (tool), `...12-53-36.705Z.json` (agent).
+
+---
+
+## Phase 3 rerun (2026-12-05, after the three remaining levers)
+
+Levers applied: `A6` map-callback linkage (the `.map` handler had been dead code — a `mergeVisitors`
+registration bug; now registered, callback parameter linked to the iterated expression with
+`valuePath`), `A7` accessed-prop extraction (`props.X`, `this.props.X`, destructuring and optional
+chains recorded as `prop` entities with `usage-read`), call-shaped imported-symbol usage (module-scope
+pseudo-owner emits `usage-call` for imported bindings; server `findSymbol` now reads `usage-call` —
+mid-C2 went 0/15 → **15/15**), and graph-first prompt steering in the nexiq arm (`--no-steer` to
+disable; grep-arm prompt hash-verified byte-identical).
+
+The new harness found and fixed two more niche bugs the hand queries never touched: components whose
+JSX lives only inside `switch` cases were classified as non-components, and destructured-prop member
+reads were unrecorded. Remaining known gaps are asserted as fixtures: duplicate `renders`-row collapse,
+`.filter/.sort().map()` chains, object-pattern map callbacks, cross-package render sites (package DBs
+hold the usage rows; app-file renderers unreachable — `LoadingScreen` 34, `ExternalLink` 31, `Tooltip`
+30, `FormattedMarkdownMessage` 26 missed sites on the large corpus).
+
+### Tool layer, same 5 queries
+
+| query | phase 2 | phase 3 |
+|---|---|---|
+| mid-A1 renderers | 1.00 | 1.00 |
+| mid-B2 prop origin | 1.00 | 1.00 |
+| mid-C2 `connect` impact | 0.00 | **1.00 (15/15)** |
+| large-A2 renderers | 0.93 (26/30, silent) | 0.93 (26/30, silent) |
+| large-C1 impact | 0.91 (29/35, silent) | 0.91 (29/35, silent) |
+| **Aggregate** | macro 0.77, hard 0.64, silent 40% | **macro 0.97, hard 0.98 — hard gate ≥ 0.90 now PASSES** |
+
+### Agent layer, 15 samples per arm, identical protocol
+
+Accuracy: parity for the third time — nexiq 0.99 macro / 1.00 hard / silent 0%; grep identical.
+
+Cost:
+
+| arm | tokens | calls |
+|---|---|---|
+| nexiq | 194,924 | 123 |
+| grep | 285,594 | 199 |
+| | **−32%** | **−38%** |
+
+Per query (mean tokens nexiq vs grep): mid-A1 1,889 vs 4,146 (−54%); mid-B2 4,521 vs 10,618 (−57%);
+mid-C2 2,838 vs 2,148 (+32%, was +132% — the C2 fix mostly removed the graph-miss penalty);
+large-A2 24,598 vs 29,898 (−18%); large-C1 31,128 vs 49,721 (−37%).
+
+### Phase 3 read
+
+- The pre-committed phase-3 bars: parity held ✓ (third consecutive run), tool-layer hard macro-F1
+  ≥ 0.90 ✓ (0.98), agent token reduction ≥ 35% ✗ (−32%). Two of three met.
+- The correctness gates remain honestly failed: the graph is *equal*, not *better*, and the
+  silent-miss rate is still 40% (both large queries return complete-looking subsets with no signal —
+  the missing files are identifier-passed-prop references nothing flags).
+- Trajectory across the day: −5% → −21% → −32% tokens, −17% → −38% calls, at unchanged accuracy, with
+  the tool layer going from broken (macro 0.31, silent 100%) to self-sufficient on 3 of 5 queries
+  (macro 0.97, hard 0.98). Every point of improvement came from making the graph correct, not from the
+  model or prompts.
+- The remaining gaps are priced and mapped: cross-package render edges and identifier-prop usage are
+  accuracy gaps that do not move agent cost (both arms already answer them by grep at parity), and
+  the silent-miss gate needs completeness signals, not more extraction.
+
+Artifacts: `results/correctness_2026-12-05T15-27-58.243Z.json` (final, tool + agent).

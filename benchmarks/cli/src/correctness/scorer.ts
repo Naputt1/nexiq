@@ -1,0 +1,192 @@
+import { asRecord, normalizePath } from "./extract.js";
+import type {
+  AggregateScore,
+  ChainScore,
+  ExtractorKind,
+  Query,
+  ScoredResult,
+  SetScore,
+} from "./types.js";
+
+export function scoreSet(predicted: string[], truth: string[]): SetScore {
+  const predictedSet = new Set(predicted);
+  const truthSet = new Set(truth);
+
+  let tp = 0;
+  for (const item of truthSet) {
+    if (predictedSet.has(item)) tp += 1;
+  }
+  const fp = predictedSet.size - tp;
+  const fn = truthSet.size - tp;
+
+  const precision =
+    predictedSet.size === 0 ? (truthSet.size === 0 ? 1 : 0) : tp / predictedSet.size;
+  const recall = truthSet.size === 0 ? 1 : tp / truthSet.size;
+  const f1 =
+    precision + recall === 0
+      ? 0
+      : (2 * precision * recall) / (precision + recall);
+
+  return { precision, recall, f1, tp, fp, fn };
+}
+
+export function scoreChain(
+  predicted: string[],
+  truth: string[],
+): ChainScore {
+  // A trace question asks for the chain from the target upward. Truth is the
+  // required prefix: a prediction that keeps walking past it (to the app root)
+  // still answers the question, so extra trailing ancestors are not penalized.
+  let prefix = 0;
+  while (prefix < truth.length && predicted[prefix] === truth[prefix]) prefix += 1;
+  const exact = prefix === truth.length;
+  const set = scoreSet(predicted.slice(0, truth.length), truth);
+  const prefixRatio =
+    truth.length === 0
+      ? predicted.length === 0
+        ? 1
+        : 0
+      : prefix / truth.length;
+
+  return { ...set, exact, prefixRatio, f1: exact ? 1 : 0 };
+}
+
+/**
+ * A tool output is "flagged" if it explicitly signals uncertainty or failure.
+ * A partial or empty answer with no flag is a silent miss when recall < 1.
+ */
+export function hasIncompletenessSignal(
+  structured: unknown,
+  kind: ExtractorKind,
+): boolean {
+  if (typeof structured === "string") {
+    return /not found|incomplete|error|unknown|no results|could not/i.test(
+      structured,
+    );
+  }
+  const record = asRecord(structured);
+  if (!record) return false;
+  for (const key of ["error", "hint", "warning", "incomplete", "truncated"]) {
+    if (record[key]) return true;
+  }
+  if (kind === "traceChain" && record.fieldFound === false) return true;
+  return false;
+}
+
+export function toScoredResult(
+  query: Pick<Query, "id" | "class" | "tag" | "extractor">,
+  predicted: string[],
+  truth: string[],
+  structured: unknown,
+): ScoredResult {
+  const score =
+    query.extractor === "traceChain"
+      ? scoreChain(predicted, truth)
+      : scoreSet(predicted, truth);
+  const flagged = hasIncompletenessSignal(structured, query.extractor);
+
+  return {
+    queryId: query.id,
+    class: query.class,
+    tag: query.tag,
+    predicted,
+    truth,
+    precision: score.precision,
+    recall: score.recall,
+    f1: score.f1,
+    silentMiss: score.recall < 1 && !flagged,
+    flagged,
+  };
+}
+
+export function aggregate(scores: ScoredResult[]): AggregateScore {
+  const hard = scores.filter((score) => score.tag !== "direct");
+  const mean = (
+    list: ScoredResult[],
+    key: "f1" | "precision" | "recall",
+  ): number =>
+    list.length === 0
+      ? 0
+      : list.reduce((total, score) => total + score[key], 0) / list.length;
+
+  return {
+    count: scores.length,
+    macroF1: mean(scores, "f1"),
+    macroPrecision: mean(scores, "precision"),
+    macroRecall: mean(scores, "recall"),
+    silentMissRate:
+      scores.length === 0
+        ? 0
+        : scores.filter((score) => score.silentMiss).length / scores.length,
+    hardMacroF1: mean(hard, "f1"),
+  };
+}
+
+export function runScorerSelftest(): void {
+  const assert = (condition: boolean, message: string): void => {
+    if (!condition) throw new Error(`selftest failed: ${message}`);
+  };
+
+  const perfect = scoreSet(["a", "b"], ["a", "b"]);
+  assert(perfect.f1 === 1, "perfect set should score 1");
+
+  const partial = scoreSet(["a"], ["a", "b"]);
+  assert(partial.recall === 0.5, "partial recall");
+  assert(partial.precision === 1, "partial precision");
+
+  const chain = scoreChain(["A@x", "B@y"], ["A@x", "B@y"]);
+  assert(chain.exact && chain.f1 === 1, "exact chain");
+
+  const wrongOrder = scoreChain(["B@y", "A@x"], ["A@x", "B@y"]);
+  assert(!wrongOrder.exact && wrongOrder.f1 === 0, "out-of-order chain fails");
+
+  const longer = scoreChain(["A@x", "B@y", "C@z"], ["A@x", "B@y"]);
+  assert(longer.exact && longer.f1 === 1, "longer chain keeps the required prefix");
+  assert(longer.precision === 1, "extra trailing ancestors are not false positives");
+
+  const silent = hasIncompletenessSignal({ definitions: [] }, "usageFiles");
+  assert(!silent, "clean empty result is a silent miss");
+
+  const flagged = hasIncompletenessSignal({ hint: "symbol not found" }, "usageFiles");
+  assert(flagged, "hint flags incompleteness");
+
+  const agg = aggregate([
+    {
+      queryId: "q1",
+      class: "impact",
+      tag: "direct",
+      predicted: [],
+      truth: [],
+      precision: 1,
+      recall: 1,
+      f1: 1,
+      silentMiss: false,
+      flagged: false,
+    },
+    {
+      queryId: "q2",
+      class: "impact",
+      tag: "alias",
+      predicted: [],
+      truth: ["x"],
+      precision: 0,
+      recall: 0,
+      f1: 0,
+      silentMiss: true,
+      flagged: false,
+    },
+  ]);
+  assert(agg.hardMacroF1 === 0, "hard subset excludes direct");
+  assert(agg.silentMissRate === 0.5, "silent miss rate");
+
+  assert(
+    normalizePath("/src/App.tsx", "/root") === "src/App.tsx",
+    "leading slash is stripped from root-relative paths",
+  );
+  assert(
+    normalizePath("/root/src/App.tsx", "/root") === "src/App.tsx",
+    "corpus-root prefix is stripped",
+  );
+
+  console.log("scorer selftest: OK");
+}
