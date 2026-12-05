@@ -45,23 +45,28 @@ Add the following to your `claude_desktop_config.json`:
 Two different numbers, often conflated:
 
 - **Raw tool output** is ~87% smaller than reading the same files.
-- **In an agent loop**, on a 15-sample head-to-head against a ripgrep-only agent
-  (deepseek-v4.1-flash, temperature 0, two pinned corpora including
-  mattermost-webapp), nexiq measured **−32% tokens and −38% tool calls at equal
-  accuracy** (macro-F1 0.99 both arms).
+- **In an agent loop**, on the final 13-query head-to-head (3 trials per query,
+  39 samples per arm) against a ripgrep-only agent (deepseek-v4.1-flash,
+  temperature 0, two pinned corpora including mattermost-webapp), nexiq
+  measured **−35% tokens and −30% tool calls at equal accuracy** (macro-F1 0.91
+  both arms, 0% silent misses).
 
 The graph does not produce more-correct answers than grep. It produces equally
 correct answers with less context, because the agent stops reading whole files.
-On questions the graph cannot answer, trying it first costs a penalty (worst
-measured +32% tokens), so the skill steers a fallback to grep on empty, error,
-or `completeness: "partial"`.
+On questions the graph cannot answer, trying graph tools first costs a penalty
+(worst measured +61% tokens); the skill therefore steers a quick fallback to
+grep on empty, error, or `completeness: "partial"` answers instead of
+persisting.
 
 ### How we measure
 
 Scoring is exact match against hand-derived ground truth, no LLM judge, with
 pinned corpus commits and pre-registered gates. The full method, per-query
-results, and phase-by-phase trajectory (−5% → −21% → −32% tokens at unchanged
+results, and phase-by-phase trajectory (−5% → −21% → −35% tokens at unchanged
 accuracy) are in [benchmarks/cli/src/correctness/VERDICT.md](./benchmarks/cli/src/correctness/VERDICT.md).
+A third, never-tuned corpus (evergreen, 10 pre-registered queries) validates
+generalization: silent-miss 0%, hard macro-F1 0.89 against a 0.90 gate, with
+the residual traced to a documented semantics question.
 
 Reproduce:
 
