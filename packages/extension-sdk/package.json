@@ -1,6 +1,6 @@
 {
   "name": "@nexiq/extension-sdk",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "SDK for creating nexiq extensions",
   "type": "module",
   "main": "dist/index.js",
