@@ -128,6 +128,18 @@ describe("sqlite var rows fidelity", () => {
             JSON.stringify(graph.files[filePath]),
           );
         }
+
+        // A warm run reads the same file twice; the second read reuses the
+        // row-built tree, and deleting the file invalidates that memo.
+        const firstPath = persistedPaths[0];
+        expect(firstPath).toBeDefined();
+        if (!firstPath) return;
+        const again = db.loadFileResults(firstPath);
+        expect(JSON.stringify(again)).toBe(
+          JSON.stringify(graph.files[firstPath]),
+        );
+        db.deleteFile(firstPath);
+        expect(db.loadFileResults(firstPath)).toBeUndefined();
       } finally {
         db.close();
       }
