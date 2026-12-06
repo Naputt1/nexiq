@@ -107,20 +107,13 @@ describe("sqlite var rows fidelity", () => {
         const persistedPaths = db.getPackageFilePaths();
         expect(persistedPaths.length).toBe(Object.keys(graph.files).length);
 
-        // The blob must not carry the var tree anymore; the test then strips
-        // it defensively so it also covers blobs written before the slimming.
+        // Fast path: the var tree and block scopes stay in the blob.
         const blobs = db.db
           .prepare("SELECT data_json FROM file_blobs")
           .all() as Array<{ data_json: string }>;
         for (const blob of blobs) {
-          expect(blob.data_json).not.toContain('"var":');
+          expect(blob.data_json).toContain('"var":');
         }
-        db.db
-          .prepare(
-            "UPDATE file_blobs SET data_json = json_remove(data_json, '$.var', '$.blockScopes')",
-          )
-          .run();
-
         for (const filePath of persistedPaths) {
           const rehydrated = db.loadFileResults(filePath);
           expect(rehydrated, filePath).toBeDefined();
@@ -129,8 +122,23 @@ describe("sqlite var rows fidelity", () => {
           );
         }
 
-        // A warm run reads the same file twice; the second read reuses the
-        // row-built tree, and deleting the file invalidates that memo.
+        // Fallback path: strip exactly what a pre-var-rows blob would omit
+        // and rebuild the same tree from rows.
+        db.db
+          .prepare(
+            "UPDATE file_blobs SET data_json = json_remove(data_json, '$.var', '$.blockScopes')",
+          )
+          .run();
+        for (const filePath of persistedPaths) {
+          const rehydrated = db.loadFileResults(filePath);
+          expect(rehydrated, filePath).toBeDefined();
+          expect(JSON.stringify(rehydrated), filePath).toBe(
+            JSON.stringify(graph.files[filePath]),
+          );
+        }
+
+        // A warm run can read the same fallback file twice; the second read
+        // reuses the row-built tree, and deleting the file invalidates it.
         const firstPath = persistedPaths[0];
         expect(firstPath).toBeDefined();
         if (!firstPath) return;

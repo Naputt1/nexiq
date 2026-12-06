@@ -385,12 +385,12 @@ export class SqliteDB extends BaseSqliteDB {
     this.varRowsByFile = undefined;
     this.invalidateVarBackfill(file.path);
 
-    // Slim blob: `relations`, `import`, `tsTypes`, `starExports`,
-    // `defaultExport`, `var`, and `blockScopes` have lossless row carriers
-    // (relations/entities/scopes/var_occurrences and files columns). File blobs
-    // omit all of them and loadFileResults backfills the keys, rebuilding the
-    // object in getData() key order. Pre-serialized plain objects keep the
-    // complete payload in the blob itself.
+    // Slim blob: `relations`, `import`, `tsTypes`, `starExports`, and
+    // `defaultExport` have lossless row carriers (relations/entities and files
+    // columns). `var` and `blockScopes` stay in the blob because that is the
+    // fast warm path; their faithful row representation is the fallback used
+    // when a blob omits them. Pre-serialized plain objects keep the complete
+    // payload in the blob itself.
     let dataJson: string;
     if (fileData) {
       const {
@@ -399,8 +399,6 @@ export class SqliteDB extends BaseSqliteDB {
         tsTypes: _tsTypes,
         starExports: _starExports,
         defaultExport: _defaultExport,
-        var: _var,
-        blockScopes: _blockScopes,
         ...blobData
       } = fileData;
       dataJson = JSON.stringify(blobData);
@@ -1469,12 +1467,13 @@ export class SqliteDB extends BaseSqliteDB {
   public loadFileResults(filePath: string): ComponentFile | undefined {
     // Fast path: the blob written alongside the rows. File blobs omit
     // `relations` (the rows are the source of truth), `import`/`tsTypes`
-    // (entities rows), `starExports`/`defaultExport` (files columns) and the
-    // `var` tree with its `blockScopes` metadata (entity + scope rows), so they
-    // are backfilled below, rebuilding the object in getData()'s key order to
-    // stay byte-identical to the in-memory graph path. The checks are
-    // key-driven, so complete blobs from older DBs still return unchanged and
-    // plain-object blobs keep their verbatim payload.
+    // (entities rows), and `starExports`/`defaultExport` (files columns), so
+    // they are backfilled below, rebuilding the object in getData()'s key
+    // order to stay byte-identical to the in-memory graph path. `var` and
+    // `blockScopes` normally come straight from the blob; when a blob omits
+    // them, the same key-driven path rebuilds them from scope/entity/render/
+    // occurrence rows. Complete blobs from older DBs still return unchanged
+    // and plain-object blobs keep their verbatim payload.
     const blob = this.loadFileBlobStmt.get(filePath) as
       | { data_json: string }
       | undefined;
