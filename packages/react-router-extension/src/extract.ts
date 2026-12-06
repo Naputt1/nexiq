@@ -1,4 +1,3 @@
-import * as parser from "@babel/parser";
 import * as t from "@babel/types";
 import type {
   RouteData,
@@ -8,8 +7,20 @@ import type {
 } from "@nexiq/shared";
 import {
   analyzePath,
+  componentNameFromValue,
   computePriority,
+  enclosingEntityName,
+  findJsxAttribute,
+  importedName,
+  isPrefix,
   joinRoutePath,
+  jsxTagName,
+  literalString,
+  nodePosition,
+  objectProperty,
+  parseSource,
+  unwrapExpression,
+  walkAst,
 } from "@nexiq/extension-sdk";
 
 /** A route found in a single source file, before ids and db ids resolve. */
@@ -48,125 +59,6 @@ const DATA_ROUTER_FUNCTIONS = new Set([
   "createHashRouter",
   "useRoutes",
 ]);
-
-function isNode(value: unknown): value is t.Node {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { type?: unknown }).type === "string"
-  );
-}
-
-/** Depth-first walk over every AST child, tracking the ancestor chain. */
-function walk(
-  node: t.Node,
-  ancestors: t.Node[],
-  visit: (node: t.Node, ancestors: t.Node[]) => void,
-): void {
-  visit(node, ancestors);
-  ancestors.push(node);
-  const record = node as unknown as Record<string, unknown>;
-  for (const key of t.VISITOR_KEYS[node.type] ?? []) {
-    const value = record[key];
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (isNode(item)) {
-          walk(item, ancestors, visit);
-        }
-      }
-    } else if (isNode(value)) {
-      walk(value, ancestors, visit);
-    }
-  }
-  ancestors.pop();
-}
-
-/** Unwrap containers/type-only expressions to reach the meaningful node. */
-function unwrapExpression(value: t.Node | null | undefined): t.Node | null {
-  if (!value) {
-    return null;
-  }
-  if (t.isJSXExpressionContainer(value)) {
-    return unwrapExpression(value.expression);
-  }
-  if (
-    t.isParenthesizedExpression(value) ||
-    t.isTSAsExpression(value) ||
-    t.isTSSatisfiesExpression(value)
-  ) {
-    return unwrapExpression(value.expression);
-  }
-  return value;
-}
-
-function literalString(value: t.Node | null): string | null {
-  const node = unwrapExpression(value);
-  if (!node) {
-    return null;
-  }
-  if (t.isStringLiteral(node)) {
-    return node.value;
-  }
-  if (t.isTemplateLiteral(node) && node.expressions.length === 0) {
-    return node.quasis[0]?.value.cooked ?? null;
-  }
-  return null;
-}
-
-function propertyName(key: t.Node): string | null {
-  if (t.isIdentifier(key)) {
-    return key.name;
-  }
-  if (t.isStringLiteral(key)) {
-    return key.value;
-  }
-  return null;
-}
-
-function objectProperty(node: t.ObjectExpression, name: string): t.Node | null {
-  for (const property of node.properties) {
-    if (t.isObjectProperty(property) && propertyName(property.key) === name) {
-      return property.value;
-    }
-  }
-  return null;
-}
-
-function findJsxAttribute(
-  node: t.JSXOpeningElement,
-  name: string,
-): t.JSXAttribute | null {
-  for (const attribute of node.attributes) {
-    if (t.isJSXAttribute(attribute) && attribute.name.name === name) {
-      return attribute;
-    }
-  }
-  return null;
-}
-
-function jsxTagName(node: t.JSXOpeningElement["name"]): string | null {
-  if (t.isJSXIdentifier(node)) {
-    return node.name;
-  }
-  if (t.isJSXMemberExpression(node)) {
-    return `${jsxTagName(node.object) ?? ""}.${node.property.name}`;
-  }
-  return null;
-}
-
-function componentNameFromValue(value: t.Node | null): string | null {
-  const node = unwrapExpression(value);
-  if (!node) {
-    return null;
-  }
-  if (t.isJSXElement(node)) {
-    return jsxTagName(node.openingElement.name);
-  }
-  if (t.isIdentifier(node)) {
-    return node.name;
-  }
-  return null;
-}
 
 function pathPatternFromValue(value: t.Node | null): string | null {
   const node = unwrapExpression(value);
@@ -366,30 +258,6 @@ function extractRouteObjects(
   }
 }
 
-function enclosingEntityName(ancestors: readonly t.Node[]): string | null {
-  for (let index = ancestors.length - 1; index >= 0; index -= 1) {
-    const node = ancestors[index];
-    if (!node || !t.isFunction(node)) {
-      continue;
-    }
-    if (t.isFunctionDeclaration(node)) {
-      return node.id?.name ?? null;
-    }
-    if (t.isClassMethod(node) || t.isObjectMethod(node)) {
-      return propertyName(node.key);
-    }
-    const parent = ancestors[index - 1];
-    if (parent && t.isVariableDeclarator(parent) && t.isIdentifier(parent.id)) {
-      return parent.id.name;
-    }
-    if (parent && t.isObjectProperty(parent)) {
-      return propertyName(parent.key);
-    }
-    return t.isFunctionExpression(node) ? (node.id?.name ?? null) : null;
-  }
-  return null;
-}
-
 function addLink(
   links: ExtractedLink[],
   pathPattern: string | null,
@@ -400,9 +268,8 @@ function addLink(
   links.push({
     pathPattern,
     linkType,
-    line: node.loc?.start.line ?? 0,
-    column: node.loc?.start.column ?? 0,
-    entityName: enclosingEntityName(ancestors),
+    ...nodePosition(node),
+    entityName: enclosingEntityName(ancestors, { walkPastAnonymous: false }),
   });
 }
 
@@ -410,18 +277,6 @@ interface NavigateBinding {
   name: string;
   /** Ancestor chain where the binding is declared (scope chain). */
   scope: t.Node[];
-}
-
-function isPrefix(prefix: readonly t.Node[], chain: readonly t.Node[]): boolean {
-  if (prefix.length > chain.length) {
-    return false;
-  }
-  for (let index = 0; index < prefix.length; index += 1) {
-    if (prefix[index] !== chain[index]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function isTruthyIndex(attribute: t.JSXAttribute): boolean {
@@ -432,31 +287,13 @@ function isTruthyIndex(attribute: t.JSXAttribute): boolean {
   return t.isBooleanLiteral(node) && node.value;
 }
 
-function importedName(
-  node: t.ImportSpecifier["imported"],
-): string | null {
-  if (t.isIdentifier(node)) {
-    return node.name;
-  }
-  if (t.isStringLiteral(node)) {
-    return node.value;
-  }
-  return null;
-}
-
 /**
  * Parse one source file and extract every route declaration and navigation
  * link it contains. Returns null when the source cannot be parsed at all.
  */
 export function extractSource(code: string): ExtractedSource | null {
-  let ast: t.File;
-  try {
-    ast = parser.parse(code, {
-      sourceType: "module",
-      plugins: ["typescript", "jsx"],
-      errorRecovery: true,
-    });
-  } catch {
+  const ast = parseSource(code);
+  if (!ast) {
     return null;
   }
 
@@ -466,7 +303,7 @@ export function extractSource(code: string): ExtractedSource | null {
   const navigateHookNames = new Set<string>(["useNavigate"]);
   const navigateBindings: NavigateBinding[] = [];
 
-  walk(ast, [], (node, ancestors) => {
+  walkAst(ast, [], (node, ancestors) => {
     if (t.isImportDeclaration(node)) {
       if (!node.source.value.startsWith("react-router")) {
         return;
@@ -505,7 +342,7 @@ export function extractSource(code: string): ExtractedSource | null {
     }
   });
 
-  walk(ast, [], (node, ancestors) => {
+  walkAst(ast, [], (node, ancestors) => {
     if (t.isJSXElement(node)) {
       const tag = jsxTagName(node.openingElement.name);
       if (tag === "Routes") {

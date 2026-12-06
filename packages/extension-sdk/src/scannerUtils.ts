@@ -1,3 +1,5 @@
+import * as parser from "@babel/parser";
+import * as t from "@babel/types";
 import fs from "node:fs";
 import path from "node:path";
 import type { Database } from "better-sqlite3";
@@ -505,5 +507,255 @@ export function createGetRoutesTool(description: string): MCPTool {
         link_total: routeLinks.length,
       };
     },
+  };
+}
+
+/**
+ * Babel AST plumbing shared by the route scanner extensions. These helpers are
+ * framework-agnostic; which JSX elements and import sources count as routes or
+ * links stays with each scanner.
+ */
+
+/** Type-narrowing check for entries of `VISITOR_KEYS` arrays. */
+function isNode(value: unknown): value is t.Node {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+  );
+}
+
+/** Visitor invoked for every node with the chain of its ancestors. */
+export type AstVisitor = (node: t.Node, ancestors: t.Node[]) => void;
+
+/**
+ * Depth-first walk over every AST child, tracking the ancestor chain. The
+ * `ancestors` array is mutated while walking and always excludes the visited
+ * node itself.
+ */
+export function walkAst(
+  node: t.Node,
+  ancestors: t.Node[],
+  visit: AstVisitor,
+): void {
+  visit(node, ancestors);
+  ancestors.push(node);
+  const record = node as unknown as Record<string, unknown>;
+  for (const key of t.VISITOR_KEYS[node.type] ?? []) {
+    const value = record[key];
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (isNode(item)) {
+          walkAst(item, ancestors, visit);
+        }
+      }
+    } else if (isNode(value)) {
+      walkAst(value, ancestors, visit);
+    }
+  }
+  ancestors.pop();
+}
+
+/** Parse options shared by all route scanner extensions. */
+export function parseSource(code: string): t.File | null {
+  try {
+    return parser.parse(code, {
+      sourceType: "module",
+      plugins: ["typescript", "jsx"],
+      errorRecovery: true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Unwrap containers/type-only expressions to reach the meaningful node. */
+export function unwrapExpression(
+  value: t.Node | null | undefined,
+): t.Node | null {
+  let current = value ?? null;
+  while (
+    current !== null &&
+    (t.isJSXExpressionContainer(current) ||
+      t.isParenthesizedExpression(current) ||
+      t.isTSAsExpression(current) ||
+      t.isTSSatisfiesExpression(current) ||
+      t.isTSNonNullExpression(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+}
+
+/**
+ * String value of a literal expression: string literals and template literals
+ * without interpolation. Anything dynamic resolves to null.
+ */
+export function literalString(node: t.Node | null | undefined): string | null {
+  const unwrapped = unwrapExpression(node);
+  if (!unwrapped) {
+    return null;
+  }
+  if (t.isStringLiteral(unwrapped)) {
+    return unwrapped.value;
+  }
+  if (t.isTemplateLiteral(unwrapped) && unwrapped.expressions.length === 0) {
+    return unwrapped.quasis[0]?.value.cooked ?? null;
+  }
+  return null;
+}
+
+/** Name of an object property key: identifiers and string literals only. */
+export function propertyName(key: t.Node): string | null {
+  if (t.isIdentifier(key)) {
+    return key.name;
+  }
+  if (t.isStringLiteral(key)) {
+    return key.value;
+  }
+  return null;
+}
+
+/** Value of the object property with the given key name, or null. */
+export function objectProperty(
+  node: t.ObjectExpression,
+  name: string,
+): t.Node | null {
+  for (const property of node.properties) {
+    if (t.isObjectProperty(property) && propertyName(property.key) === name) {
+      return property.value;
+    }
+  }
+  return null;
+}
+
+/** The named JSX attribute of an opening element, or null. */
+export function findJsxAttribute(
+  node: t.JSXOpeningElement,
+  name: string,
+): t.JSXAttribute | null {
+  for (const attribute of node.attributes) {
+    if (t.isJSXAttribute(attribute) && attribute.name.name === name) {
+      return attribute;
+    }
+  }
+  return null;
+}
+
+/** Tag name of a JSX element name node: `Link`, `Link.Button`, `ns:Link`. */
+export function jsxTagName(node: t.JSXOpeningElement["name"]): string | null {
+  if (t.isJSXIdentifier(node)) {
+    return node.name;
+  }
+  if (t.isJSXMemberExpression(node)) {
+    return `${jsxTagName(node.object) ?? ""}.${node.property.name}`;
+  }
+  if (t.isJSXNamespacedName(node)) {
+    return `${node.namespace.name}:${node.name.name}`;
+  }
+  return null;
+}
+
+/**
+ * Component name from a JSX `element`/`component` prop value: the tag name of
+ * a JSX element or the name of an identifier; null otherwise.
+ */
+export function componentNameFromValue(value: t.Node | null): string | null {
+  const node = unwrapExpression(value);
+  if (!node) {
+    return null;
+  }
+  if (t.isJSXElement(node)) {
+    return jsxTagName(node.openingElement.name);
+  }
+  if (t.isIdentifier(node)) {
+    return node.name;
+  }
+  return null;
+}
+
+/**
+ * Name of the nearest enclosing named function (declaration, or a variable or
+ * property the function is assigned to), so links inside anonymous callbacks
+ * still attribute to their component. Returns null when no such ancestor
+ * exists. By default the walk continues past anonymous functions to the
+ * enclosing named entity; with `walkPastAnonymous: false` it stops there and
+ * returns null instead.
+ */
+export function enclosingEntityName(
+  ancestors: readonly t.Node[],
+  options: { walkPastAnonymous?: boolean } = {},
+): string | null {
+  for (let index = ancestors.length - 1; index >= 0; index -= 1) {
+    const node = ancestors[index];
+    if (!node || !t.isFunction(node)) {
+      continue;
+    }
+    if (t.isFunctionDeclaration(node)) {
+      return node.id?.name ?? null;
+    }
+    if (t.isClassMethod(node) || t.isObjectMethod(node)) {
+      return propertyName(node.key);
+    }
+    const parent = ancestors[index - 1];
+    if (parent && t.isVariableDeclarator(parent) && t.isIdentifier(parent.id)) {
+      return parent.id.name;
+    }
+    if (parent && t.isObjectProperty(parent)) {
+      return propertyName(parent.key);
+    }
+    if (t.isFunctionExpression(node)) {
+      return node.id?.name ?? null;
+    }
+    if (options.walkPastAnonymous === false) {
+      return null;
+    }
+    // Anonymous arrow/callback: keep walking to the enclosing named entity.
+  }
+  return null;
+}
+
+/**
+ * True when `prefix` is a prefix of the ancestor `chain` (by identity), used
+ * to scope-track a binding declared in an enclosing scope.
+ */
+export function isPrefix(
+  prefix: readonly t.Node[],
+  chain: readonly t.Node[],
+): boolean {
+  if (prefix.length > chain.length) {
+    return false;
+  }
+  for (let index = 0; index < prefix.length; index += 1) {
+    if (prefix[index] !== chain[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Name a specifier imports: identifiers and string aliases only. */
+export function importedName(
+  node: t.ImportSpecifier["imported"],
+): string | null {
+  if (t.isIdentifier(node)) {
+    return node.name;
+  }
+  if (t.isStringLiteral(node)) {
+    return node.value;
+  }
+  return null;
+}
+
+/** Start position of a node, defaulting to line/column 0 when unknown. */
+export interface NodePosition {
+  line: number;
+  column: number;
+}
+
+export function nodePosition(node: t.Node): NodePosition {
+  return {
+    line: node.loc?.start.line ?? 0,
+    column: node.loc?.start.column ?? 0,
   };
 }

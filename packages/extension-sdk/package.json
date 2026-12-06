@@ -30,11 +30,15 @@
     "typecheck": "tsc --noEmit"
   },
   "peerDependencies": {
+    "@babel/parser": "^7.29.2",
+    "@babel/types": "^7.29.0",
     "@nexiq/shared": "workspace:*",
     "better-sqlite3": "^12.8.0",
     "react": "^18.0.0 || ^19.0.0"
   },
   "devDependencies": {
+    "@babel/parser": "^7.29.2",
+    "@babel/types": "^7.29.0",
     "@nexiq/shared": "workspace:*",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^25.5.0",
