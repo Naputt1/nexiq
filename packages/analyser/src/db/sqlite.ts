@@ -126,6 +126,10 @@ export class SqliteDB extends BaseSqliteDB {
   private insertParentRelationStmt!: Database.Statement;
   private insertRelationStmt!: Database.Statement;
   private insertFileRunStatusStmt!: Database.Statement;
+  private insertFileBlobStmt!: Database.Statement;
+  private loadFileBlobStmt!: Database.Statement;
+  private selectFilePathsStmt!: Database.Statement;
+  private deleteFileBlobStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
 
   private initStatements() {
@@ -198,6 +202,19 @@ export class SqliteDB extends BaseSqliteDB {
       VALUES (@id, @run_id, @package_id, @file_path, @status, @started_at, @finished_at, @attempt, @file_hash, @fingerprint)
     `);
 
+    // One prepared statement per concern so bulk per-file reads in the
+    // workspace merge pass never re-prepare per file.
+    this.insertFileBlobStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO file_blobs (path, data_json) VALUES (?, ?)",
+    );
+    this.loadFileBlobStmt = this.db.prepare(
+      "SELECT data_json FROM file_blobs WHERE path = ?",
+    );
+    this.selectFilePathsStmt = this.db.prepare("SELECT path FROM files");
+    this.deleteFileBlobStmt = this.db.prepare(
+      "DELETE FROM file_blobs WHERE path = ?",
+    );
+
     this.saveFileResultsTransaction = this.db.transaction(
       (data: FileResultWithPackage | File) => {
         this.writeSingleFileResult(data);
@@ -241,6 +258,13 @@ export class SqliteDB extends BaseSqliteDB {
     };
     file.toDBRow(batch);
     this.processBatch(fileId, batch);
+
+    // Lossless blob: for live File instances this is exactly the getData()
+    // JSON the in-memory graph path returns, so rehydration is byte-identical.
+    // For pre-serialized plain objects the object itself is the blob.
+    const dataJson =
+      data instanceof File ? JSON.stringify(file.getData()) : JSON.stringify(data);
+    this.insertFileBlobStmt.run(file.path, dataJson);
   }
 
   private initSchema() {
@@ -249,7 +273,7 @@ export class SqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 8;
+    const targetVersion = 9;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -261,6 +285,7 @@ export class SqliteDB extends BaseSqliteDB {
         DROP TABLE IF EXISTS scopes;
         DROP TABLE IF EXISTS entities;
         DROP TABLE IF EXISTS files;
+        DROP TABLE IF EXISTS file_blobs;
         DROP TABLE IF EXISTS package_dependencies;
         DROP TABLE IF EXISTS packages;
         DROP TABLE IF EXISTS resolve_errors;
@@ -309,6 +334,15 @@ export class SqliteDB extends BaseSqliteDB {
         star_exports_json TEXT,
         entry_point TEXT,
         FOREIGN KEY (package_id) REFERENCES packages (id) ON DELETE SET NULL
+      );
+
+      -- Lossless per-file rehydration source: the exact getData() JSON that
+      -- produced the rows. The row tables serve relational consumers; the
+      -- blob serves the workspace merge stream (Commit C of the memory
+      -- architecture plan) and file-cache rehydration.
+      CREATE TABLE IF NOT EXISTS file_blobs (
+        path TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS analysis_runs (
@@ -710,6 +744,7 @@ export class SqliteDB extends BaseSqliteDB {
     if (file) {
       this.db.prepare("DELETE FROM files WHERE id = ?").run(file.id);
     }
+    this.deleteFileBlobStmt.run(filePath);
   }
 
   /**
@@ -731,11 +766,25 @@ export class SqliteDB extends BaseSqliteDB {
     const stale = allFilePaths.filter((p) => !activePaths.has(p));
     if (stale.length > 0) {
       purge(stale);
+      for (const stalePath of stale) {
+        this.deleteFileBlobStmt.run(stalePath);
+      }
     }
   }
 
   public saveFileResults(fileData: FileResultWithPackage | File) {
     this.saveFileResultsTransaction(fileData);
+  }
+
+  /**
+   * File paths currently persisted in this db (the `files` table), in rowid
+   * order. Cheap enough to call for a whole package: it drives the canonical
+   * path map of the workspace merge without loading any file content.
+   */
+  public getPackageFilePaths(): string[] {
+    return (this.selectFilePathsStmt.all() as { path: string }[]).map(
+      (row) => row.path,
+    );
   }
 
   private processBatch(fileId: number, batch: DBBatch) {
@@ -826,6 +875,16 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   public loadFileResults(filePath: string): ComponentFile | undefined {
+    // Fast path: the lossless blob written alongside the rows. Byte-identical
+    // to the in-memory getData() form, so workspace rehydration and file-cache
+    // reuse never go through the lossy row reconstruction below.
+    const blob = this.loadFileBlobStmt.get(filePath) as
+      | { data_json: string }
+      | undefined;
+    if (blob?.data_json) {
+      return JSON.parse(blob.data_json) as ComponentFile;
+    }
+
     const fileRow = this.getFileByPath(filePath);
     if (!fileRow) return undefined;
 

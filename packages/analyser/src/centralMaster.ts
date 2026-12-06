@@ -30,6 +30,24 @@ import type {
 import { WorkspaceSqliteDB } from "./workspaceSqlite.ts";
 import { resolvePath } from "./utils/path.ts";
 
+/**
+ * A package summary retained between the analysis phase and the streaming
+ * merge. `graph.files` is dropped after the workspace DB consumed the summary
+ * (persist mode): the per-package sqlite is then the source of truth, so
+ * files are optional here while the rest of the graph shape is unchanged.
+ */
+type WorkspaceSummaryGraph = {
+  src: string;
+  edges: DataEdge[];
+  files?: Record<string, ComponentFile> | undefined;
+  resolve: ComponentDBResolve[];
+};
+
+type WorkspaceSummary = Omit<PackageAnalysisSummary, "dbPath" | "graph"> & {
+  dbPath: string;
+  graph: WorkspaceSummaryGraph;
+};
+
 function getWorkspaceRunId(rootDir: string) {
   return `workspace:${rootDir.replace(/[^a-zA-Z0-9_-]/g, "_")}:${Date.now()}`;
 }
@@ -244,22 +262,9 @@ function resolveImportAgainstExports(
   };
 }
 
-function cloneFile(file: ComponentFile): ComponentFile {
-  if (process.env.MODE !== "test") {
-    return file;
-  }
-  return JSON.parse(JSON.stringify(file)) as ComponentFile;
-}
-
 type StringReplacement = {
   from: string;
   to: string;
-};
-
-type PackageGraphRemapContext = {
-  canonicalPathByFile: Map<string, string>;
-  globalIdMap: Map<string, string>;
-  fileReplacementsByPath: Map<string, StringReplacement[]>;
 };
 
 type CanonicalImportResolution = {
@@ -400,15 +405,40 @@ function collectFileLocalGraphIds(file: ComponentFile) {
   return ids;
 }
 
-function buildPackageGraphRemapContext(
+type PackageGraphRemapContext = {
+  canonicalPathByFile: Map<string, string>;
+  globalIdMap: Map<string, string>;
+  fileReplacementsByPath: Map<string, StringReplacement[]>;
+  ambiguousGlobalIds: Set<string>;
+};
+
+function createPackageGraphRemapContext(): PackageGraphRemapContext {
+  return {
+    canonicalPathByFile: new Map(),
+    globalIdMap: new Map(),
+    fileReplacementsByPath: new Map(),
+    ambiguousGlobalIds: new Set(),
+  };
+}
+
+/**
+ * Folds one file into a package's remap context. Incremental so the workspace
+ * merge can build the context while streaming files from sqlite one at a
+ * time (each file read from sqlite exactly once per run).
+ */
+function addFileToPackageGraphRemapContext(
   workspaceRoot: string,
   packageDir: string,
-  summary: PackageAnalysisSummary,
-): PackageGraphRemapContext {
-  const canonicalPathByFile = new Map<string, string>();
-  const fileReplacementsByPath = new Map<string, StringReplacement[]>();
-  const globalIdMap = new Map<string, string>();
-  const ambiguousGlobalIds = new Set<string>();
+  packageId: string,
+  remapContext: PackageGraphRemapContext,
+  file: ComponentFile,
+) {
+  const {
+    canonicalPathByFile,
+    globalIdMap,
+    fileReplacementsByPath,
+    ambiguousGlobalIds,
+  } = remapContext;
 
   const addGlobalId = (oldId: string, newId: string) => {
     if (ambiguousGlobalIds.has(oldId)) {
@@ -427,43 +457,54 @@ function buildPackageGraphRemapContext(
 
   const isTest = process.env.MODE === "test";
 
-  for (const file of Object.values(summary.graph.files)) {
-    const canonicalPath = toRootRelativePath(
+  const canonicalPath = toRootRelativePath(
+    workspaceRoot,
+    packageDir,
+    file.path,
+  );
+  canonicalPathByFile.set(file.path, canonicalPath);
+
+  if (isTest) {
+    const fileLocalIds = collectFileLocalGraphIds(file);
+    const replacements = new Map<string, string>();
+    replacements.set(file.path, canonicalPath);
+    addGlobalId(file.path, canonicalPath);
+
+    for (const oldId of fileLocalIds) {
+      const qualifiedId = qualifyGraphId(packageId, oldId);
+      replacements.set(oldId, qualifiedId);
+      addGlobalId(oldId, qualifiedId);
+    }
+
+    fileReplacementsByPath.set(
+      file.path,
+      sortReplacements(
+        Array.from(replacements.entries()).map(([from, to]) => ({
+          from,
+          to,
+        })),
+      ),
+    );
+  }
+}
+
+function buildPackageGraphRemapContext(
+  workspaceRoot: string,
+  packageDir: string,
+  packageId: string,
+  files: Iterable<ComponentFile>,
+): PackageGraphRemapContext {
+  const remapContext = createPackageGraphRemapContext();
+  for (const file of files) {
+    addFileToPackageGraphRemapContext(
       workspaceRoot,
       packageDir,
-      file.path,
+      packageId,
+      remapContext,
+      file,
     );
-    canonicalPathByFile.set(file.path, canonicalPath);
-
-    if (isTest) {
-      const fileLocalIds = collectFileLocalGraphIds(file);
-      const replacements = new Map<string, string>();
-      replacements.set(file.path, canonicalPath);
-      addGlobalId(file.path, canonicalPath);
-
-      for (const oldId of fileLocalIds) {
-        const qualifiedId = qualifyGraphId(summary.packageId, oldId);
-        replacements.set(oldId, qualifiedId);
-        addGlobalId(oldId, qualifiedId);
-      }
-
-      fileReplacementsByPath.set(
-        file.path,
-        sortReplacements(
-          Array.from(replacements.entries()).map(([from, to]) => ({
-            from,
-            to,
-          })),
-        ),
-      );
-    }
   }
-
-  return {
-    canonicalPathByFile,
-    globalIdMap,
-    fileReplacementsByPath,
-  };
+  return remapContext;
 }
 
 function remapResolveTask(
@@ -1045,75 +1086,6 @@ export class CentralMaster {
     }
   }
 
-  private mergePackageGraphs(
-    summaries: PackageAnalysisSummary[],
-    packageDirById: Map<string, string>,
-  ) {
-    const merged: JsonData = {
-      src: this.srcDir,
-      files: {},
-      edges: [],
-      resolve: [],
-    };
-
-    const isTest = process.env.MODE === "test";
-
-    for (const summary of summaries) {
-      const packageDir =
-        packageDirById.get(summary.packageId) || summary.srcDir;
-      const remapContext = buildPackageGraphRemapContext(
-        this.srcDir,
-        packageDir,
-        summary,
-      );
-
-      for (const file of Object.values(summary.graph.files)) {
-        const mergedKey =
-          remapContext.canonicalPathByFile.get(file.path) || file.path;
-
-        if (isTest) {
-          const globalReplacements = sortReplacements(
-            Array.from(remapContext.globalIdMap.entries()).map(
-              ([from, to]) => ({
-                from,
-                to,
-              }),
-            ),
-          );
-          const fileReplacements =
-            remapContext.fileReplacementsByPath.get(file.path) || [];
-
-          merged.files[mergedKey] = remapJsonValue(cloneFile(file), [
-            ...fileReplacements,
-            ...globalReplacements,
-          ]);
-        } else {
-          merged.files[mergedKey] = file;
-        }
-      }
-
-      if (isTest) {
-        merged.edges.push(
-          ...summary.graph.edges.map((edge) => ({
-            ...edge,
-            from: remapContext.globalIdMap.get(edge.from) || edge.from,
-            to: remapContext.globalIdMap.get(edge.to) || edge.to,
-          })),
-        );
-        merged.resolve.push(
-          ...summary.graph.resolve.map((task) =>
-            remapResolveTask(task, remapContext),
-          ),
-        );
-      } else {
-        merged.edges.push(...summary.graph.edges);
-        merged.resolve.push(...summary.graph.resolve);
-      }
-    }
-
-    return merged;
-  }
-
   public async analyzeWorkspace(): Promise<JsonData> {
     const rootDir = resolvePath(this.srcDir).replace(/[/\\]$/, "");
     const discoveredPackages = (
@@ -1197,7 +1169,7 @@ export class CentralMaster {
     const persist = this.options.persist !== false;
     const workspaceDb = persist ? new WorkspaceSqliteDB(centralDbPath) : null;
     const runId = getWorkspaceRunId(rootDir);
-    const summaries: (PackageAnalysisSummary & { dbPath: string })[] = [];
+    const summaries: WorkspaceSummary[] = [];
     const packageDirById = new Map<string, string>();
     const packageByName = new Map<
       string,
@@ -1206,6 +1178,12 @@ export class CentralMaster {
         handoff: WorkspaceAnalysisHandoff;
         srcDir: string;
         remapContext?: PackageGraphRemapContext;
+        /** Test mode: the package's files read once from sqlite, held until the merge pass consumes them. */
+        parsedFiles?: ComponentFile[] | undefined;
+        /** File paths of the package (from its per-package db, or the in-memory graph). */
+        filePaths?: string[] | undefined;
+        /** True when graph.files were dropped after persist and the merge pass rehydrates from sqlite. */
+        rehydrated: boolean;
       }
     >();
     const workspaceScopes = getWorkspaceScopes(packages.map((pkg) => pkg.name));
@@ -1256,118 +1234,223 @@ export class CentralMaster {
               dbPath,
             });
             packageDirById.set(summary.packageId, pkg.path);
-            packageByName.set(summary.packageName, {
+            const binding = {
               packageId: summary.packageId,
               handoff: summary.workspaceHandoff,
               srcDir: pkg.path,
+              rehydrated: false,
+            };
+            packageByName.set(summary.packageName, binding);
+
+            // Consume the summary for the workspace DB right here, inside the
+            // concurrency callback: every statement below is synchronous, so
+            // concurrent callbacks cannot interleave inside the transaction.
+            // This lets the serialized file graph be dropped immediately after
+            // persist instead of holding all packages' graphs until a
+            // sequential workspaceDb phase ran (the previous order).
+            withPhase(this.onPhase, "workspaceDb", () => {
+              const workspacePackage: WorkspacePackageRow = {
+                package_id: summary.packageId,
+                name: summary.packageName,
+                path: pkg.path,
+                db_path: dbPath,
+                version: null,
+              };
+              if (pkg.version) {
+                workspacePackage.version = pkg.version;
+              }
+
+              if (workspaceDb) {
+                try {
+                  workspaceDb.db.transaction(() => {
+                    workspaceDb.upsertWorkspacePackage(workspacePackage);
+                    workspaceDb.clearPackageDependencies(summary.packageId);
+                    for (const dep of summary.workspaceHandoff.dependencies) {
+                      workspaceDb.insertPackageDependency({
+                        package_id: summary.packageId,
+                        dependency_name: dep.name,
+                        dependency_version: dep.version,
+                        is_dev: dep.isDev,
+                      });
+                    }
+                  })();
+                } catch (err: unknown) {
+                  console.error(
+                    `Error updating workspace DB for package ${summary.packageId}:`,
+                    err,
+                  );
+                  throw err;
+                }
+              }
+
+              workspaceDb?.insertPackageRunSummary({
+                id: `${runId}:${summary.packageId}`,
+                workspace_run_id: runId,
+                package_id: summary.packageId,
+                analysis_run_id: summary.runId,
+                status:
+                  summary.filesFailed > 0 || summary.resolveErrors > 0
+                    ? "completed_with_errors"
+                    : "completed",
+                files_total: summary.filesTotal,
+                files_succeeded: summary.filesSucceeded,
+                files_failed: summary.filesFailed,
+                resolve_errors: summary.resolveErrors,
+              });
+
+              for (const pkgExport of summary.workspaceHandoff.exports) {
+                workspaceDb?.insertPackageExport({
+                  id: `${runId}:${pkgExport.packageId}:${pkgExport.filePath}:${pkgExport.exportName}:${pkgExport.exportType}`,
+                  run_id: runId,
+                  package_id: pkgExport.packageId,
+                  package_name: pkgExport.packageName,
+                  file_path: pkgExport.filePath,
+                  export_name: pkgExport.exportName,
+                  export_type: pkgExport.exportType,
+                  export_kind: pkgExport.exportKind,
+                  export_id: pkgExport.exportId,
+                  is_default: pkgExport.isDefault,
+                });
+              }
+
+              for (const externalImport of summary.workspaceHandoff.externalImports) {
+                workspaceDb?.insertDeferredExternalImport({
+                  id: `${runId}:${externalImport.packageId}:${externalImport.filePath}:${externalImport.localName}:${externalImport.sourceModule}`,
+                  run_id: runId,
+                  package_id: externalImport.packageId,
+                  package_name: externalImport.packageName,
+                  file_path: externalImport.filePath,
+                  source_module: externalImport.sourceModule,
+                  source_package_name: externalImport.sourcePackageName,
+                  source_subpath: externalImport.sourceSubpath,
+                  local_name: externalImport.localName,
+                  imported_name: externalImport.importedName,
+                  import_type: externalImport.importType,
+                  import_kind: externalImport.importKind,
+                });
+              }
             });
+
+            // Drop-as-consumed: the per-package sqlite (schema v9 file_blobs)
+            // is now the source of truth for this package's files, so the
+            // serialized copy is fully reconstructible and must not be
+            // retained. With persist=false the graph copy IS the truth and
+            // stays.
+            if (persist && summary.graph.files) {
+              (summary.graph as WorkspaceSummary["graph"]).files = undefined;
+              binding.rehydrated = true;
+            }
           } finally {
             sqlite?.close();
           }
         });
       });
 
-      // Sequential database updates to avoid better-sqlite3 transaction conflicts
-      withPhase(this.onPhase, "workspaceDb", () => {
-      for (const summary of summaries) {
-        const pkgPath = packageDirById.get(summary.packageId)!;
-        const workspacePackage: WorkspacePackageRow = {
-          package_id: summary.packageId,
-          name: summary.packageName,
-          path: pkgPath,
-          db_path: summary.dbPath,
-          version: null,
-        };
-        const originalPkg = packages.find((p) => p.path === pkgPath);
-        if (originalPkg?.version) {
-          workspacePackage.version = originalPkg.version;
-        }
+      // Package-local edges and resolve tasks: pushed in summaries order so
+      // the merged arrays keep the same relative order as the pre-restructure
+      // mergePackageGraphs (package-local content first, then cross-package
+      // import edges/errors from the deferred-import pass, then per-file
+      // type errors and usage edges from the streaming merge).
+      const merged: JsonData = {
+        src: this.srcDir,
+        files: {},
+        edges: [],
+        resolve: [],
+      };
+      const isTest = process.env.MODE === "test";
 
-        if (workspaceDb) {
-          try {
-            workspaceDb.db.transaction(() => {
-              workspaceDb.upsertWorkspacePackage(workspacePackage);
-              workspaceDb.clearPackageDependencies(summary.packageId);
-              for (const dep of summary.workspaceHandoff.dependencies) {
-                workspaceDb.insertPackageDependency({
-                  package_id: summary.packageId,
-                  dependency_name: dep.name,
-                  dependency_version: dep.version,
-                  is_dev: dep.isDev,
-                });
-              }
-            })();
-          } catch (err: unknown) {
-            console.error(
-              `Error updating workspace DB for package ${summary.packageId}:`,
-              err,
+      withPhase(this.onPhase, "merge", () => {
+        for (const summary of summaries) {
+          const pkg = packageByName.get(summary.packageName);
+          const remapContext = pkg?.remapContext;
+          if (isTest && remapContext) {
+            merged.edges.push(
+              ...summary.graph.edges.map((edge) => ({
+                ...edge,
+                from: remapContext.globalIdMap.get(edge.from) || edge.from,
+                to: remapContext.globalIdMap.get(edge.to) || edge.to,
+              })),
             );
-            throw err;
+            merged.resolve.push(
+              ...summary.graph.resolve.map((task) =>
+                remapResolveTask(task, remapContext),
+              ),
+            );
+          } else {
+            merged.edges.push(...summary.graph.edges);
+            merged.resolve.push(...summary.graph.resolve);
           }
         }
-
-        workspaceDb?.insertPackageRunSummary({
-          id: `${runId}:${summary.packageId}`,
-          workspace_run_id: runId,
-          package_id: summary.packageId,
-          analysis_run_id: summary.runId,
-          status:
-            summary.filesFailed > 0 || summary.resolveErrors > 0
-              ? "completed_with_errors"
-              : "completed",
-          files_total: summary.filesTotal,
-          files_succeeded: summary.filesSucceeded,
-          files_failed: summary.filesFailed,
-          resolve_errors: summary.resolveErrors,
-        });
-
-        for (const pkgExport of summary.workspaceHandoff.exports) {
-          workspaceDb?.insertPackageExport({
-            id: `${runId}:${pkgExport.packageId}:${pkgExport.filePath}:${pkgExport.exportName}:${pkgExport.exportType}`,
-            run_id: runId,
-            package_id: pkgExport.packageId,
-            package_name: pkgExport.packageName,
-            file_path: pkgExport.filePath,
-            export_name: pkgExport.exportName,
-            export_type: pkgExport.exportType,
-            export_kind: pkgExport.exportKind,
-            export_id: pkgExport.exportId,
-            is_default: pkgExport.isDefault,
-          });
-        }
-
-        for (const externalImport of summary.workspaceHandoff.externalImports) {
-          workspaceDb?.insertDeferredExternalImport({
-            id: `${runId}:${externalImport.packageId}:${externalImport.filePath}:${externalImport.localName}:${externalImport.sourceModule}`,
-            run_id: runId,
-            package_id: externalImport.packageId,
-            package_name: externalImport.packageName,
-            file_path: externalImport.filePath,
-            source_module: externalImport.sourceModule,
-            source_package_name: externalImport.sourcePackageName,
-            source_subpath: externalImport.sourceSubpath,
-            local_name: externalImport.localName,
-            imported_name: externalImport.importedName,
-            import_type: externalImport.importType,
-            import_kind: externalImport.importKind,
-          });
-        }
-      }
       });
 
-      const merged = withPhase(this.onPhase, "merge", () =>
-        this.mergePackageGraphs(summaries, packageDirById),
-      );
+      // Remap contexts + merge stream sources, built from the packages'
+      // per-package sqlite (the source of truth after persist) instead of the
+      // dropped serialized copies. Production only needs canonical paths, so
+      // it reads the cheap path column and streams the lossless file blobs
+      // one at a time in the merge pass. Test mode needs each package's full
+      // local-id inventory before remapping any of its files, so it parses
+      // the package's blobs once here and holds exactly that one package's
+      // file set (plan design rule 3) until the merge pass consumes it.
       withPhase(this.onPhase, "remap", () => {
         for (const summary of summaries) {
           const pkg = packageByName.get(summary.packageName);
           const packageDir =
             packageDirById.get(summary.packageId) || summary.srcDir;
-          if (pkg) {
+          if (!pkg) {
+            continue;
+          }
+
+          const canRehydrate =
+            Boolean(summary.dbPath) &&
+            pkg.rehydrated &&
+            fs.existsSync(summary.dbPath);
+          if (canRehydrate && summary.dbPath) {
+            const readDb = new SqliteDB(summary.dbPath, { readonly: true });
+            const filePaths = readDb.getPackageFilePaths();
+            const remapContext = createPackageGraphRemapContext();
+            pkg.remapContext = remapContext;
+            if (isTest) {
+              const parsedFiles: ComponentFile[] = [];
+              for (const filePath of filePaths) {
+                const file = readDb.loadFileResults(filePath);
+                if (!file) {
+                  console.warn(
+                    `Missing persisted result for ${filePath} in ${summary.dbPath}; skipping`,
+                  );
+                  continue;
+                }
+                parsedFiles.push(file);
+                addFileToPackageGraphRemapContext(
+                  rootDir,
+                  packageDir,
+                  summary.packageId,
+                  remapContext,
+                  file,
+                );
+              }
+              pkg.parsedFiles = parsedFiles;
+              readDb.close();
+            } else {
+              for (const filePath of filePaths) {
+                remapContext.canonicalPathByFile.set(
+                  filePath,
+                  toRootRelativePath(rootDir, packageDir, filePath),
+                );
+              }
+              // Path-only context: the handle is closed here and the blob
+              // stream below opens a fresh read-only one, so at most one
+              // package read handle (and its page cache) is alive at a time.
+              pkg.filePaths = filePaths;
+              readDb.close();
+            }
+          } else {
+            // In-memory fallback (persist=false): the graph copy is the only
+            // source of truth.
             pkg.remapContext = buildPackageGraphRemapContext(
               rootDir,
               packageDir,
-              summary,
+              summary.packageId,
+              Object.values(summary.graph.files ?? {}),
             );
           }
         }
@@ -1376,27 +1459,11 @@ export class CentralMaster {
       const crossPackageErrorsByPackage = new Map<string, number>();
       const canonicalImportResolutions = new Map<string, string>();
       const namespaceBindings = new Map<string, NamespaceBinding>();
-      const canonicalFileOwners = new Map<
-        string,
-        { packageId: string; packageName: string }
-      >();
       let totalCrossPackageErrors = 0;
       const totalPackageErrors = summaries.reduce(
         (count, summary) => count + summary.filesFailed + summary.resolveErrors,
         0,
       );
-
-      for (const summary of summaries) {
-        const pkg = packageByName.get(summary.packageName);
-        for (const file of Object.values(summary.graph.files)) {
-          const canonicalFilePath =
-            pkg?.remapContext?.canonicalPathByFile.get(file.path) || file.path;
-          canonicalFileOwners.set(canonicalFilePath, {
-            packageId: summary.packageId,
-            packageName: summary.packageName,
-          });
-        }
-      }
 
       for (const summary of summaries) {
         for (const externalImport of summary.workspaceHandoff.externalImports) {
@@ -1545,85 +1612,117 @@ export class CentralMaster {
       const existingEdgeKeys = new Set(
         merged.edges.map((edge) => edgeKey(edge)),
       );
-      for (const file of Object.values(merged.files)) {
-        const owner = canonicalFileOwners.get(file.path);
-        if (!owner) {
-          continue;
+
+      // Fused streaming merge + cross-package resolve: one pass per package.
+      // Each file is read from its per-package sqlite exactly once (plan rule
+      // 1), remapped (test mode), rewritten against the complete
+      // canonicalImportResolutions built by the deferred-import pass above,
+      // harvested for cross-package usage edges, appended to the output, and
+      // dropped. After this pass at most one package's file set was ever held
+      // (test mode) or, in production, one file at a time.
+      const appendMergedPackage = (
+        summary: WorkspaceSummary,
+        pkg: NonNullable<ReturnType<typeof packageByName.get>>,
+      ) => {
+        const remapContext = pkg.remapContext;
+        if (!remapContext) {
+          return;
         }
+        const owner = {
+          packageId: summary.packageId,
+          packageName: summary.packageName,
+        };
 
-        const seenTypeErrors = new Set<string>();
-        rewriteFileEntityData(file, {
-          resolvedImportTargets: canonicalImportResolutions,
-          namespaceBindings,
-          packageByName,
-          workspaceScopes,
-          sourceFilePath: file.path,
-          sourcePackageId: owner.packageId,
-          sourcePackageName: owner.packageName,
-          onUnresolved: () => {},
-        });
-
-        rewriteFileTypeRefTargets(file, {
-          resolvedImportTargets: canonicalImportResolutions,
-          namespaceBindings,
-          packageByName,
-          workspaceScopes,
-          sourceFilePath: file.path,
-          sourcePackageId: owner.packageId,
-          sourcePackageName: owner.packageName,
-          onUnresolved: (sourceModule, exportName, message) => {
-            const key = `${file.path}:${sourceModule}:${exportName}`;
-            if (seenTypeErrors.has(key)) {
-              return;
-            }
-            seenTypeErrors.add(key);
-
-            workspaceDb?.insertCrossPackageResolveError({
-              id: `${runId}:${owner.packageId}:${file.path}:${exportName}:${sourceModule}:type`,
-              run_id: runId,
-              from_package_id: owner.packageId,
-              file_path: file.path,
-              source_name: exportName,
-              source_module: sourceModule,
-              relation_kind: "import",
-              message,
-            });
-            merged.resolve.push({
-              type: "crossPackageImport",
-              fileName: file.path,
-              source: sourceModule,
-              localName: exportName,
-              importedName: exportName,
-              importType: "type",
-              importKind: "type",
-              message,
-            });
-            crossPackageErrorsByPackage.set(
-              owner.packageId,
-              (crossPackageErrorsByPackage.get(owner.packageId) || 0) + 1,
+        const processFile = (file: ComponentFile) => {
+          const mergedKey =
+            remapContext.canonicalPathByFile.get(file.path) || file.path;
+          let mergedFile = file;
+          if (isTest) {
+            const globalReplacements = sortReplacements(
+              Array.from(remapContext.globalIdMap.entries()).map(
+                ([from, to]) => ({
+                  from,
+                  to,
+                }),
+              ),
             );
-            totalCrossPackageErrors++;
-          },
-        });
-      }
-      for (const summary of summaries) {
-        const pkg = packageByName.get(summary.packageName);
-        if (!pkg || !pkg.remapContext) {
-          continue;
-        }
+            const fileReplacements =
+              remapContext.fileReplacementsByPath.get(file.path) || [];
+            mergedFile = remapJsonValue(file, [
+              ...fileReplacements,
+              ...globalReplacements,
+            ]);
+          }
 
-        for (const file of Object.values(summary.graph.files)) {
-          const canonicalFilePath =
-            pkg.remapContext.canonicalPathByFile.get(file.path) || file.path;
+          const seenTypeErrors = new Set<string>();
+          rewriteFileEntityData(mergedFile, {
+            resolvedImportTargets: canonicalImportResolutions,
+            namespaceBindings,
+            packageByName,
+            workspaceScopes,
+            sourceFilePath: mergedFile.path,
+            sourcePackageId: owner.packageId,
+            sourcePackageName: owner.packageName,
+            onUnresolved: () => {},
+          });
+
+          rewriteFileTypeRefTargets(mergedFile, {
+            resolvedImportTargets: canonicalImportResolutions,
+            namespaceBindings,
+            packageByName,
+            workspaceScopes,
+            sourceFilePath: mergedFile.path,
+            sourcePackageId: owner.packageId,
+            sourcePackageName: owner.packageName,
+            onUnresolved: (sourceModule, exportName, message) => {
+              const errorKey = `${mergedFile.path}:${sourceModule}:${exportName}`;
+              if (seenTypeErrors.has(errorKey)) {
+                return;
+              }
+              seenTypeErrors.add(errorKey);
+
+              workspaceDb?.insertCrossPackageResolveError({
+                id: `${runId}:${owner.packageId}:${mergedFile.path}:${exportName}:${sourceModule}:type`,
+                run_id: runId,
+                from_package_id: owner.packageId,
+                file_path: mergedFile.path,
+                source_name: exportName,
+                source_module: sourceModule,
+                relation_kind: "import",
+                message,
+              });
+              merged.resolve.push({
+                type: "crossPackageImport",
+                fileName: mergedFile.path,
+                source: sourceModule,
+                localName: exportName,
+                importedName: exportName,
+                importType: "type",
+                importKind: "type",
+                message,
+              });
+              crossPackageErrorsByPackage.set(
+                owner.packageId,
+                (crossPackageErrorsByPackage.get(owner.packageId) || 0) + 1,
+              );
+              totalCrossPackageErrors++;
+            },
+          });
+
+          // Usage edges: collected from the same post-rewrite, post-remap
+          // file object. Equivalent to the previous second pass over the
+          // pre-rewrite files: the collector resolves names through
+          // canonicalImportResolutions, whose keys never collide with the
+          // fields the rewrite mutates (import/hook resolvedId targets).
           for (const edge of collectCrossPackageUsageEdges(
-            file,
-            canonicalFilePath,
+            mergedFile,
+            mergedKey,
             canonicalImportResolutions,
           )) {
             const canonicalEdge = {
               ...edge,
-              from: pkg.remapContext.globalIdMap.get(edge.from) || edge.from,
-              to: pkg.remapContext.globalIdMap.get(edge.to) || edge.to,
+              from: remapContext.globalIdMap.get(edge.from) || edge.from,
+              to: remapContext.globalIdMap.get(edge.to) || edge.to,
             };
 
             const key = edgeKey(canonicalEdge);
@@ -1632,6 +1731,59 @@ export class CentralMaster {
               merged.edges.push(canonicalEdge);
             }
           }
+
+          merged.files[mergedKey] = mergedFile;
+        };
+
+        if (pkg.parsedFiles) {
+          // Test mode: files were parsed from the package's blobs exactly
+          // once while building the remap context; consume and release them.
+          for (const file of pkg.parsedFiles) {
+            processFile(file);
+          }
+          pkg.parsedFiles = undefined;
+          return;
+        }
+
+        if (pkg.rehydrated && summary.dbPath && pkg.filePaths) {
+          // Production: stream the package's lossless blobs one at a time
+          // through a short-lived read-only handle.
+          const readDb = new SqliteDB(summary.dbPath, { readonly: true });
+          try {
+            for (const filePath of pkg.filePaths) {
+              let file: ComponentFile | undefined;
+              try {
+                file = readDb.loadFileResults(filePath);
+              } catch (err: unknown) {
+                console.warn(
+                  `Failed to rehydrate ${filePath} from ${summary.dbPath}:`,
+                  err,
+                );
+              }
+              if (!file) {
+                console.warn(
+                  `Missing persisted result for ${filePath} in ${summary.dbPath}; skipping`,
+                );
+                continue;
+              }
+              processFile(file);
+            }
+          } finally {
+            readDb.close();
+          }
+          return;
+        }
+
+        // In-memory fallback (persist=false): stream the retained copies.
+        for (const file of Object.values(summary.graph.files ?? {})) {
+          processFile(file);
+        }
+      };
+
+      for (const summary of summaries) {
+        const pkg = packageByName.get(summary.packageName);
+        if (pkg) {
+          appendMergedPackage(summary, pkg);
         }
       }
 
