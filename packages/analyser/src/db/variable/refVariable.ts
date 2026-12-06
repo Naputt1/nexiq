@@ -45,7 +45,7 @@ export class RefVariable extends ReactVariable<"data", "ref"> {
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
-    skeletons?: PersistedVarSkeletons,
+    _skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
     row.data_json = JSON.stringify({ defaultData: this.defaultData } as RefMetadata);

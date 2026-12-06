@@ -58,7 +58,7 @@ export class StateVariable extends ReactVariable<"data", "state"> {
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
-    skeletons?: PersistedVarSkeletons,
+    _skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
     row.data_json = JSON.stringify({ setter: this.setter, stateType: this.stateType } as StateMetadata);

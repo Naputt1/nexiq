@@ -1129,7 +1129,6 @@ export class SqliteDB extends BaseSqliteDB {
     scopes: ScopeRow[],
     occurrences: VarOccurrenceRow[],
   ): ComponentFileBlockScope[] {
-    const scopeById = new Map(scopes.map((scope) => [scope.id, scope]));
     const occurrencesByScope = new Map<string, VarOccurrenceRow[]>();
     for (const row of occurrences) {
       const list = occurrencesByScope.get(row.scope_id);

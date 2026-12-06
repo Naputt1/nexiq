@@ -272,12 +272,8 @@ export class Scope {
    * the enclosing function/class variable's scope.
    */
   private getOwnerVariable(): Variable | undefined {
-    let scope: Scope | undefined = this;
-    while (scope) {
-      if (scope.owner) return scope.owner;
-      scope = scope.parent;
-    }
-    return undefined;
+    if (this.owner) return this.owner;
+    return this.parent?.getOwnerVariable();
   }
 
   public toDBRow(

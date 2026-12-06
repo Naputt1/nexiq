@@ -38,7 +38,7 @@ export class PropertyVariable extends Variable<"data", "property"> {
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
-    skeletons?: PersistedVarSkeletons,
+    _skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
     row.data_json = JSON.stringify({});

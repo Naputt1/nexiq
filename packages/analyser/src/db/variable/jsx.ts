@@ -65,7 +65,7 @@ export class JSXVariable extends Variable<"jsx", "normal"> {
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
-    skeletons?: PersistedVarSkeletons,
+    _skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
     row.data_json = JSON.stringify({ srcId: this.srcId } as JSXMetadata);
