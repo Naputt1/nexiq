@@ -230,7 +230,31 @@ export class File {
       });
     }
 
-    // 4. Relations
+    // 4. Imports and type declarations. These are file-level records whose
+    // map keys are Record order, so they are written as entities in iteration
+    // order (rowid preserves it). The ids are namespaced by kind so they can
+    // never collide with variable/export entity ids. The blob omits both maps
+    // and loadFileResults backfills them from these rows (issue #43).
+    for (const [name, importData] of this.import) {
+      batch.entities.add({
+        id: getDeterministicId(this.path, "import", name),
+        scope_id: moduleScopeId,
+        kind: "import",
+        name,
+        data_json: JSON.stringify(importData),
+      });
+    }
+    for (const [name, typeData] of this.tsTypes) {
+      batch.entities.add({
+        id: getDeterministicId(this.path, "type", name),
+        scope_id: moduleScopeId,
+        kind: "type",
+        name,
+        data_json: JSON.stringify(typeData),
+      });
+    }
+
+    // 5. Relations
     for (const rel of this.relations) {
       batch.relations.add({
         from_id: rel.from_id,
