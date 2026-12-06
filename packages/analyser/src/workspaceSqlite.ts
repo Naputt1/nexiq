@@ -57,7 +57,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 4;
+    const targetVersion = 5;
 
     if (currentVersion < targetVersion) {
       this.db.exec(`
@@ -171,6 +171,13 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_deferred_external_imports_package ON deferred_external_imports (package_id, source_package_name);
       CREATE INDEX IF NOT EXISTS idx_package_relations_run ON package_relations (run_id, from_package_id, to_package_id);
       CREATE INDEX IF NOT EXISTS idx_workspace_package_dependencies_package ON workspace_package_dependencies (package_id);
+      -- The three child tables below carry run_id but had no index on it.
+      -- KEEP_RUNS pruning deletes by run_id every run, so each prune was a
+      -- full scan while holding the write lock. package_relations already
+      -- leads its composite index with run_id.
+      CREATE INDEX IF NOT EXISTS idx_package_export_index_run ON package_export_index (run_id);
+      CREATE INDEX IF NOT EXISTS idx_deferred_external_imports_run ON deferred_external_imports (run_id);
+      CREATE INDEX IF NOT EXISTS idx_cross_package_resolve_errors_run ON cross_package_resolve_errors (run_id);
     `);
   }
 
