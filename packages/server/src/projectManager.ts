@@ -496,6 +496,10 @@ export class ProjectManager {
     console.error(
       `Spawning analysis worker with execArgv: ${execArgv.join(" ")}`,
     );
+    // Used to reject a graph cache file left over from an earlier run: in
+    // "sqlite" mode the worker does not write the cache file at all, so only
+    // a file written during this run may be read back as the graph.
+    const workerStartMs = Date.now();
     const child = fork(workerPath, [], {
       stdio: ["pipe", "ignore", "pipe", "ipc"],
       execArgv,
@@ -547,9 +551,11 @@ export class ProjectManager {
 
     if (options.cacheFile && fs.existsSync(options.cacheFile)) {
       try {
-        return JSON.parse(
-          fs.readFileSync(options.cacheFile, "utf-8"),
-        ) as JsonData;
+        if (fs.statSync(options.cacheFile).mtimeMs >= workerStartMs) {
+          return JSON.parse(
+            fs.readFileSync(options.cacheFile, "utf-8"),
+          ) as JsonData;
+        }
       } catch (e) {
         console.error(`Failed to read cache file ${options.cacheFile}:`, e);
       }
@@ -664,7 +670,15 @@ export class ProjectManager {
       },
     );
 
-    if (this.graphCacheEnabled() && process.env.MODE !== "production") {
+    // Only persist the graph cache when the graph was actually materialized
+    // (graphOutput "memory"): in "file"/"sqlite" mode the merged files never
+    // exist in this process, and a files-less document would poison the
+    // cache for later single-package cache reads.
+    if (
+      this.graphCacheEnabled() &&
+      process.env.MODE !== "production" &&
+      graph.files
+    ) {
       this.safeWriteFileSync(cacheFile, JSON.stringify(graph, null, 2));
     }
 
@@ -755,12 +769,20 @@ export class ProjectManager {
                 path.join(projectPath, p.replace(/^\/+/, "")),
               ),
               monorepo: isMultiProject ? true : undefined,
+              // The central workspace db is the source of truth: the merged
+              // graph's files must never materialize in the server process.
+              // VITEST direct calls keep the default "memory" contract.
+              graphOutput:
+                process.env.VITEST || process.env.MODE === "test"
+                  ? undefined
+                  : "sqlite",
             })
               .then((newGraph: JsonData) => {
                 projectInfo.graph = newGraph;
                 if (
                   this.graphCacheEnabled() &&
-                  process.env.MODE !== "production"
+                  process.env.MODE !== "production" &&
+                  projectInfo.graph.files
                 ) {
                   this.safeWriteFileSync(
                     cacheFile,

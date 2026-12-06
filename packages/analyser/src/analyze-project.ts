@@ -3,7 +3,6 @@ import { analyzeProject } from "./lib.ts";
 import { getViteConfig } from "./analyzer/utils.ts";
 import minimist from "minimist";
 import { ensureAnalysisRuntime } from "./runtime.ts";
-import { writeGraphJson } from "./stream-output.ts";
 
 const args = minimist(process.argv.slice(2));
 
@@ -29,10 +28,18 @@ export async function main() {
     cacheFile: CACHE_FILE,
     sqlitePath: SQLITE_FILE,
     fileWorkerThreads: useThreads,
+    // The merged graph document is streamed once by analyzeProject itself
+    // (per-file, never materializing the files Record); no second write.
+    graphOutput: "file",
+    outFile: OUT_FILE,
+    pretty: PRETTY,
   });
 
-  writeGraphJson(OUT_FILE, graph, { pretty: PRETTY });
-  console.log(`Graph written to ${OUT_FILE}`);
+  console.log(
+    `Graph written to ${OUT_FILE} (${
+      (graph as { filesOnDisk?: number }).filesOnDisk ?? "?"
+    } files)`,
+  );
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -183,6 +183,21 @@ describe("ProjectManager", () => {
     expect(forkOptions).toMatchObject({
       execArgv: ["--max-old-space-size=512", "--expose-gc"],
     });
+
+    // graphOutput wiring: the parent never sets graphOutput itself (that
+    // would leak into the VITEST direct-call path, which must keep the
+    // "memory" contract). The worker derives it from sqlitePath/cacheFile,
+    // which the stdin payload carries.
+    const writeInput = child.stdin.write.mock.calls[0]?.[0] as string;
+    expect(writeInput).toBeDefined();
+    const workerInput = JSON.parse(writeInput) as {
+      srcDir: string;
+      sqlitePath?: string;
+      graphOutput?: string;
+    };
+    expect(workerInput.srcDir).toBe("/test/fork-project");
+    expect(workerInput.sqlitePath).toBeTruthy();
+    expect(workerInput.graphOutput).toBeUndefined();
   });
 
   it("should not write a JSON graph cache by default", async () => {

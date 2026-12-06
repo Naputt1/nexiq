@@ -14,6 +14,7 @@ import { TsConfigManager } from "./tsconfig.ts";
 import type { PackageJson as PackageJsonStore } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
 import { WorkerPool } from "./workerPool.ts";
+import { writeGraphJson } from "./stream-output.ts";
 import { maybeGc, readMemoryBudget } from "./memory.ts";
 import { parseCode } from "./analyzer/utils.ts";
 import { File as AnalyserFile } from "./db/fileDB.ts";
@@ -50,6 +51,7 @@ import type {
   DeferredResolveTask,
   FileTaskMessage,
   FileRunStatus,
+  GraphOutputMode,
   PackageAnalysisSummary,
   PhaseCallback,
   WorkspaceAnalysisHandoff,
@@ -267,6 +269,12 @@ export interface PackageMasterOptions {
   sqlite: SqliteDB | undefined;
   threads: number | undefined;
   onPhase?: PhaseCallback | undefined;
+  /** Output mode for the package graph's files (see AnalyzeProjectOptions). */
+  graphOutput?: GraphOutputMode | undefined;
+  /** Output document path for graphOutput: "file". */
+  outFile?: string | undefined;
+  /** Pretty-print the streamed document (graphOutput: "file" only). */
+  pretty?: boolean | undefined;
 }
 
 export class PackageMaster {
@@ -279,6 +287,9 @@ export class PackageMaster {
   private readonly threads: number;
   private readonly gcState = { n: 0 };
   private readonly onPhase: PhaseCallback | undefined;
+  private readonly graphOutput: GraphOutputMode | undefined;
+  private readonly outFile: string | undefined;
+  private readonly pretty: boolean;
   private mainReconstructMs = 0;
   private sqliteWriteMs = 0;
   // Buffer per-file resolve tasks so they can be flushed in package file order,
@@ -301,6 +312,9 @@ export class PackageMaster {
     this.cacheData = options.cacheData;
     this.sqlite = options.sqlite;
     this.onPhase = options.onPhase;
+    this.graphOutput = options.graphOutput;
+    this.outFile = options.outFile;
+    this.pretty = options.pretty === true;
     this.threads =
       options.threads ??
       (process.env.VITEST || process.env.SNAPSHOT
@@ -1047,9 +1061,52 @@ export class PackageMaster {
       );
     }
 
-    const graph = withPhase(this.onPhase, "getData", () =>
-      this.componentDB.getData(),
-    );
+    // Output mode. "memory" builds the full graph (pre-graphOutput contract).
+    // "file" streams the JSON document straight to disk from the live FileDB
+    // (never materializing the files Record). "sqlite" skips the files Record
+    // when the package's sqlite is the truth (workspace merge streams from
+    // its blobs); without sqlite there is no truth source, so it falls back
+    // to memory.
+    let filesOnDisk: number | undefined;
+    let outFileWritten: string | undefined;
+    const streamFileOutput =
+      this.graphOutput === "file" && this.outFile !== undefined;
+    const skipFilesRecord =
+      this.graphOutput === "file" ||
+      (this.graphOutput === "sqlite" && this.sqlite !== undefined);
+
+    if (streamFileOutput) {
+      const streamStart = performance.now();
+      filesOnDisk = writeGraphJson(
+        this.outFile!,
+        {
+          src: resolvePath(this.srcDir),
+          files: this.componentDB.getFileDB(),
+          edges,
+          resolve: unresolvedTasks,
+        },
+        { pretty: this.pretty },
+      );
+      this.onPhase?.("outputStream", performance.now() - streamStart);
+      outFileWritten = this.outFile;
+    } else if (skipFilesRecord) {
+      filesOnDisk = succeededFiles.length;
+    }
+
+    const graph: JsonData = skipFilesRecord
+      ? {
+          src: resolvePath(this.srcDir),
+          files: {},
+          edges,
+          resolve: unresolvedTasks,
+        }
+      : withPhase(this.onPhase, "getData", () => this.componentDB.getData());
+    if (filesOnDisk !== undefined) {
+      (graph as JsonData & { filesOnDisk?: number }).filesOnDisk = filesOnDisk;
+      if (outFileWritten !== undefined) {
+        (graph as JsonData & { outFile?: string }).outFile = outFileWritten;
+      }
+    }
     const workspaceHandoff = withPhase(this.onPhase, "buildHandoff", () =>
       this.buildWorkspaceHandoff(unresolvedTasks),
     );

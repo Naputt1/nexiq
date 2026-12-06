@@ -160,4 +160,114 @@ describe("writeGraphJson", () => {
       }),
     );
   });
+
+  describe("iterator files source", () => {
+    it("compact output is byte-identical to the Record form", () => {
+      const graph = fixtureGraph();
+      const outFile = tempFile("iterator-compact.json");
+
+      const entries = Object.entries(graph.files).map(([p, file]) => ({
+        path: p,
+        file,
+      }));
+      const count = writeGraphJson(outFile, {
+        src: graph.src,
+        files: entries,
+        edges: graph.edges,
+        resolve: graph.resolve,
+      });
+
+      const streamed = fs.readFileSync(outFile, "utf-8");
+      expect(streamed).toBe(JSON.stringify(graph));
+      expect(count).toBe(Object.keys(graph.files).length);
+    });
+
+    it("pretty output is byte-identical to the Record form", () => {
+      const graph = fixtureGraph();
+      const outFile = tempFile("iterator-pretty.json");
+
+      const entries = Object.entries(graph.files).map(([p, file]) => ({
+        path: p,
+        file,
+      }));
+      writeGraphJson(
+        outFile,
+        { src: graph.src, files: entries, edges: graph.edges, resolve: graph.resolve },
+        { pretty: true },
+      );
+
+      const streamed = fs.readFileSync(outFile, "utf-8");
+      expect(streamed).toBe(JSON.stringify(graph, null, 2));
+      expect(JSON.parse(streamed)).toEqual(graph);
+    });
+
+    it("accepts pre-serialized json entries and stays byte-identical", () => {
+      const graph = fixtureGraph();
+      const outFile = tempFile("iterator-json.json");
+
+      const entries = Object.entries(graph.files).map(([p, file]) => ({
+        path: p,
+        json: JSON.stringify(file),
+      }));
+      writeGraphJson(outFile, {
+        src: graph.src,
+        files: entries,
+        edges: graph.edges,
+        resolve: graph.resolve,
+      });
+
+      expect(fs.readFileSync(outFile, "utf-8")).toBe(JSON.stringify(graph));
+    });
+
+    it("handles an empty iterator in both modes", () => {
+      const graph = fixtureGraph();
+      graph.files = {};
+
+      const compact = tempFile("iterator-empty-compact.json");
+      writeGraphJson(compact, {
+        src: graph.src,
+        files: [],
+        edges: graph.edges,
+        resolve: graph.resolve,
+      });
+      expect(fs.readFileSync(compact, "utf-8")).toBe(JSON.stringify(graph));
+
+      const pretty = tempFile("iterator-empty-pretty.json");
+      writeGraphJson(
+        pretty,
+        {
+          src: graph.src,
+          files: [],
+          edges: graph.edges,
+          resolve: graph.resolve,
+        },
+        { pretty: true },
+      );
+      expect(fs.readFileSync(pretty, "utf-8")).toBe(
+        JSON.stringify(graph, null, 2),
+      );
+    });
+
+    it("pulls lazily: a generator source is advanced one file at a time", () => {
+      const graph = fixtureGraph();
+      const outFile = tempFile("generator-lazy.json");
+
+      let pulled = 0;
+      function* entries(): Generator<{ path: string; file: unknown }> {
+        for (const [p, file] of Object.entries(graph.files)) {
+          pulled++;
+          yield { path: p, file };
+        }
+      }
+      writeGraphJson(outFile, {
+        src: graph.src,
+        files: entries(),
+        edges: graph.edges,
+        resolve: graph.resolve,
+      });
+
+      expect(pulled).toBe(Object.keys(graph.files).length);
+      expect(fs.readFileSync(outFile, "utf-8")).toBe(JSON.stringify(graph));
+    });
+  });
 });

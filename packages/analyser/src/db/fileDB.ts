@@ -1714,12 +1714,20 @@ export class FileDB {
 
   // Per-file serialization: stringifies one file at a time so the whole files
   // Record never materializes. Companion to getData() (kept unchanged for
-  // compatibility), used by the streaming JSON output path.
+  // compatibility), used by the streaming JSON output path. Passing `pretty`
+  // yields JSON.stringify(file.getData(), null, 2) per file, which re-indented
+  // by the caller is byte-identical to pretty-printing the whole Record.
   public forEachFileJson(
     callback: (entry: { path: string; json: string }) => void,
+    pretty?: boolean,
   ): void {
     for (const [path, file] of this.files.entries()) {
-      callback({ path, json: JSON.stringify(file.getData()) });
+      callback({
+        path,
+        json: pretty
+          ? JSON.stringify(file.getData(), null, 2)
+          : JSON.stringify(file.getData()),
+      });
     }
   }
 

@@ -18,8 +18,11 @@ import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
 import { planWorkers } from "./memory.ts";
 import { PackageMaster } from "./packageMaster.ts";
+import { writeGraphJson } from "./stream-output.ts";
 import type {
   AnalyzeProjectOptions,
+  AnalyzeProjectResult,
+  GraphOutputMode,
   PackageAnalysisSummary,
   PhaseCallback,
   ResolvedCrossPackageRelation,
@@ -1086,7 +1089,7 @@ export class CentralMaster {
     }
   }
 
-  public async analyzeWorkspace(): Promise<JsonData> {
+  public async analyzeWorkspace(): Promise<AnalyzeProjectResult> {
     const rootDir = resolvePath(this.srcDir).replace(/[/\\]$/, "");
     const discoveredPackages = (
       await withPhaseAsync(this.onPhase, "discoverPackages", async () =>
@@ -1151,6 +1154,9 @@ export class CentralMaster {
           sqlite,
           threads: this.options.fileWorkerThreads,
           onPhase: this.onPhase,
+          graphOutput: this.options.graphOutput,
+          outFile: this.options.outFile,
+          pretty: this.options.pretty,
         });
         const summary = await master.analyzePackage();
         return summary.graph;
@@ -1227,6 +1233,11 @@ export class CentralMaster {
               sqlite,
               threads: fileWorkerThreads,
               onPhase: this.onPhase,
+              // Per-package masters only skip the files Record here; the
+              // merged document is streamed once, after the workspace fuse
+              // pass, so no package may write the output document.
+              graphOutput: this.options.graphOutput,
+              pretty: this.options.pretty,
             });
             const summary = await master.analyzePackage();
             summaries.push({
@@ -1358,6 +1369,19 @@ export class CentralMaster {
         resolve: [],
       };
       const isTest = process.env.MODE === "test";
+
+      // Output mode. "memory" accumulates the full merged files Record and
+      // returns it (the pre-graphOutput contract). "file" streams the merged
+      // JSON document straight to disk from the fused pass; "sqlite" runs the
+      // same pass but only feeds the workspace DB rows written incrementally
+      // during it — the merged files Record is never materialized in either.
+      const graphOutput: GraphOutputMode =
+        this.options.graphOutput === "file" ||
+        this.options.graphOutput === "sqlite"
+          ? this.options.graphOutput
+          : "memory";
+      const outFile = this.options.outFile;
+      let mergedFileCount = 0;
 
       withPhase(this.onPhase, "merge", () => {
         for (const summary of summaries) {
@@ -1620,10 +1644,10 @@ export class CentralMaster {
       // harvested for cross-package usage edges, appended to the output, and
       // dropped. After this pass at most one package's file set was ever held
       // (test mode) or, in production, one file at a time.
-      const appendMergedPackage = (
+      const streamPackageFiles = function* (
         summary: WorkspaceSummary,
         pkg: NonNullable<ReturnType<typeof packageByName.get>>,
-      ) => {
+      ): Generator<{ path: string; file: ComponentFile }> {
         const remapContext = pkg.remapContext;
         if (!remapContext) {
           return;
@@ -1633,7 +1657,9 @@ export class CentralMaster {
           packageName: summary.packageName,
         };
 
-        const processFile = (file: ComponentFile) => {
+        const processFile = (
+          file: ComponentFile,
+        ): { path: string; file: ComponentFile } => {
           const mergedKey =
             remapContext.canonicalPathByFile.get(file.path) || file.path;
           let mergedFile = file;
@@ -1732,14 +1758,14 @@ export class CentralMaster {
             }
           }
 
-          merged.files[mergedKey] = mergedFile;
+          return { path: mergedKey, file: mergedFile };
         };
 
         if (pkg.parsedFiles) {
           // Test mode: files were parsed from the package's blobs exactly
           // once while building the remap context; consume and release them.
           for (const file of pkg.parsedFiles) {
-            processFile(file);
+            yield processFile(file);
           }
           pkg.parsedFiles = undefined;
           return;
@@ -1766,7 +1792,7 @@ export class CentralMaster {
                 );
                 continue;
               }
-              processFile(file);
+              yield processFile(file);
             }
           } finally {
             readDb.close();
@@ -1776,14 +1802,45 @@ export class CentralMaster {
 
         // In-memory fallback (persist=false): stream the retained copies.
         for (const file of Object.values(summary.graph.files ?? {})) {
-          processFile(file);
+          yield processFile(file);
         }
       };
 
-      for (const summary of summaries) {
-        const pkg = packageByName.get(summary.packageName);
-        if (pkg) {
-          appendMergedPackage(summary, pkg);
+      const mergedFileEntries = function* (): Generator<{
+        path: string;
+        file: ComponentFile;
+      }> {
+        for (const summary of summaries) {
+          const pkg = packageByName.get(summary.packageName);
+          if (pkg) {
+            yield* streamPackageFiles(summary, pkg);
+          }
+        }
+      };
+
+      if (graphOutput === "memory") {
+        for (const entry of mergedFileEntries()) {
+          merged.files[entry.path] = entry.file;
+        }
+      } else if (graphOutput === "file" && outFile !== undefined) {
+        // Stream the merged document straight to disk: the generator is
+        // pulled one file at a time by the writer, so no files Record is
+        // ever built. edges/resolve are serialized after the files pass
+        // completes, so cross-package edges pushed mid-iteration are
+        // included.
+        mergedFileCount = writeGraphJson(
+          outFile,
+          {
+            src: this.srcDir,
+            files: mergedFileEntries(),
+            edges: merged.edges,
+            resolve: merged.resolve,
+          },
+          { pretty: this.options.pretty === true },
+        );
+      } else {
+        for (const _entry of mergedFileEntries()) {
+          mergedFileCount++;
         }
       }
 
@@ -1809,7 +1866,23 @@ export class CentralMaster {
         "crossPackageResolve",
         performance.now() - crossPackageResolveStart,
       );
-      return merged;
+      if (graphOutput === "memory") {
+        return merged;
+      }
+      // file/sqlite mode: the merged files were never materialized — they
+      // were streamed to the output document (file) or consumed into the
+      // workspace DB rows (sqlite). Document the non-materialized shape.
+      const result: AnalyzeProjectResult = {
+        src: this.srcDir,
+        files: {},
+        edges: merged.edges,
+        resolve: merged.resolve,
+        filesOnDisk: mergedFileCount,
+      };
+      if (graphOutput === "file" && outFile !== undefined) {
+        result.outFile = outFile;
+      }
+      return result;
     } catch (err: unknown) {
       workspaceDb?.finishWorkspaceRun(runId, "failed");
       throw err;

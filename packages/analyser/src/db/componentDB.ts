@@ -1317,6 +1317,11 @@ export class ComponentDB {
     };
   }
 
+  /** The live FileDB, for streaming per-file serialization without building the files Record. */
+  public getFileDB(): FileDB {
+    return this.files;
+  }
+
   public addResolveTask(task: ComponentDBResolve) {
     this.resolveTasks.push(task);
   }

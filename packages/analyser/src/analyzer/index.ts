@@ -1,7 +1,11 @@
 import type { JsonData } from "@nexiq/shared";
 import type { PackageJson } from "../db/packageJson.ts";
 import type { SqliteDB } from "../db/sqlite.ts";
-import type { PhaseCallback } from "../types.ts";
+import type {
+  GraphOutputMode,
+  PackageAnalysisSummary,
+  PhaseCallback,
+} from "../types.ts";
 import { PackageMaster } from "../packageMaster.ts";
 
 async function analyzeFiles(
@@ -13,6 +17,11 @@ async function analyzeFiles(
   sqlite?: SqliteDB,
   threads?: number,
   onPhase?: PhaseCallback,
+  output?: {
+    graphOutput?: GraphOutputMode | undefined;
+    outFile?: string | undefined;
+    pretty?: boolean | undefined;
+  },
 ) {
   const master = new PackageMaster({
     srcDir: SRC_DIR,
@@ -23,8 +32,11 @@ async function analyzeFiles(
     sqlite,
     threads,
     onPhase,
+    graphOutput: output?.graphOutput,
+    outFile: output?.outFile,
+    pretty: output?.pretty,
   });
-  const summary = await master.analyzePackage();
+  const summary: PackageAnalysisSummary = await master.analyzePackage();
   return summary.graph;
 }
 

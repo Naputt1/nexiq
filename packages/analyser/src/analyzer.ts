@@ -6,7 +6,6 @@ import { getFiles, getViteConfig } from "./analyzer/utils.ts";
 import minimist from "minimist";
 import { SqliteDB } from "./db/sqlite.ts";
 import { ensureAnalysisRuntime } from "./runtime.ts";
-import { writeGraphJson } from "./stream-output.ts";
 
 const args = minimist(process.argv.slice(2));
 
@@ -53,6 +52,10 @@ export async function main() {
     cacheData,
     sqlite,
     useThreads,
+    undefined,
+    // Streamed straight to OUT_FILE by the analyser (files never materialize);
+    // keeps the pretty default of this CLI.
+    { graphOutput: "file", outFile: OUT_FILE, pretty: true },
   );
 
   if (sqlite) {
@@ -60,8 +63,11 @@ export async function main() {
     console.log(`SQLite written to ${SQLITE_FILE}`);
   }
 
-  writeGraphJson(OUT_FILE, graph, { pretty: true });
-  console.log(`Graph written to ${OUT_FILE}`);
+  console.log(
+    `Graph written to ${OUT_FILE} (${
+      (graph as { filesOnDisk?: number }).filesOnDisk ?? "?"
+    } files)`,
+  );
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
