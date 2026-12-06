@@ -242,8 +242,10 @@ export class SqliteDB extends BaseSqliteDB {
   private loadFileBlockedVarsStmt!: Database.Statement;
   private deleteFileBlockedVarsStmt!: Database.Statement;
   private loadUsageRelationsStmt!: Database.Statement;
-  private loadDerivedScopeOwnersStmt!: Database.Statement;
+  private loadEntityScopeStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
+  /** scope id -> (parent scope id, owning entity id). */
+  private scopeRowsById?: Map<string, { parentId: string | null; entityId: string | null }>;
 
   private initStatements() {
     this.insertEntityStmt = this.db.prepare(`
@@ -359,21 +361,9 @@ export class SqliteDB extends BaseSqliteDB {
        WHERE rel.file_id = ? AND rel.kind != 'import'
        ORDER BY rel.rowid`,
     );
-    // Derived parent-child pairs: every entity whose scope belongs
-    // (transitively) to an entity. The CTE is evaluated once per file; the
-    // previous correlated NOT EXISTS re-evaluated it once per relation row.
-    this.loadDerivedScopeOwnersStmt = this.db.prepare(
-      `WITH RECURSIVE scope_owner(scope_id, owner_id) AS (
-         SELECT id, entity_id FROM scopes
-           WHERE file_id = ? AND entity_id IS NOT NULL
-         UNION
-         SELECT s.id, so.owner_id
-           FROM scopes s JOIN scope_owner so ON s.parent_id = so.scope_id
-       )
-       SELECT e.id AS entity_id, so.owner_id AS owner_id
-       FROM entities e JOIN scope_owner so ON so.scope_id = e.scope_id`,
+    this.loadEntityScopeStmt = this.db.prepare(
+      "SELECT scope_id FROM entities WHERE id = ?",
     );
-
     this.saveFileResultsTransaction = this.db.transaction(
       (data: FileResultWithPackage | File) => {
         this.writeSingleFileResult(data);
@@ -1185,36 +1175,61 @@ export class SqliteDB extends BaseSqliteDB {
     return out;
   }
 
+  /**
+   * True when `scopes` cannot explain `rel`: the child entity does not sit
+   * inside any scope transitively owned by the parent entity. Such rows are
+   * real, explicitly persisted relations; explainable ones are derived views
+   * of the var tree (which `File.load` rebuilds from scope rows).
+   *
+   * The check walks the child's scope ancestors in JS over one lazily loaded
+   * scope map. The previous per-file recursive CTE made SQLite full-scan
+   * `entities` for every rehydrated file (~23ms/file cold on the 3,931-file
+   * fixture, ~88s of one cold run); warm runs hid it behind the page cache.
+   */
+  private isScopeDerivedParentChild(rel: RelationRow): boolean {
+    if (!this.scopeRowsById) {
+      this.scopeRowsById = new Map();
+      for (const row of this.db
+        .prepare("SELECT id, parent_id, entity_id FROM scopes")
+        .iterate() as IterableIterator<{
+        id: string;
+        parent_id: string | null;
+        entity_id: string | null;
+      }>) {
+        this.scopeRowsById.set(row.id, {
+          parentId: row.parent_id,
+          entityId: row.entity_id,
+        });
+      }
+    }
+    const childScope = this.loadEntityScopeStmt.get(rel.to_id) as
+      | { scope_id: string }
+      | undefined;
+    let current = childScope?.scope_id;
+    while (current) {
+      const scope = this.scopeRowsById.get(current);
+      if (!scope) {
+        return false;
+      }
+      if (scope.entityId && scope.entityId === rel.from_id) {
+        return true;
+      }
+      current = scope.parentId ?? undefined;
+    }
+    return false;
+  }
+
   private loadUsageRelations(fileId: number): RelationRow[] {
     // Parent-child edges are emitted as a denormalized view of the var tree:
     // the analyser's own `file.relations` never contains them (scope nesting is
     // rebuilt from `entities.scope_id` + `scopes.parent_id`). Only rows that the
     // scope graph cannot explain are real, explicitly persisted relations, so
     // skip the derived ones while restoring everything else.
-    //
-    // The derived pairs are fetched once per file and filtered in JS. Keeping
-    // the NOT EXISTS correlated inside SQL made SQLite re-run the recursive
-    // CTE for every relation row (~50ms/file on the large fixture); the index
-    // on scopes(parent_id) alone was not enough because the re-evaluation
-    // dominated. Two indexed queries plus a Set is ~0.2ms/file.
     const rows = this.loadUsageRelationsStmt.all(fileId) as RelationRow[];
-    const parentChild = rows.filter((rel) => rel.kind === "parent-child");
-    if (parentChild.length === 0) {
-      return rows.map((rel) => normaliseRelation(rel));
-    }
-    const derived = new Set(
-      (
-        this.loadDerivedScopeOwnersStmt.all(fileId) as {
-          entity_id: string;
-          owner_id: string;
-        }[]
-      ).map((pair) => `${pair.entity_id}\u0000${pair.owner_id}`),
-    );
     return rows
       .filter(
         (rel) =>
-          rel.kind !== "parent-child" ||
-          !derived.has(`${rel.to_id}\u0000${rel.from_id}`),
+          rel.kind !== "parent-child" || !this.isScopeDerivedParentChild(rel),
       )
       .map((rel) => normaliseRelation(rel));
   }
