@@ -230,6 +230,7 @@ export class File {
         entity_id: ex.id,
         name: ex.name,
         is_default: ex.type === "default" ? 1 : 0,
+        export_kind: ex.exportKind ?? null,
       });
     }
 

@@ -226,6 +226,7 @@ export interface ExportRow {
   entity_id: string | null;
   name: string | null;
   is_default: number;
+  export_kind?: string | null;
 }
 
 export interface DBBatch {

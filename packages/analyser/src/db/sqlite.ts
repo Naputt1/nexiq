@@ -5,6 +5,7 @@ import type {
   AnalysisRunRow,
   ComponentFile,
   ComponentFileBlockScope,
+  ComponentFileExport,
   ComponentFileVar,
   ComponentInfoRender,
   ExportRow,
@@ -205,8 +206,8 @@ export class SqliteDB extends BaseSqliteDB {
     `);
 
     this.insertExportStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO exports (id, scope_id, symbol_id, entity_id, name, is_default)
-      VALUES (@id, @scope_id, @symbol_id, @entity_id, @name, @is_default)
+      INSERT OR REPLACE INTO exports (id, scope_id, symbol_id, entity_id, name, is_default, export_kind)
+      VALUES (@id, @scope_id, @symbol_id, @entity_id, @name, @is_default, @export_kind)
     `);
 
     this.insertFileStmt = this.db.prepare(`
@@ -375,7 +376,10 @@ export class SqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 10;
+    // v11 stores exports.export_kind so the row fallback no longer has to force
+    // "value". Package DBs are rebuildable caches: an older DB is dropped and
+    // the package is re-analyzed once.
+    const targetVersion = 11;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -582,6 +586,7 @@ export class SqliteDB extends BaseSqliteDB {
         entity_id TEXT, -- for anonymous exports
         name TEXT, -- export name
         is_default BOOLEAN DEFAULT 0,
+        export_kind TEXT, -- value | type | component | function | class
         FOREIGN KEY (scope_id) REFERENCES scopes (id) ON DELETE CASCADE
       );
 
@@ -1047,6 +1052,7 @@ export class SqliteDB extends BaseSqliteDB {
       entity_id: data.entity_id || null,
       name: data.name || null,
       is_default: data.is_default ? 1 : 0,
+      export_kind: data.export_kind ?? null,
     });
   }
 
@@ -1349,7 +1355,7 @@ export class SqliteDB extends BaseSqliteDB {
         id: exp.entity_id || (exp.symbol_id ? exp.symbol_id : ""),
         name: exp.name,
         type: exp.is_default ? "default" : "named",
-        exportKind: "value", // Default, could be refined
+        exportKind: (exp.export_kind ?? "value") as ComponentFileExport["exportKind"],
       };
     }
 
