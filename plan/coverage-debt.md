@@ -52,8 +52,10 @@ Per file after the work:
 
 ## Deliberately left uncovered
 
-- `analysis-worker.ts:60-63` — the process entry guard only executes in a real
-  forked worker; covering it would need a subprocess test of the built JS.
+- `analysis-worker.ts:86-92` — the real-fork `main().catch` entry callback only
+  executes in a real forked worker; covering it would need a subprocess test of
+  the built JS. (`shouldRunAsWorker`, the #96 entry-guard decision itself, is
+  unit-tested.)
 - `projectManager.ts` forked-worker/lock paths (`forkAndAnalyze` short-circuits
   to in-process analysis under `VITEST`), and many `catch` branches that would
   need contrived failures of already-mocked boundaries.
