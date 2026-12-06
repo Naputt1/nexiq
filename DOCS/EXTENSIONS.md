@@ -85,9 +85,9 @@ The monorepo ships three scanner extensions, one per router framework:
 
 | Extension | Detects | Route conventions |
 |---|---|---|
-| `@nexiq/react-router-extension` | `react-router` in the manifest | `<Routes>/<Route>` trees and data routers (`createBrowserRouter`, `createHashRouter`, `useRoutes`), including `<Link>`, `<Navigate>`, and `useNavigate` link extraction |
-| `@nexiq/nextjs-extension` | `next` in the manifest and an `app/` directory | App Router special files (`page`, `layout`, `loading`, `error`, `not-found`, `template`, `route`, `default`), `[param]`/`[...param]`/`[[...param]]` segments, `(group)` and `@slot` directories (excluded from URLs), layout-tree parenting |
-| `@nexiq/tanstack-extension` | `@tanstack/react-router` in the manifest and a `src/routes/` directory | File-based routes: `__root.tsx`, `index.tsx`, `$param` segments (stored as `:param`), `_pathless` underscore layouts, directory `route.tsx` layouts, lazy-file merges, `Link`/`useNavigate` link extraction |
+| `@nexiq/react-router-extension` | `react-router` (or `react-router-dom`) in the manifest | v6/v7 `<Routes>/<Route>` trees and data routers (`createBrowserRouter`, `createHashRouter`, `useRoutes`), plus v5 `<Switch>` trees (flat page rows, `exact`/`strict` ignored), including `<Link>`, `<Navigate>`, and `useNavigate` link extraction |
+| `@nexiq/nextjs-extension` | `next` in the manifest and an `app/` directory | App Router special files (`page`, `layout`, `loading`, `error`, `not-found`, `template`, `route`, `default`), `[param]`/`[...param]`/`[[...param]]` segments, `(group)` and `@slot` directories (excluded from URLs), layout-tree parenting, `next/link`/`useRouter`/`redirect` link extraction |
+| `@nexiq/tanstack-extension` | `@tanstack/react-router` in the manifest, with a `src/routes/` directory or code-based route factories | File-based routes (`__root.tsx`, `index.tsx`, `$param` segments stored as `:param`, `_pathless` underscore layouts, directory `route.tsx` layouts, lazy-file merges) **and** code-based `createRootRoute`/`createRoute` trees (relative child-path joins, parent resolution via `getParentRoute`), `Link`/`useNavigate` link extraction |
 
 To use one, install it in the analyzed project (or rely on the workspace link
 inside this monorepo) and list it in `nexiq.config.json`:
@@ -97,6 +97,12 @@ inside this monorepo) and list it in `nexiq.config.json`:
   "extensions": ["@nexiq/react-router-extension"]
 }
 ```
+
+Detection is intentional about being strict: a scanner reports `supported()`
+false when the project clearly does not use its framework (for example
+TanStack without `@tanstack/react-router` in the manifest), so an unsupported
+project yields zero route rows rather than silent misreads. React Router
+accepts both v5 (`<Switch>`) and v6/v7 syntax from the same manifest.
 
 The scanner contract (`RouteScanner` from `@nexiq/extension-sdk`) is small:
 
