@@ -8,6 +8,40 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { nextjsExtension } from "../src/index.js";
 import { NextjsScanner } from "../src/scanner.js";
 
+const LINKS_SOURCE = `import Link from "next/link";
+
+export default function SiteLinks() {
+  return (
+    <nav>
+      <Link href="/">Home</Link>
+      <Link href="/blog">Blog</Link>
+      <Link href={{ pathname: "/about" }}>About</Link>
+      <Link href={\`/blog/\${slug}\`}>Post</Link>
+    </nav>
+  );
+}
+`;
+
+const ACTIONS_SOURCE = `import { useRouter } from "next/navigation";
+import { redirect } from "next/navigation";
+
+export function Toolbar() {
+  const router = useRouter();
+  return (
+    <button onClick={() => router.push("/docs")}>Docs</button>
+  );
+}
+
+export function swapShop() {
+  const router = useRouter();
+  router.replace("/shop");
+}
+
+export function leave() {
+  redirect("/pricing");
+}
+`;
+
 function writeProject(root: string): void {
   const files: Record<string, string> = {
     "app/layout.tsx": "export default function RootLayout() {\n  return null;\n}\n",
@@ -30,6 +64,8 @@ function writeProject(root: string): void {
       "export default function PricingPage() {\n  return null;\n}\n",
     "app/(marketing)/about/@cta/page.tsx":
       "export default function CtaSlot() {\n  return null;\n}\n",
+    "app/links.tsx": LINKS_SOURCE,
+    "app/actions.tsx": ACTIONS_SOURCE,
   };
   fs.writeFileSync(
     path.join(root, "package.json"),
@@ -111,6 +147,7 @@ function seedAnalyserTables(db: DatabaseType): void {
     [1, "/app/layout.tsx"],
     [2, "/app/page.tsx"],
     [3, "/app/blog/[slug]/page.tsx"],
+    [4, "/app/links.tsx"],
   ];
   const insertFile = db.prepare("INSERT INTO files (id, path) VALUES (?, ?)");
   for (const [id, filePath] of files) {
@@ -131,6 +168,15 @@ function seedAnalyserTables(db: DatabaseType): void {
   db.prepare(
     "INSERT INTO exports (id, scope_id, symbol_id, entity_id, name, is_default) VALUES (?, ?, ?, ?, ?, 1)",
   ).run("export:Home", "scope:Home", "symbol:Home", "entity:Home", "HomePage");
+
+  db.prepare("INSERT INTO scopes (id, file_id, kind) VALUES (?, ?, 'module')").run(
+    "scope:Links",
+    4,
+  );
+  db.prepare(
+    `INSERT INTO entities (id, scope_id, kind, name, type, line, "column", end_line)
+     VALUES (?, ?, 'component', ?, 'function', 1, 0, 30)`,
+  ).run("entity:Links", "scope:Links", "SiteLinks");
 }
 
 interface RouteRecord {
@@ -153,10 +199,26 @@ function readRoutes(db: DatabaseType): RouteRecord[] {
     .all() as RouteRecord[];
 }
 
-function readLinks(db: DatabaseType): { id: string }[] {
-  return db.prepare("SELECT id FROM route_links ORDER BY id").all() as {
-    id: string;
-  }[];
+interface LinkRecord {
+  id: string;
+  from_entity_id: string | null;
+  to_route_id: string | null;
+  path_pattern: string | null;
+  link_type: string;
+  line: number | null;
+  column: number | null;
+  file_path: string | null;
+  data_json: string | null;
+}
+
+function readLinks(db: DatabaseType): LinkRecord[] {
+  return db.prepare("SELECT * FROM route_links ORDER BY id").all() as LinkRecord[];
+}
+
+/** 1-based line of the first fixture line containing the needle. */
+function lineOf(source: string, needle: string): number {
+  const index = source.split("\n").findIndex((line) => line.includes(needle));
+  return index + 1;
 }
 
 function context(
@@ -437,6 +499,83 @@ describe("NextjsScanner scan", () => {
       (route) => route.id === "nx:/app/page.tsx",
     );
     expect(page?.component_symbol_id).toBe("symbol:Home");
+    db.close();
+  });
+
+  it("records next/link, useRouter and redirect links with targets and positions", () => {
+    const db = new Database(":memory:");
+    seedAnalyserTables(db);
+    const scanner = new NextjsScanner();
+    scanner.scan(context(db, projectRoot));
+
+    const links = readLinks(db);
+    const routes = readRoutes(db);
+    const nxl = links.filter((row) => row.id.startsWith("nxl:"));
+    expect(nxl).toHaveLength(7);
+
+    const home = links.find(
+      (row) => row.link_type === "Link" && row.path_pattern === "/",
+    );
+    expect(home?.id).toBe("nxl:/app/links.tsx#0");
+    expect(home?.file_path).toBe("/app/links.tsx");
+    expect(home?.from_entity_id).toBe("entity:Links");
+    expect(home?.line).toBe(lineOf(LINKS_SOURCE, '<Link href="/">'));
+    expect(home?.column).toBeGreaterThan(0);
+    // The layout row is emitted first among the routes sharing "/", so the
+    // SDK's first-match route index resolves the link to the root layout.
+    expect(home?.to_route_id).toBe("nx:/app/layout.tsx");
+
+    const blog = links.find(
+      (row) => row.link_type === "Link" && row.path_pattern === "/blog",
+    );
+    expect(blog?.to_route_id).toBe(
+      routes.find((route) => route.path_pattern === "/blog")?.id,
+    );
+
+    const objectHref = links.find(
+      (row) => row.link_type === "Link" && row.path_pattern === "/about",
+    );
+    expect(objectHref).toBeDefined();
+    // The (marketing)/about/@cta slot page owns the "/about" URL, so the
+    // object href resolves to it.
+    expect(objectHref?.to_route_id).toBe(
+      "nx:/app/(marketing)/about/@cta/page.tsx",
+    );
+
+    // Dynamic template hrefs follow the sibling scanners' convention: the
+    // link is recorded, the pattern stays null because the target is dynamic.
+    const templateHref = links.find(
+      (row) => row.link_type === "Link" && row.path_pattern === null,
+    );
+    expect(templateHref?.id).toBe("nxl:/app/links.tsx#3");
+    expect(templateHref?.to_route_id).toBeNull();
+
+    const push = links.find(
+      (row) => row.link_type === "useRouter" && row.path_pattern === "/docs",
+    );
+    expect(push?.file_path).toBe("/app/actions.tsx");
+    expect(push?.from_entity_id).toBeNull();
+    expect(push?.line).toBe(lineOf(ACTIONS_SOURCE, 'router.push("/docs")'));
+    expect(push?.to_route_id).toBeNull();
+
+    const replace = links.find(
+      (row) => row.link_type === "useRouter" && row.path_pattern === "/shop",
+    );
+    expect(replace?.id).toBe("nxl:/app/actions.tsx#1");
+    expect(replace?.to_route_id).toBeNull();
+
+    const redirect = links.find((row) => row.link_type === "redirect");
+    expect(redirect?.path_pattern).toBe("/pricing");
+    expect(redirect?.line).toBe(lineOf(ACTIONS_SOURCE, 'redirect("/pricing")'));
+    expect(redirect?.to_route_id).toBe(
+      routes.find((route) => route.path_pattern === "/pricing")?.id,
+    );
+
+    expect(
+      links
+        .filter((row) => row.id.startsWith("nxl:"))
+        .every((row) => row.line !== null && row.column !== null),
+    ).toBe(true);
     db.close();
   });
 

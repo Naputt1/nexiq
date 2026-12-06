@@ -21,7 +21,8 @@ export type RouteLinkType =
   | "Link"
   | "useNavigate"
   | "navigate"
-  | "redirect";
+  | "redirect"
+  | "useRouter";
 
 /**
  * A single route node in the router graph. Routes form a tree via
