@@ -988,6 +988,11 @@ export class ProjectManager {
   /**
    * Run registered route scanners after analysis so framework-specific router
    * data (routes/route_links tables) is persisted into the cache database.
+   *
+   * In workspace mode every package owns its own cache database and the
+   * extension-sdk aggregates routes per package, so scanners run once per
+   * package DB (plus the root package DB) instead of once against a single
+   * database.
    */
   private async runRouteScanners(
     project: ProjectInfo,
@@ -1000,31 +1005,80 @@ export class ProjectManager {
       return;
     }
 
-    for (const ext of project.extensions) {
-      const scanners = ext.routeScanner
+    const scanners = project.extensions.flatMap((ext) =>
+      ext.routeScanner
         ? Array.isArray(ext.routeScanner)
           ? ext.routeScanner
           : [ext.routeScanner]
-        : [];
-      for (const scanner of scanners) {
+        : [],
+    );
+    if (scanners.length === 0) {
+      return;
+    }
+
+    type ScanTarget = {
+      db: Database.Database | null;
+      projectRoot: string;
+      /** Set for package DBs opened by this method, which must be closed. */
+      closeWhenDone: boolean;
+    };
+
+    const targets: ScanTarget[] = [
+      { db: project.db.db, projectRoot: options.projectRoot, closeWhenDone: false },
+    ];
+    const scanned = new Set<string>([project.sqlitePath]);
+    for (const pkg of project.workspacePackageRows ?? []) {
+      if (!pkg.db_path || scanned.has(pkg.db_path)) {
+        continue;
+      }
+      scanned.add(pkg.db_path);
+      if (!fs.existsSync(pkg.db_path)) {
+        continue;
+      }
+      let db: Database.Database;
+      try {
+        db = new Database(pkg.db_path);
+      } catch (e) {
+        console.error(
+          `Could not open package DB ${pkg.db_path} for route scanning:`,
+          e instanceof Error ? e.message : e,
+        );
+        continue;
+      }
+      targets.push({ db, projectRoot: pkg.path, closeWhenDone: true });
+    }
+
+    try {
+      for (const target of targets) {
+        if (!target.db) {
+          continue;
+        }
         const context = {
-          db: project.db.db,
-          projectRoot: options.projectRoot,
+          db: target.db,
+          projectRoot: target.projectRoot,
           analysisPaths: options.analysisPaths,
         };
-        try {
-          if (scanner.supported && !scanner.supported(context)) {
-            continue;
+        for (const scanner of scanners) {
+          try {
+            if (scanner.supported && !scanner.supported(context)) {
+              continue;
+            }
+            await scanner.scan(context);
+            console.error(
+              `Route scanner ${scanner.id} finished for ${target.projectRoot}`,
+            );
+          } catch (e) {
+            console.error(
+              `Route scanner ${scanner.id} failed for ${target.projectRoot}:`,
+              e instanceof Error ? e.message : e,
+            );
           }
-          await scanner.scan(context);
-          console.error(
-            `Route scanner ${scanner.id} finished for ${options.projectRoot}`,
-          );
-        } catch (e) {
-          console.error(
-            `Route scanner ${scanner.id} failed for ${options.projectRoot}:`,
-            e instanceof Error ? e.message : e,
-          );
+        }
+      }
+    } finally {
+      for (const target of targets) {
+        if (target.closeWhenDone && target.db) {
+          target.db.close();
         }
       }
     }
