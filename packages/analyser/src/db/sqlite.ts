@@ -353,12 +353,12 @@ export class SqliteDB extends BaseSqliteDB {
     file.toDBRow(batch, skeletons);
     this.processBatch(fileId, batch);
 
-    // Slim blob: `relations` are a verbatim duplicate of the rows written
-    // above (~50% of blob bytes on large projects), and `import`/`tsTypes`/
-    // `starExports`/`defaultExport` have their own lossless carriers (entities
-    // rows and files columns). File blobs omit all five and loadFileResults
-    // backfills them, rebuilding the object in getData() key order. Pre-serialized
-    // plain objects keep the complete payload in the blob itself.
+    // Slim blob: `relations`, `import`, `tsTypes`, `starExports`,
+    // `defaultExport`, `var`, and `blockScopes` have lossless row carriers
+    // (relations/entities/scopes/var_occurrences and files columns). File blobs
+    // omit all of them and loadFileResults backfills the keys, rebuilding the
+    // object in getData() key order. Pre-serialized plain objects keep the
+    // complete payload in the blob itself.
     let dataJson: string;
     if (fileData) {
       const {
@@ -367,6 +367,8 @@ export class SqliteDB extends BaseSqliteDB {
         tsTypes: _tsTypes,
         starExports: _starExports,
         defaultExport: _defaultExport,
+        var: _var,
+        blockScopes: _blockScopes,
         ...blobData
       } = fileData;
       dataJson = JSON.stringify(blobData);
