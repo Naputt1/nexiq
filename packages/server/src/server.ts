@@ -192,6 +192,15 @@ export interface FindEntityArgs {
   fields?: string[];
 }
 
+export interface FindUnusedExportsArgs {
+  projectPath: string;
+  packageName?: string;
+  includeFiles?: boolean;
+  includeTypes?: boolean;
+  limit?: number;
+  exclude?: string[];
+}
+
 export interface GetPackageImportsArgs {
   projectPath: string;
   filePath: string;
@@ -237,6 +246,7 @@ export interface ToolArgsMap {
   get_workspace_info: GetWorkspaceInfoArgs;
   search_workspace_symbol: SearchWorkspaceSymbolArgs;
   find_entity: FindEntityArgs;
+  find_unused_exports: FindUnusedExportsArgs;
   get_package_imports: GetPackageImportsArgs;
   get_prop_definitions: GetPropDefinitionsArgs;
   find_files: FindFilesArgs;
@@ -559,6 +569,33 @@ export class BackendServer {
               fields: { type: "array", items: { type: "string" } },
             },
             required: ["projectPath", "query"],
+          },
+        },
+        {
+          name: "find_unused_exports",
+          description: "Find LIKELY-unused exports as cleanup candidates. Conservative and candidate-based: an export is listed only when the graph has no usage reference, no render edge, and no incoming relation. Barrel members are medium confidence, default exports are low, and entry-file defaults, test files, framework route/page defaults, and exclude globs are skipped. This is never a final verdict — dynamic import() targets and aliased default imports are not modelled, so cross-check every candidate with grep_search before deleting. Returns completeness:'partial' with partialReason.",
+          outputSchema: {
+            type: "object",
+            properties: {
+              candidates: { type: "array", items: { type: "object" } },
+              files: { type: "array", items: { type: "object" } },
+              total: { type: "number" },
+              truncated: { type: "boolean" },
+              completeness: { type: "string", enum: ["verified", "partial"] },
+              partialReason: { type: "string" },
+            },
+          },
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectPath: { type: "string" },
+              packageName: { type: "string", description: "Optional: restrict to one workspace package" },
+              includeFiles: { type: "boolean", description: "Also report files whose exports are all unused (default false)" },
+              includeTypes: { type: "boolean", description: "Count type-only exports (default true)" },
+              limit: { type: "number", description: "Maximum candidates returned (default 100)" },
+              exclude: { type: "array", items: { type: "string" }, description: "Glob patterns for files to skip" },
+            },
+            required: ["projectPath"],
           },
         },
         {
@@ -1082,6 +1119,23 @@ export class BackendServer {
           },
         );
         return this.toStructuredResult(this.filterFields(result, fields));
+      }
+
+      case "find_unused_exports": {
+        const {
+          projectPath,
+          packageName,
+          includeFiles,
+          includeTypes,
+          limit,
+          exclude,
+        } = knownCall.args;
+        const resolvedPath = this.resolveProjectPath(projectPath);
+        const result = await this.projectManager.findUnusedExports(
+          resolvedPath,
+          { packageName, includeFiles, includeTypes, limit, exclude },
+        );
+        return this.toStructuredResult(result);
       }
 
       case "get_package_imports": {

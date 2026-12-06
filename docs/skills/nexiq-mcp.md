@@ -16,6 +16,7 @@ For component, renderer, prop-origin, and usage questions, try the graph tools b
 | What renders `ComponentName`? | `get_component_hierarchy` or `get_symbol_info(usages: true)` |
 | Where does `propName` come from? | `trace_data_flow` |
 | Which files use `SymbolName`? | `get_symbol_info(usages: true)` |
+| Which exports look unused? | `find_unused_exports` (candidates only; verify each with `grep_search` before deleting) |
 | Who reads `field` through `HookName`? | `get_field_accesses` |
 | What does `ComponentName` render? | `get_relations(direction: "outgoing")` |
 | What breaks if I change `SymbolName`? | `get_change_impact` |
