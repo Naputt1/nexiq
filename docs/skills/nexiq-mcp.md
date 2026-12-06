@@ -18,6 +18,7 @@ For component, renderer, prop-origin, and usage questions, try the graph tools b
 | Which files use `SymbolName`? | `get_symbol_info(usages: true)` |
 | Who reads `field` through `HookName`? | `get_field_accesses` |
 | What does `ComponentName` render? | `get_relations(direction: "outgoing")` |
+| What breaks if I change `SymbolName`? | `get_change_impact` |
 
 Two rules keep the win:
 
