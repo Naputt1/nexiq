@@ -221,6 +221,16 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     begin();
   }
 
+  /**
+   * Runs `fn` inside one SQLite transaction. Nested calls (for example
+   * `upsertWorkspacePackage`, which is transactional on its own) become
+   * savepoints, so callers can batch many row writes without changing the
+   * order or per-statement semantics.
+   */
+  public transaction<T>(fn: () => T): T {
+    return this.db.transaction(fn)();
+  }
+
   public finishWorkspaceRun(id: string, status: string) {
     this.db
       .prepare(
