@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import {
   ProjectManager,
   type ComponentHierarchyNode,
+  type ProjectInfo,
 } from "./projectManager.js";
+import { SqliteDB } from "@nexiq/analyser/db/sqlite";
+import type { RouteScanContext, RouteScanner } from "@nexiq/extension-sdk";
 import fs from "node:fs";
 import path from "node:path";
 import * as watcher from "@parcel/watcher";
@@ -2498,5 +2501,124 @@ describe("ProjectManager", () => {
       expect(result[0].content).toContain("postListIds");
       expect(result[0].content).toContain("PostList");
     });
+  });
+});
+
+describe("ProjectManager.runRouteScanners (workspace mode)", () => {
+  it("scans each workspace package DB plus the root DB, once each", async () => {
+    const fsActual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    const osActual = await vi.importActual<typeof import("node:os")>("node:os");
+    const mod = await vi.importActual<Record<string, unknown>>(
+      "better-sqlite3",
+    );
+    const DatabaseActual = mod["default"] as unknown as typeof Database;
+    const tmpDir = fsActual.mkdtempSync(
+      path.join(osActual.tmpdir(), "nexiq-routes-"),
+    );
+    const pkgAPath = path.join(tmpDir, "pkg-a.sqlite");
+    const pkgBPath = path.join(tmpDir, "pkg-b.sqlite");
+    fsActual.writeFileSync(pkgAPath, "");
+    fsActual.writeFileSync(pkgBPath, "");
+
+    const scannedRoots: string[] = [];
+    const contextDbs: Database.Database[] = [];
+    const scanner: RouteScanner = {
+      id: "fake-scanner",
+      framework: "react-router",
+      async scan(ctx: RouteScanContext) {
+        scannedRoots.push(ctx.projectRoot);
+        contextDbs.push(ctx.db);
+        ctx.db.exec(
+          "CREATE TABLE IF NOT EXISTS routes (id TEXT PRIMARY KEY, path TEXT)",
+        );
+        ctx.db
+          .prepare("INSERT INTO routes (id, path) VALUES (?, ?)")
+          .run(`r:${ctx.projectRoot}`, ctx.projectRoot);
+      },
+    };
+
+    const rootDb = new DatabaseActual(":memory:");
+    // ProjectInfo.db is a SqliteDB wrapper; runRouteScanners only touches .db.
+    const rootSqlite = { db: rootDb } as unknown as SqliteDB;
+    const project = {
+      projectPath: tmpDir,
+      db: rootSqlite,
+      sqlitePath: ":memory:",
+      workspacePackageRows: [
+        { name: "pkg-a", path: path.join(tmpDir, "pkg-a"), db_path: pkgAPath },
+        { name: "pkg-b", path: path.join(tmpDir, "pkg-b"), db_path: pkgBPath },
+        // Same file as an earlier row and as the root DB: deduplicated.
+        { name: "dup", path: tmpDir, db_path: pkgAPath },
+        // Nonexistent file: skipped without crashing.
+        {
+          name: "missing",
+          path: path.join(tmpDir, "missing"),
+          db_path: path.join(tmpDir, "missing.sqlite"),
+        },
+      ],
+      extensions: [{ id: "fake-ext", routeScanner: scanner }],
+    } as unknown as ProjectInfo;
+
+    // Delegate to the real fs: the beforeEach mock reports every path as
+    // existing, which would make better-sqlite3 create the "missing" file.
+    vi.mocked(fs.existsSync).mockImplementation(
+      (p: string | fs.PathLike) => fsActual.existsSync(p),
+    );
+
+    // projectManager.ts also sees the module-mocked better-sqlite3, so hand
+    // it real handles for the two package DBs via mockImplementationOnce.
+    vi.mocked(Database)
+      .mockImplementationOnce(
+        function () {
+          return new DatabaseActual(pkgAPath) as unknown as Database.Database;
+        },
+      )
+      .mockImplementationOnce(
+        function () {
+          return new DatabaseActual(pkgBPath) as unknown as Database.Database;
+        },
+      );
+
+    const projectManager = new ProjectManager();
+    const host = projectManager as unknown as {
+      runRouteScanners(
+        project: ProjectInfo,
+        options: { projectRoot: string; analysisPaths?: string[] },
+      ): Promise<void>;
+    };
+    const errs: unknown[][] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => {
+      errs.push(a);
+    });
+    try {
+      await host.runRouteScanners(project, { projectRoot: tmpDir });
+      spy.mockRestore();
+
+      expect(scannedRoots).toEqual([tmpDir, path.join(tmpDir, "pkg-a"), path.join(tmpDir, "pkg-b")]);
+      // Rows were written to each package DB (writable handles, not the
+      // read-only ones from packageDbHandle).
+      const expectedByDbPath = new Map<string, string>([
+        [pkgAPath, path.join(tmpDir, "pkg-a")],
+        [pkgBPath, path.join(tmpDir, "pkg-b")],
+      ]);
+      for (const [dbPath, expectedRoot] of expectedByDbPath) {
+        const db = new DatabaseActual(dbPath);
+        const row = db.prepare("SELECT path FROM routes LIMIT 1").get() as {
+          path: string;
+        };
+        expect(row.path).toBe(expectedRoot);
+        db.close();
+      }
+
+      // The package DB handles opened for scanning were closed afterwards.
+      for (const ctxDb of contextDbs) {
+        if (ctxDb === rootDb) continue;
+        expect(ctxDb.open).toBe(false);
+      }
+    } finally {
+      spy.mockRestore();
+      rootDb.close();
+      fsActual.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
