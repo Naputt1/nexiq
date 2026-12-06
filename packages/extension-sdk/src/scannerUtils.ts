@@ -440,7 +440,7 @@ export function refreshRouteTables(
  * when dispatching extension MCP tools.
  */
 interface ProjectManagerLike {
-  getDatabaseData(projectPath: string): Promise<DatabaseData>;
+  getDatabaseData(projectPath: string, subProject?: string): Promise<DatabaseData>;
 }
 
 function getProjectManager(args: MCPToolHandlerArgs): ProjectManagerLike {
@@ -477,6 +477,10 @@ export function createGetRoutesTool(description: string): MCPTool {
           type: "string",
           description: "Absolute path of the analyzed project (as passed to open_project).",
         },
+        subProject: {
+          type: "string",
+          description: "Workspace sub-project whose package route tables to read; omit for the root package.",
+        },
       },
       required: ["projectPath"],
       additionalProperties: false,
@@ -484,7 +488,11 @@ export function createGetRoutesTool(description: string): MCPTool {
     handler: async (args) => {
       const projectPath = requireProjectPath(args);
       const pm = getProjectManager(args);
-      const data = await pm.getDatabaseData(projectPath);
+      const subProject =
+        typeof args.subProject === "string" && args.subProject.length > 0
+          ? args.subProject
+          : undefined;
+      const data = await pm.getDatabaseData(projectPath, subProject);
       const routes = data.routes ?? [];
       const routeLinks = data.route_links ?? [];
       return {
