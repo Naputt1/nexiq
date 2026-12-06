@@ -1173,7 +1173,13 @@ export class CentralMaster {
       path.join(rootDir, ".nexiq", "workspace.sqlite");
 
     const persist = this.options.persist !== false;
-    const workspaceDb = persist ? new WorkspaceSqliteDB(centralDbPath) : null;
+    const workspaceDb = persist
+      ? withPhase(
+          this.onPhase,
+          "workspaceDbOpen",
+          () => new WorkspaceSqliteDB(centralDbPath),
+        )
+      : null;
     const runId = getWorkspaceRunId(rootDir);
     const summaries: WorkspaceSummary[] = [];
     const packageDirById = new Map<string, string>();
@@ -1217,11 +1223,13 @@ export class CentralMaster {
         ? this.options.graphOutput
         : "memory";
 
-    workspaceDb?.beginWorkspaceRun({
-      id: runId,
-      root_dir: rootDir,
-      status: "running",
-      started_at: new Date().toISOString(),
+    withPhase(this.onPhase, "workspaceRunBegin", () => {
+      workspaceDb?.beginWorkspaceRun({
+        id: runId,
+        root_dir: rootDir,
+        status: "running",
+        started_at: new Date().toISOString(),
+      });
     });
 
     try {
@@ -1229,16 +1237,25 @@ export class CentralMaster {
         await runWithConcurrency(packages, packageConcurrency, async (pkg) => {
           const packageJson = new PackageJson(pkg.path);
           const dbPath = getPackageDbPath(packageDbDir, pkg.path);
-          const sqlite = persist ? new SqliteDB(dbPath) : undefined;
+          const sqlite = persist
+            ? withPhase(
+                this.onPhase,
+                "packageDbOpen",
+                () => new SqliteDB(dbPath),
+              )
+            : undefined;
           try {
             const extraIgnores = pkg.path === rootDir ? subPackageDirs : [];
-            const master = new PackageMaster({
-              srcDir: pkg.path,
-              viteConfigPath: getViteConfig(pkg.path),
-              files: getFiles(pkg.path, [
+            const files = withPhase(this.onPhase, "getFiles", () =>
+              getFiles(pkg.path, [
                 ...(this.options.ignorePatterns || []),
                 ...extraIgnores,
               ]),
+            );
+            const master = new PackageMaster({
+              srcDir: pkg.path,
+              viteConfigPath: getViteConfig(pkg.path),
+              files,
               packageJson,
               cacheData: undefined,
               sqlite,
@@ -1443,7 +1460,11 @@ export class CentralMaster {
           const canReadPersisted =
             persist && Boolean(summary.dbPath) && fs.existsSync(summary.dbPath);
           if (canReadPersisted && summary.dbPath) {
-            const readDb = new SqliteDB(summary.dbPath, { readonly: true });
+            const readDb = withPhase(
+              this.onPhase,
+              "packageDbReadOpen",
+              () => new SqliteDB(summary.dbPath!, { readonly: true }),
+            );
             const filePaths = readDb.getPackageFilePaths();
             const remapContext = createPackageGraphRemapContext();
             pkg.remapContext = remapContext;
@@ -1662,6 +1683,7 @@ export class CentralMaster {
       const streamPackageFiles = function* (
         summary: WorkspaceSummary,
         pkg: NonNullable<ReturnType<typeof packageByName.get>>,
+        onPhase: PhaseCallback | undefined,
       ): Generator<{ path: string; file: ComponentFile }> {
         const remapContext = pkg.remapContext;
         if (!remapContext) {
@@ -1789,7 +1811,11 @@ export class CentralMaster {
         if (pkg.rehydrated && summary.dbPath && pkg.filePaths) {
           // Production: stream the package's lossless blobs one at a time
           // through a short-lived read-only handle.
-          const readDb = new SqliteDB(summary.dbPath, { readonly: true });
+          const readDb = withPhase(
+            onPhase,
+            "packageDbReadOpen",
+            () => new SqliteDB(summary.dbPath!, { readonly: true }),
+          );
           try {
             for (const filePath of pkg.filePaths) {
               let file: ComponentFile | undefined;
@@ -1834,6 +1860,7 @@ export class CentralMaster {
         }
       };
 
+      const workspaceOnPhase = this.onPhase;
       const mergedFileEntries = function* (): Generator<{
         path: string;
         file: ComponentFile;
@@ -1841,7 +1868,7 @@ export class CentralMaster {
         for (const summary of summaries) {
           const pkg = packageByName.get(summary.packageName);
           if (pkg) {
-            yield* streamPackageFiles(summary, pkg);
+            yield* streamPackageFiles(summary, pkg, workspaceOnPhase);
           }
         }
       };
@@ -1872,24 +1899,28 @@ export class CentralMaster {
         }
       }
 
-      for (const summary of summaries) {
-        const summaryId = `${runId}:${summary.packageId}`;
-        const hasErrors =
-          summary.filesFailed > 0 ||
-          summary.resolveErrors > 0 ||
-          (crossPackageErrorsByPackage.get(summary.packageId) || 0) > 0;
-        workspaceDb?.updatePackageRunSummaryStatus(
-          summaryId,
-          hasErrors ? "completed_with_errors" : "completed",
-        );
-      }
+      withPhase(this.onPhase, "workspaceSummaryStatus", () => {
+        for (const summary of summaries) {
+          const summaryId = `${runId}:${summary.packageId}`;
+          const hasErrors =
+            summary.filesFailed > 0 ||
+            summary.resolveErrors > 0 ||
+            (crossPackageErrorsByPackage.get(summary.packageId) || 0) > 0;
+          workspaceDb?.updatePackageRunSummaryStatus(
+            summaryId,
+            hasErrors ? "completed_with_errors" : "completed",
+          );
+        }
+      });
 
-      workspaceDb?.finishWorkspaceRun(
-        runId,
-        totalCrossPackageErrors > 0 || totalPackageErrors > 0
-          ? "completed_with_errors"
-          : "completed",
-      );
+      withPhase(this.onPhase, "workspaceRunFinish", () => {
+        workspaceDb?.finishWorkspaceRun(
+          runId,
+          totalCrossPackageErrors > 0 || totalPackageErrors > 0
+            ? "completed_with_errors"
+            : "completed",
+        );
+      });
       this.onPhase?.(
         "crossPackageResolve",
         performance.now() - crossPackageResolveStart,
