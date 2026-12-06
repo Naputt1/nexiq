@@ -167,6 +167,18 @@ export interface SearchWorkspaceSymbolArgs {
   fields?: string[];
 }
 
+export interface FindEntityArgs {
+  projectPath: string;
+  subProject?: string;
+  query: string;
+  kinds?: string[];
+  exportsOnly?: boolean;
+  packageName?: string;
+  fileGlob?: string;
+  limit?: number;
+  fields?: string[];
+}
+
 export interface GetPackageImportsArgs {
   projectPath: string;
   filePath: string;
@@ -210,6 +222,7 @@ export interface ToolArgsMap {
   trace_data_flow: TraceDataFlowArgs;
   get_workspace_info: GetWorkspaceInfoArgs;
   search_workspace_symbol: SearchWorkspaceSymbolArgs;
+  find_entity: FindEntityArgs;
   get_package_imports: GetPackageImportsArgs;
   get_prop_definitions: GetPropDefinitionsArgs;
   find_files: FindFilesArgs;
@@ -314,7 +327,7 @@ export class BackendServer {
       const baseTools = [
         {
           name: "get_symbol_info",
-          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. references lists files that expose the symbol via re-exports (barrels) — renaming or removing the symbol's export breaks these; usages lists consumers. references is always present, empty when the symbol is not re-exported. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; treat partial answers as a cue to verify with grep.",
+          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. references lists files that expose the symbol via re-exports (barrels) — renaming or removing the symbol's export breaks these; usages lists consumers. references is always present, empty when the symbol is not re-exported. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; treat partial answers as a cue to verify with grep. When the exact name is unknown, call find_entity first.",
           outputSchema: {
             type: "object",
             properties: {
@@ -452,7 +465,7 @@ export class BackendServer {
         },
         {
           name: "search_workspace_symbol",
-          description: "Search for a symbol across all workspace packages. Uses the workspace export index. When get_symbol_info finds nothing locally, use this to locate which package exports the symbol.",
+          description: "Search for a symbol across all workspace packages. Uses the workspace export index. When get_symbol_info finds nothing locally, use this to locate which package exports the symbol. When the exact name is unknown, call find_entity first.",
           outputSchema: { type: "object", properties: { matches: { type: "array" } } },
           inputSchema: {
             type: "object",
@@ -464,6 +477,33 @@ export class BackendServer {
               fields: { type: "array", items: { type: "string" } },
             },
             required: ["projectPath", "symbol"],
+          },
+        },
+        {
+          name: "find_entity",
+          description: "Find entity identity when the exact name is unknown but the kind is. Tiered fuzzy matching (exact → case-insensitive → naming variants like SideBar/side-bar → substring → word tokens → typo distance). Returns chainable identity blocks (entity id, kind, packageName, filePath, line, isExported, exportNames, matchTier). Use BEFORE get_symbol_info/get_component_hierarchy/search_workspace_symbol when the exact name is not known.",
+          outputSchema: {
+            type: "object",
+            properties: {
+              found: { type: "boolean" },
+              matches: { type: "array", items: { type: "object" } },
+              searched: { type: "object" },
+            },
+          },
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectPath: { type: "string" },
+              subProject: { type: "string" },
+              query: { type: "string", description: "Ambiguous entity name; no exact name needed" },
+              kinds: { type: "array", items: { type: "string" }, description: "Supported kinds: component, hook, function, class, variable, jsx" },
+              exportsOnly: { type: "boolean" },
+              packageName: { type: "string", description: "Optional filter: only search within a specific workspace package" },
+              fileGlob: { type: "string", description: "Minimatch glob on the entity's file path, e.g. **/Sidebar.tsx" },
+              limit: { type: "number", description: "Maximum ranked matches returned (default 25)" },
+              fields: { type: "array", items: { type: "string" } },
+            },
+            required: ["projectPath", "query"],
           },
         },
         {
@@ -498,7 +538,7 @@ export class BackendServer {
         },
         {
           name: "get_component_hierarchy",
-          description: "Get component render hierarchy. Children are resolved across the root DB and every analysed workspace package DB, so app-local children of package-local components are included. Returns completeness:'verified' when every locally defined child was resolved; completeness:'partial' with partialReason only when a rendered component is outside all analysed packages.",
+          description: "Get component render hierarchy. Children are resolved across the root DB and every analysed workspace package DB, so app-local children of package-local components are included. Returns completeness:'verified' when every locally defined child was resolved; completeness:'partial' with partialReason only when a rendered component is outside all analysed packages. When the exact name is unknown, call find_entity first.",
           outputSchema: {
             type: "object",
             properties: {
@@ -956,6 +996,35 @@ export class BackendServer {
         const resolvedPath = this.resolveProjectPath(projectPath, subProject);
         const result = await this.projectManager.searchWorkspaceSymbol(
           resolvedPath, symbol, subProject, packageName,
+        );
+        return this.toStructuredResult(this.filterFields(result, fields));
+      }
+
+      case "find_entity": {
+        const {
+          projectPath,
+          subProject,
+          query,
+          kinds,
+          exportsOnly,
+          packageName,
+          fileGlob,
+          limit,
+          fields,
+        } = knownCall.args;
+        const resolvedPath = this.resolveProjectPath(projectPath, subProject);
+        const result = await this.projectManager.searchEntities(
+          resolvedPath,
+          query,
+          {
+            kinds,
+            exportsOnly,
+            packageName,
+            fileGlob,
+            limit,
+            fields,
+            subProject,
+          },
         );
         return this.toStructuredResult(this.filterFields(result, fields));
       }

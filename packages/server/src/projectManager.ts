@@ -28,6 +28,13 @@ import {
 } from "@nexiq/analyser";
 import type { Extension, GraphNodeDetail } from "@nexiq/extension-sdk";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import {
+  rankEntityCandidates,
+  normalizeEntityName,
+  informativeQueryTokens,
+  type EntityCandidate,
+  type MatchTier,
+} from "./entityMatcher.js";
 
 const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -261,6 +268,142 @@ export interface ComponentHierarchyNode {
   name: string;
   children: (ComponentHierarchyNode | { name: string; status: string })[];
   status?: string;
+}
+
+const LIKE_ESCAPE_CHAR = "\\";
+
+/** Escape SQL LIKE wildcards in user-supplied prefilter fragments. */
+function escapeLikeLiteral(value: string): string {
+  return value.replace(/[\\%_]/g, (ch) => LIKE_ESCAPE_CHAR + ch);
+}
+
+/**
+ * Lossless SQL prefilter for `searchEntities`, evaluated per package DB
+ * before any candidate reaches `rankEntityCandidates`.
+ *
+ * Shape: one `%q%` substring pattern plus a family of "pair window" patterns
+ * `%c1{_{g}}c2%` for every ordered pair of normalized query characters
+ * (c1 before c2) whose query positions are at most maxLevenshtein + 1 apart,
+ * with 0..maxLevenshtein wildcard characters between them. For a
+ * maxLevenshtein of 2 that is 3 pair distances x 3 gaps per position pair,
+ * deduplicated; searchEntities passes 2 for short queries and 3 for queries
+ * of normalized length >= 12 (see the call site for why 3 is only needed
+ * there).
+ *
+ * Why no tier can be lost (i.e. every candidate the ranker could pick a tier
+ * for necessarily satisfies at least one pattern):
+ * - exact / case-insensitive: name equals the trimmed query (up to case), so
+ *   the raw name contains the lowercased query — covered by `%q%`.
+ * - substring: nameNorm contains qNorm contiguously, so two consecutive
+ *   normalized query characters appear in the raw name separated by at most
+ *   one separator character — covered by `%ab%` and `%a_b%`.
+ * - normalized: nameNorm == qNorm, same witness as substring.
+ * - token: some query-token group is prefix-related to a name token, so the
+ *   first two characters of that group appear contiguously inside a name
+ *   token; adjacent in qNorm too — covered by `%ab%`. Single-character-token
+ *   queries can only ever hit exact/case-insensitive (the matcher disables
+ *   the fuzzy tiers for them), covered by `%q%`.
+ * - levenshtein: with <= k edits, at least |q| - k query characters are
+ *   matched, so among the matched query positions two are within distance
+ *   k + 1 in the query. In the raw name those two characters appear within
+ *   distance <= k of each other (a substitution contributes one character,
+ *   insertions at most k characters between). Every such pair is enumerated
+ *   by the gap patterns above, so the winner is kept.
+ *
+ * Known residual (documented, not a tier loss today): the ranker also scores
+ * `displayName`, which is extracted from `data_json.displayLabel` only for
+ * rows that already passed this prefilter. Entity rows in the current schema
+ * do not carry `displayLabel` in `data_json` (it lives on usage/render
+ * relation rows), so a displayName-only match has no witness today; if a
+ * future entity kind stores displayLabel there, the prefilter must be
+ * extended to `COALESCE(json_extract(e.data_json,'$.displayLabel'), e.name)`.
+ */
+interface EntityPrefilter {
+  clause: string;
+  params: string[];
+}
+
+function buildEntityPrefilter(
+  query: string,
+  maxLevenshtein: number,
+): EntityPrefilter {
+  const trimmed = query.trim();
+  const params = new Set<string>();
+  if (trimmed) {
+    params.add(`%${escapeLikeLiteral(trimmed.toLowerCase())}%`);
+  }
+
+  const norm = normalizeEntityName(trimmed).toLowerCase();
+  if (norm.length >= 2) {
+    const maxPairDistance = Math.max(1, maxLevenshtein + 1);
+    for (let i = 0; i < norm.length - 1; i++) {
+      for (let j = i + 1; j < norm.length && j - i <= maxPairDistance; j++) {
+        for (let gap = 0; gap <= maxLevenshtein; gap++) {
+          params.add(
+            `%${escapeLikeLiteral(norm[i]!)}${"_".repeat(gap)}${escapeLikeLiteral(norm[j]!)}%`,
+          );
+        }
+      }
+    }
+  }
+
+  const patternList = [...params];
+  const clause = patternList.map(() => `e.name LIKE ? ESCAPE '\\'`).join(" OR ");
+  return { clause, params: patternList };
+}
+
+/**
+ * Upper bound on candidates collected by the recall fallback across all
+ * package DBs. Fetched per token in rarity order (rarest first), so a common
+ * token ("bar" hitting 40k rows) only fills whatever rare tokens left open.
+ */
+const RECALL_POOL_CAP = 2000;
+
+/** Extract `displayLabel` from an entity row's data_json, if present. */
+function extractEntityDisplayName(dataJson: string | null): string | undefined {
+  if (!dataJson) return undefined;
+  try {
+    const data = JSON.parse(dataJson) as { displayLabel?: unknown };
+    return typeof data.displayLabel === "string" && data.displayLabel
+      ? data.displayLabel
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A read-only entity lookup source: one analysed package's SQLite DB. */
+interface EntitySearchSource {
+  db: Database.Database;
+  packageName: string;
+  /** Maps the DB's raw file paths to project-relative paths. */
+  mapFile: (file: string) => string;
+  /** The root package DB never consults the central export index. */
+  isRootPackage: boolean;
+}
+
+interface EntityPrefilterRow {
+  id: string;
+  kind: string;
+  name: string | null;
+  line: number | null;
+  column: number | null;
+  data_json: string | null;
+  file: string;
+  export_name: string | null;
+  export_is_default: number | null;
+}
+
+/** Mutable per-entity accumulator while grouping join rows. */
+interface EntityCandidateAccum {
+  id: string;
+  kind: string;
+  name: string;
+  line: number | null;
+  column: number | null;
+  data_json: string | null;
+  file: string;
+  exportNames: Set<string>;
 }
 
 export class ProjectManager {
@@ -2787,6 +2930,380 @@ export class ProjectManager {
     } finally {
       db.close();
     }
+  }
+
+  /**
+   * `find_entity`: resolve an entity's identity when the exact name is
+   * unknown but the kind is. Fans out over the root package DB and every
+   * analysed workspace package DB (same enumeration as
+   * `buildGraphQuerySources` without an owning package), applies a lossless
+   * SQL prefilter per DB, unions and deduplicates the candidates by entity
+   * id, then ranks them with the tiered fuzzy matcher.
+   */
+  async searchEntities(
+    projectPath: string,
+    query: string,
+    opts?: {
+      kinds?: string[];
+      exportsOnly?: boolean;
+      packageName?: string;
+      fileGlob?: string;
+      limit?: number;
+      fields?: string[];
+      subProject?: string;
+    },
+  ): Promise<{
+    found: boolean;
+    matches: Array<EntityCandidate & { matchTier: MatchTier; score: number }>;
+    searched: { packages: number; entities: number };
+  }> {
+    const empty = { packages: 0, entities: 0 };
+    if (!query.trim()) {
+      return { found: false, matches: [], searched: empty };
+    }
+
+    const project = await this.openProject(projectPath, opts?.subProject);
+    if (!project.db) {
+      return { found: false, matches: [], searched: empty };
+    }
+
+    // Same fan-out as buildGraphQuerySources (root DB + every existing
+    // workspace package DB), but annotated with the package name each DB
+    // belongs to, which the identity blocks carry.
+    const rootPackageRow = (project.workspacePackageRows ?? []).find(
+      (row) => row.db_path === project.sqlitePath,
+    );
+    const sources: EntitySearchSource[] = [
+      {
+        db: project.db.db,
+        packageName: rootPackageRow?.name ?? path.basename(projectPath),
+        mapFile: (file) => file,
+        isRootPackage: true,
+      },
+    ];
+    const seenDbPaths = new Set<string>([project.sqlitePath]);
+    for (const pkg of project.workspacePackageRows ?? []) {
+      if (!pkg.db_path || seenDbPaths.has(pkg.db_path)) continue;
+      const db = this.packageDbHandle(project, pkg.db_path);
+      if (!db) continue;
+      seenDbPaths.add(pkg.db_path);
+      sources.push({
+        db,
+        packageName: pkg.name,
+        mapFile: (file) => this.mapPackageFile(projectPath, pkg.path, file),
+        isRootPackage: false,
+      });
+    }
+
+    const kindFilter = opts?.kinds?.length
+      ? ` AND e.kind IN (${opts.kinds.map(() => "?").join(",")})`
+      : "";
+    const kindParams = opts?.kinds?.length ? [...opts.kinds] : [];
+
+    // Prefilter bound: the ranker grants compound headroom (edit distance up
+    // to 3) only to names of normalized length >= 15, and a distance-3 match
+    // against such a name requires a normalized query of length >= 12, so
+    // shorter queries keep the tighter, cheaper bound of 2 without losing a
+    // tier. Queries of normalized length <= 1 skip the fuzzy prefilter
+    // entirely: they can only rank in the exact / case-insensitive tiers,
+    // which the equality lookup below covers (the fuzzy `%q%` scan is what
+    // made a 1-character probe cost ~565 ms on the large fixture).
+    const queryNorm = normalizeEntityName(query);
+    const prefilter =
+      queryNorm.length <= 1
+        ? {
+            clause: "e.name = ? OR lower(e.name) = lower(?)",
+            params: [query.trim(), query.trim().toLowerCase()],
+          }
+        : buildEntityPrefilter(query, queryNorm.length >= 12 ? 3 : 2);
+
+    const entitySelect = (whereClause: string) => `
+      SELECT e.id, e.kind, e.name, e.line, e."column", e.data_json,
+             f.path as file,
+             ex.name as export_name, ex.is_default as export_is_default
+      FROM entities e
+      JOIN scopes sc ON e.scope_id = sc.id
+      JOIN files f ON sc.file_id = f.id
+      LEFT JOIN symbols s ON s.entity_id = e.id
+      LEFT JOIN exports ex ON ex.symbol_id = s.id
+      WHERE e.kind != 'import'${kindFilter}
+        AND (${whereClause})
+    `;
+
+    const candidates: EntityCandidate[] = [];
+    const seenEntityIds = new Set<string>();
+    let queriedPackages = 0;
+    let candidatesConsidered = 0;
+
+    // Turns one source's prefilter rows into candidates: groups the join rows
+    // per entity, applies the export-index fallback, exportsOnly and fileGlob
+    // filters. Shared by the main prefilter pass and the recall fallback
+    // pass. Returns how many candidates were added.
+    const collectRows = (
+      rows: EntityPrefilterRow[],
+      source: EntitySearchSource,
+    ): number => {
+      if (rows.length === 0) return 0;
+
+      // Group join rows per entity: aliases produce several symbol rows and
+      // exports multiply on top of them.
+      const accum = new Map<string, EntityCandidateAccum>();
+      for (const row of rows) {
+        if (!row.name) continue;
+        let entry = accum.get(row.id);
+        if (!entry) {
+          entry = {
+            id: row.id,
+            kind: row.kind,
+            name: row.name,
+            line: row.line,
+            column: row.column,
+            data_json: row.data_json,
+            file: row.file,
+            exportNames: new Set<string>(),
+          };
+          accum.set(row.id, entry);
+        }
+        if (row.export_name) {
+          entry.exportNames.add(row.export_name);
+        } else if (row.export_is_default === 1) {
+          entry.exportNames.add("default");
+        }
+      }
+      if (accum.size === 0) return 0;
+
+      // The central package_export_index is the fallback export signal for
+      // workspace package entities that have no local exports row: an exact
+      // (name, file) match in the entity's own package counts as exported.
+      // The root package never consults the index (its exports table is
+      // authoritative and its file paths are project-relative).
+      let exportIndexStmt: Database.Statement | null = null;
+      // Wrapped in a holder object so TypeScript does not narrow it to null
+      // across the closure boundary (assignments happen in lookupExportIndex).
+      const centralRef: { db: Database.Database | null } = { db: null };
+      const lookupExportIndex = (
+        name: string,
+        file: string,
+      ): string | null => {
+        if (source.isRootPackage) return null;
+        const workspaceDbPath = project.workspaceDbPath;
+        if (!workspaceDbPath || !fs.existsSync(workspaceDbPath)) return null;
+        try {
+          if (!centralRef.db) {
+            centralRef.db = new Database(workspaceDbPath, { readonly: true });
+          }
+          if (!exportIndexStmt) {
+            exportIndexStmt = centralRef.db.prepare(
+              `SELECT export_name FROM package_export_index
+               WHERE export_name = ? AND file_path = ? LIMIT 1`,
+            );
+          }
+          const hit = exportIndexStmt.get(name, file) as
+            | { export_name: string }
+            | undefined;
+          return hit?.export_name ?? null;
+        } catch {
+          return null;
+        }
+      };
+
+      let added = 0;
+      for (const entry of accum.values()) {
+        if (seenEntityIds.has(entry.id)) continue;
+
+        let isExported = entry.exportNames.size > 0;
+        let exportNames = [...entry.exportNames];
+        if (!isExported) {
+          const indexed = lookupExportIndex(entry.name, entry.file);
+          if (indexed) {
+            isExported = true;
+            exportNames = [indexed];
+          }
+        }
+        if (opts?.exportsOnly && !isExported) continue;
+
+        const filePath = source.mapFile(entry.file);
+        if (
+          opts?.fileGlob &&
+          !minimatch(filePath, opts.fileGlob, { dot: true, nocase: true })
+        ) {
+          continue;
+        }
+
+        seenEntityIds.add(entry.id);
+        candidatesConsidered++;
+        added++;
+        candidates.push({
+          id: entry.id,
+          kind: entry.kind,
+          name: entry.name,
+          displayName: extractEntityDisplayName(entry.data_json),
+          packageName: source.packageName,
+          filePath,
+          line: entry.line ?? undefined,
+          column: entry.column ?? undefined,
+          isExported,
+          exportNames,
+        });
+      }
+
+      centralRef.db?.close();
+      return added;
+    };
+
+    // Runs one SELECT shape over every source. Counts a package even when it
+    // returns zero rows (mirrors the previous behavior of `searched`).
+    const querySources = (whereClause: string, params: string[]): number => {
+      const sql = entitySelect(whereClause);
+      let packages = 0;
+      for (const source of sources) {
+        if (opts?.packageName && source.packageName !== opts.packageName) {
+          continue;
+        }
+        let rows: EntityPrefilterRow[];
+        try {
+          rows = source.db
+            .prepare(sql)
+            .all(...kindParams, ...params) as EntityPrefilterRow[];
+        } catch {
+          continue;
+        }
+        packages++;
+        candidatesConsidered += collectRows(rows, source);
+      }
+      return packages;
+    };
+
+    queriedPackages += querySources(prefilter.clause, prefilter.params);
+
+    let ranked = rankEntityCandidates(query, candidates, {
+      limit: opts?.limit,
+    });
+
+    // Recall fallback for descriptive ("type-only") queries like "the
+    // sidebar component": tiered ranking needs token-group or name-tail
+    // correspondence and returns nothing for them. When ranking comes back
+    // sparse — fewer results than the caller's limit asks for (floored at 5)
+    // or nothing above the token tier — collect additional candidates whose
+    // name contains any informative query token and re-rank everything with
+    // the matcher's "recall" tier enabled. The recall tier ranks below
+    // "levenshtein", so established matches never move.
+    const effectiveLimit = opts?.limit ?? 25;
+    const aboveTokenTiers: ReadonlySet<MatchTier> = new Set([
+      "exact",
+      "case-insensitive",
+      "normalized",
+      "substring",
+    ]);
+    // When the tiered list already fills the limit, recall candidates can
+    // never enter the slice (they rank strictly below every existing tier),
+    // so the recall pass — two extra ranks plus per-token scans — is skipped.
+    // A full list of token-tier hits ("side nav" -> 25 token results) is a
+    // perfectly good answer without recall.
+    const sparse =
+      (ranked.length < Math.min(5, effectiveLimit) ||
+        !ranked.some((match) => aboveTokenTiers.has(match.matchTier))) &&
+      ranked.length < effectiveLimit;
+    const recallTokens = sparse ? informativeQueryTokens(query) : [];
+
+    // Recall candidate collection. Token rarity is measured per source with
+    // one aggregate scan (per-token SUM of LIKEs over `entities`), then
+    // tokens are fetched rarest-first, each into whatever room is left under
+    // RECALL_POOL_CAP — so a common token ("bar" over 40k rows) only fills
+    // what the rare tokens left open instead of flooding the pool. Candidates
+    // already collected by the main pass are skipped via seenEntityIds.
+    const collectRecallCandidates = (tokens: string[]): number => {
+      let added = 0;
+      for (const source of sources) {
+        if (opts?.packageName && source.packageName !== opts.packageName) {
+          continue;
+        }
+        if (added >= RECALL_POOL_CAP) break;
+
+        let counts: Array<number | null>;
+        try {
+          const countSql = `SELECT ${tokens
+            .map((_, i) => `SUM(e.name LIKE ? ESCAPE '\\') AS c${i}`)
+            .join(", ")}
+            FROM entities e WHERE e.kind != 'import'${kindFilter}`;
+          const row = source.db
+            .prepare(countSql)
+            .get(...kindParams, ...tokens.map((t) => `%${escapeLikeLiteral(t)}%`)) as Record<
+            string,
+            number | null
+          >;
+          counts = tokens.map((_, i) => row[`c${i}`] ?? 0);
+        } catch {
+          continue;
+        }
+        const order = tokens
+          .map((token, i) => ({
+            token,
+            count: counts[i] ?? 0,
+            pattern: `%${escapeLikeLiteral(token)}%`,
+          }))
+          .filter((entry) => entry.count > 0)
+          .sort((a, b) => a.count - b.count);
+
+        for (const entry of order) {
+          if (added >= RECALL_POOL_CAP) break;
+          const remaining = RECALL_POOL_CAP - added;
+          try {
+            const rows = source.db
+              .prepare(
+                `${entitySelect(`e.name LIKE ? ESCAPE '\\'`)} LIMIT ${remaining}`,
+              )
+              .all(...kindParams, entry.pattern) as EntityPrefilterRow[];
+            added += collectRows(rows, source);
+          } catch {
+            continue;
+          }
+        }
+      }
+      return added;
+    };
+
+    // Re-rank whenever the query is sparse and has informative tokens, even
+    // when the recall scan adds nothing: candidates already collected by the
+    // main prefilter (it is intentionally broad) may have earned no tier and
+    // only score once the matcher's recall tier is enabled.
+    if (recallTokens.length > 0) {
+      collectRecallCandidates(recallTokens);
+      ranked = rankEntityCandidates(query, candidates, {
+        limit: opts?.limit,
+        recall: true,
+      });
+    }
+
+
+    // Project each match to the requested identity-block keys, mirroring the
+    // server's filterFields semantics (unknown keys are skipped; a projection
+    // that matches nothing keeps the match intact).
+    const fields = opts?.fields;
+    const matches =
+      fields && fields.length > 0
+        ? ranked.map((match) => {
+            const projected: Record<string, unknown> = {};
+            for (const field of fields) {
+              if (field in match) {
+                projected[field] =
+                  (match as unknown as Record<string, unknown>)[field];
+              }
+            }
+            return Object.keys(projected).length > 0
+              ? (projected as unknown as EntityCandidate & {
+                  matchTier: MatchTier;
+                  score: number;
+                })
+              : match;
+          })
+        : ranked;
+
+    return {
+      found: matches.length > 0,
+      matches,
+      searched: { packages: queriedPackages, entities: candidatesConsidered },
+    };
   }
 
   async getPackageImports(

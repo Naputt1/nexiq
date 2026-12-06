@@ -860,6 +860,81 @@ describe("BackendServer", () => {
     });
   });
 
+  describe("find_entity", () => {
+    it("should handle find_entity tool", async () => {
+      const mockResult = {
+        found: true,
+        matches: [
+          {
+            id: "ent-1",
+            kind: "component",
+            name: "Sidebar",
+            packageName: "app",
+            filePath: "/src/Sidebar.tsx",
+            line: 1,
+            column: 1,
+            isExported: true,
+            exportNames: ["Sidebar"],
+            matchTier: "exact",
+            score: 100,
+          },
+        ],
+        searched: { packages: 2, entities: 3 },
+      };
+      vi.mocked(mockProjectManager.searchEntities).mockResolvedValue(
+        mockResult as never,
+      );
+
+      const args = {
+        projectPath: "/test",
+        subProject: "packages/app",
+        query: "side",
+        kinds: ["component"],
+        limit: 3,
+      };
+      const result = await server.handleCallTool({ name: "find_entity", args });
+
+      expect(mockProjectManager.searchEntities).toHaveBeenCalledWith(
+        "/test",
+        "side",
+        {
+          kinds: ["component"],
+          exportsOnly: undefined,
+          packageName: undefined,
+          fileGlob: undefined,
+          limit: 3,
+          fields: undefined,
+          subProject: "packages/app",
+        },
+      );
+
+      const data = (result as unknown as { structuredContent: Record<string, unknown> })
+        .structuredContent as Record<string, unknown>;
+      expect(data.found).toBe(true);
+      expect(data.matches).toHaveLength(1);
+      expect((data.matches as Array<{ name: string }>)[0]!.name).toBe("Sidebar");
+      expect(data.searched).toEqual({ packages: 2, entities: 3 });
+    });
+
+    it("should pass through a no-match result from find_entity", async () => {
+      vi.mocked(mockProjectManager.searchEntities).mockResolvedValue({
+        found: false,
+        matches: [],
+        searched: { packages: 1, entities: 0 },
+      });
+
+      const result = await server.handleCallTool({
+        name: "find_entity",
+        args: { projectPath: "/test", query: "zzqqxx" },
+      });
+
+      const data = (result as unknown as { structuredContent: Record<string, unknown> })
+        .structuredContent as Record<string, unknown>;
+      expect(data.found).toBe(false);
+      expect(data.matches).toEqual([]);
+    });
+  });
+
   describe("Self-Termination", () => {
     it("should start exit countdown when last connection drops", async () => {
       vi.useFakeTimers();
