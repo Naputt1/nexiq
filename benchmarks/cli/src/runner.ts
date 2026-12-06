@@ -175,7 +175,10 @@ export class McpRunner {
       command: "node",
       args: ["--max-old-space-size=4096", serverPath, ...args],
       stderr: "pipe",
-      env: { PORT: "0" },
+      // StdioClientTransport replaces the child environment when `env` is set,
+      // so inherit ours: the server needs PATH/HOME and NEXIQ_* tuning vars
+      // (analysis heap, worker heap) to behave like a normal launch.
+      env: { ...process.env, PORT: "0" },
     });
     const stderrStream = (this.transport as unknown as { _stderrStream?: NodeJS.ReadableStream })._stderrStream;
     if (stderrStream) {
@@ -212,12 +215,19 @@ export class McpRunner {
   async callTool(name: string, args: unknown) {
     if (!this.client) throw new Error("Client not started");
     try {
+      // The MCP SDK defaults to a 60s request timeout, which a cold analysis of
+      // the large fixture exceeds. Keep the SDK deadline in sync with ours so
+      // the first (cache-warming) tool call does not kill the runner.
       return await withTimeout(
-        this.client.callTool({
-          name,
-          arguments: args as Record<string, unknown>,
-        }),
-        300_000,
+        this.client.callTool(
+          {
+            name,
+            arguments: args as Record<string, unknown>,
+          },
+          undefined,
+          { timeout: 600_000 },
+        ),
+        600_000,
         `callTool(${name})`,
       );
     } catch (e) {

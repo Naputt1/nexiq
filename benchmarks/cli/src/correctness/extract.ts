@@ -126,6 +126,39 @@ export function extract(
     case "renderedByFiles":
       return unique(collectFiles(asArray(record.renderedBy), rootAbs));
 
+    case "impactFiles": {
+      // "What else changes" is about consumers, not the seed's own file. The
+      // tool reports same-file prop/method churn alongside cross-file hits, so
+      // drop the seed file when the response names it.
+      const seedFile = asString(asRecord(record.seed)?.file);
+      const seed = seedFile ? normalizePath(seedFile, rootAbs) : "";
+      return unique(
+        collectFiles(asArray(record.affected), rootAbs).filter(
+          (file) => file !== seed,
+        ),
+      );
+    }
+
+    case "unusedExportFiles": {
+      // Low-confidence candidates are default exports and anonymous symbols;
+      // they are not a usable answer set. Keep high and barrel-re-export medium.
+      const files: string[] = [];
+      for (const item of asArray(record.candidates)) {
+        const candidate = asRecord(item);
+        if (!candidate) continue;
+        if (asString(candidate.confidence) === "low") continue;
+        const file = asString(candidate.file);
+        if (!file) continue;
+        const rel = normalizePath(file, rootAbs);
+        if (rel) files.push(rel);
+      }
+      return unique(files);
+    }
+
+    case "unusedExportFileGroups":
+      // `includeFiles: true` groups files whose every export is unused.
+      return unique(collectFiles(asArray(record.files), rootAbs));
+
     case "traceChain": {
       const out: string[] = [];
       for (const step of asArray(record.chain)) {

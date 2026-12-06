@@ -431,6 +431,302 @@
         "components/advanced_create_post/advanced_create_post.tsx"
       ],
       "notes": "ConfirmDialog does not exist at this commit. Replaced with NotifyConfirmModal, the wrapper around ConfirmModal (definition components/notify_confirm_modal.tsx, 2 consumers)."
+    },
+    {
+      "id": "large-D1",
+      "corpus": "large",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "If GenericModal changes (props or rendering), which files directly render it and would need a compatibility check? Answer with file paths.",
+      "tool": {
+        "name": "get_change_impact",
+        "args": {
+          "symbol": "GenericModal",
+          "maxDepth": 1
+        }
+      },
+      "extractor": "impactFiles",
+      "truth": [
+        "components/admin_console/billing/delete_workspace/delete_workspace_modal.tsx",
+        "components/admin_console/license_settings/modals/confirm_license_removal_modal.tsx",
+        "components/admin_console/license_settings/modals/ee_license_modal.tsx",
+        "components/admin_console/license_settings/modals/upload_license_modal.tsx",
+        "components/air_gapped_self_hosted_purchase_modal/index.tsx",
+        "components/announcement_bar/no_internet_connection/no_internet_connection.tsx",
+        "components/at_sum_members_mention/notification_from_members_modal.tsx",
+        "components/cloud_start_trial/request_business_email_modal.tsx",
+        "components/cloud_usage_modal/index.tsx",
+        "components/cloud_usage_modal/mini_modal.tsx",
+        "components/custom_status/custom_status_modal.tsx",
+        "components/delete_category_modal/delete_category_modal.tsx",
+        "components/dnd_custom_time_picker_modal/dnd_custom_time_picker_modal.tsx",
+        "components/drafts/draft_actions/delete_draft_modal.tsx",
+        "components/drafts/draft_actions/send_draft_modal.tsx",
+        "components/edit_category_modal/edit_category_modal.tsx",
+        "components/feature_restricted_modal/feature_restricted_modal.tsx",
+        "components/feedback_modal/feedback.tsx",
+        "components/forward_post_modal/forward_post_modal.tsx",
+        "components/learn_more_trial_modal/learn_more_trial_modal.tsx",
+        "components/menu/menu.tsx",
+        "components/menu/sub_menu.tsx",
+        "components/more_channels/more_channels.tsx",
+        "components/new_channel_modal/new_channel_modal.tsx",
+        "components/post_edit_history/restore_post_modal.tsx",
+        "components/post_reminder_custom_time_picker_modal/post_reminder_custom_time_picker_modal.tsx",
+        "components/product_notices_modal/product_notices_modal.tsx",
+        "components/purchase_in_progress_modal/index.tsx",
+        "components/screening_in_progress_modal/index.tsx",
+        "components/switch_to_yearly_plan_confirm_modal/index.tsx",
+        "components/threading/global_threads/mark_all_threads_as_read_modal/mark_all_threads_as_read_modal.tsx",
+        "components/three_days_left_trial_modal/three_days_left_trial_modal.tsx",
+        "components/tours/crt_tour/collapsed_reply_threads_modal/collapsed_reply_threads_modal.tsx",
+        "components/trial_benefits_modal/trial_benefits_modal.tsx",
+        "components/work_templates/index.tsx"
+      ],
+      "notes": "Direct renderers exclude generic_modal.test.tsx (includeTests defaults false); same set as large-A3."
+    },
+    {
+      "id": "large-D2",
+      "corpus": "large",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "If NotifyConfirmModal changes, which production files directly import or use it and would need checking? Answer with file paths.",
+      "tool": {
+        "name": "get_change_impact",
+        "args": {
+          "symbol": "NotifyConfirmModal",
+          "maxDepth": 1
+        }
+      },
+      "extractor": "impactFiles",
+      "truth": [
+        "components/advanced_create_comment/advanced_create_comment.tsx",
+        "components/advanced_create_post/advanced_create_post.tsx"
+      ],
+      "notes": "grep -w NotifyConfirmModal: the two dialogType consumers. Its own file and tests are excluded."
+    },
+    {
+      "id": "large-D3",
+      "corpus": "large",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "If FocusTrap changes, which production file directly renders it and would need a compatibility check? Answer with file paths.",
+      "tool": {
+        "name": "get_change_impact",
+        "args": {
+          "symbol": "FocusTrap",
+          "maxDepth": 1
+        }
+      },
+      "extractor": "impactFiles",
+      "truth": [
+        "packages/components/src/generic_modal/generic_modal.tsx"
+      ],
+      "notes": "FocusTrap is rendered only at packages/components/src/generic_modal/generic_modal.tsx:193."
+    },
+    {
+      "id": "large-D4",
+      "corpus": "large",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "If ConfirmModalRedux changes, which production files directly import or use it? Answer with file paths.",
+      "tool": {
+        "name": "get_change_impact",
+        "args": {
+          "symbol": "ConfirmModalRedux",
+          "maxDepth": 1
+        }
+      },
+      "extractor": "impactFiles",
+      "truth": [
+        "components/integrations/delete_integration_link/delete_integration_link.tsx",
+        "components/notify_confirm_modal.tsx"
+      ],
+      "notes": "Direct consumers: notify_confirm_modal.tsx (JSX) and delete_integration_link.tsx (dialogType). Barrel index and test file excluded."
+    },
+    {
+      "id": "large-E1",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Which exports in packages/mattermost-redux/src/actions/gifs.ts are unused anywhere outside that file? Answer with the file path if it has any, otherwise [].",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "pathPrefix": "packages/mattermost-redux/src/actions/gifs.ts",
+      "truth": [
+        "packages/mattermost-redux/src/actions/gifs.ts"
+      ],
+      "notes": "searchIfNeeded, searchByIdIfNeeded, saveSearchPriorLocation occur only at their definitions (grep -w)."
+    },
+    {
+      "id": "large-E2",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Which files under components/tours/ contain exports that are unused anywhere outside their own file? Answer with file paths.",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "pathPrefix": "components/tours/",
+      "truth": [
+        "components/tours/constant.ts"
+      ],
+      "notes": "ChannelsTourTelemetryPrefix, OtherToolsTour, WorkTemplatesTour occur only at their definitions (grep -w)."
+    },
+    {
+      "id": "large-E3",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Which exports in actions/views/channel_sidebar.ts are unused anywhere outside that file? Answer with the file path if it has any, otherwise [].",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "pathPrefix": "actions/views/channel_sidebar.ts",
+      "truth": [
+        "actions/views/channel_sidebar.ts"
+      ],
+      "notes": "setFirstChannelName occurs only at its definition (grep -w)."
+    },
+    {
+      "id": "large-E4",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Which exports in utils/limits.tsx are unused anywhere outside that file? Answer with the file path if it has any, otherwise [].",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "pathPrefix": "utils/limits.tsx",
+      "truth": [
+        "utils/limits.tsx"
+      ],
+      "notes": "toUsagePercent occurs only at its definition (grep -w)."
+    },
+    {
+      "id": "large-E5",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Which exports in packages/mattermost-redux/src/actions/channel_categories.ts are unused anywhere outside that file? Answer with the file path if it has any, otherwise [].",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "pathPrefix": "packages/mattermost-redux/src/actions/channel_categories.ts",
+      "truth": [
+        "packages/mattermost-redux/src/actions/channel_categories.ts"
+      ],
+      "notes": "expandCategory and collapseCategory occur only at their definitions (grep -w)."
+    },
+    {
+      "id": "large-E6",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Which exports in selectors/onboarding.ts are unused anywhere outside that file? Answer with the file path if it has any, otherwise [].",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "pathPrefix": "selectors/onboarding.ts",
+      "truth": [
+        "selectors/onboarding.ts"
+      ],
+      "notes": "legacyNextStepsNotFinished is exported but never imported; its only other occurrence is its selector name string."
+    },
+    {
+      "id": "large-F1",
+      "corpus": "large",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "If DefinitelyNotARealSymbol changes, which files are affected? Answer with file paths, or [] if no such symbol exists.",
+      "tool": {
+        "name": "get_change_impact",
+        "args": {
+          "symbol": "DefinitelyNotARealSymbol",
+          "maxDepth": 2
+        }
+      },
+      "extractor": "impactFiles",
+      "truth": [],
+      "notes": "Unanswerable impact: the tool must return not-found rather than invent consumers."
+    },
+    {
+      "id": "large-F2",
+      "corpus": "large",
+      "class": "impact",
+      "tag": "direct",
+      "prompt": "If GenericModall changes, which files are affected? Answer with file paths, or [] if no such symbol exists.",
+      "tool": {
+        "name": "get_change_impact",
+        "args": {
+          "symbol": "GenericModall",
+          "maxDepth": 2
+        }
+      },
+      "extractor": "impactFiles",
+      "truth": [],
+      "notes": "Typo variant must not fuzzy-match GenericModal; answer is []."
+    },
+    {
+      "id": "large-F3",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Does @mattermost/components contain any export that nothing outside its own file uses? Answer with file paths, or [] if every export has a consumer.",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "packageName": "@mattermost/components",
+          "includeTypes": false,
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "truth": [],
+      "notes": "Every export of the 11-file components package is consumed by the webapp; answer is []."
+    },
+    {
+      "id": "large-F4",
+      "corpus": "large",
+      "class": "dead-code",
+      "tag": "direct",
+      "prompt": "Does @mattermost/client contain any export that nothing outside the package imports? Answer with file paths, or [] if every export is used.",
+      "tool": {
+        "name": "find_unused_exports",
+        "args": {
+          "packageName": "@mattermost/client",
+          "includeTypes": false,
+          "limit": 500
+        }
+      },
+      "extractor": "unusedExportFiles",
+      "truth": [],
+      "notes": "WebSocketMessage is reported as a medium barrel candidate but is imported by components/msg_typing/msg_typing.tsx:7; answer is []."
     }
   ]
 }

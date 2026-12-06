@@ -507,3 +507,98 @@ run-2 results JSON, logs `evergreen-agent-run*.log`. No truth, scorer, engine,
 or prompt file changed for this phase. Publishing remains a manual action,
 not yet performed. The artifact is closed: both headline claims are measured
 on fresh data, every number traceable, and nothing further is claimed.
+
+## Phase 10 — new tools: get_change_impact and find_unused_exports (2026-12-07)
+
+Scope: the two Phase-5 tools, measured on the `large` (mattermost-webapp)
+corpus only. Truth was read out of the fixture before any run and is recorded
+in `truth/queries.json` (`large-D1…F4`, 14 queries). Four impact queries ask
+"who consumes X" (`D`), six dead-code queries name a file whose exports are
+unused outside it (`E`), and four negative queries must return nothing: a
+nonexistent symbol, a typo, a package with no unused exports, and a package
+whose only candidate is a verified false positive (`F`). `E` queries use
+`pathPrefix` so a project-wide candidate list is scored on the asked file.
+
+### Deterministic tool layer (14/14 queries, one run)
+
+| query | tool | predicted | truth | F1 | read |
+|---|---|---|---:|---:|---|
+| D1 GenericModal | get_change_impact | `focus_trap/index.tsx` | 35 renderer files | 0.00 | returned a **child**, not a consumer |
+| D2 NotifyConfirmModal | get_change_impact | `confirm_modal_redux.tsx` | 2 consumer files | 0.00 | returned a **child**, not a consumer |
+| D3 FocusTrap | get_change_impact | — | `generic_modal.tsx` | 0.00 | returned nothing |
+| D4 ConfirmModalRedux | get_change_impact | `confirm_modal.tsx` | 2 consumer files | 0.00 | returned a **child**, not a consumer |
+| E1 `actions/gifs.ts` | find_unused_exports | exact file | exact file | 1.00 | — |
+| E2 `components/tours/constant.ts` | find_unused_exports | exact file | exact file | 1.00 | — |
+| E3 `actions/views/channel_sidebar.ts` | find_unused_exports | exact file | exact file | 1.00 | — |
+| E4 `utils/limits.tsx` | find_unused_exports | exact file | exact file | 1.00 | — |
+| E5 `channel_categories.ts` | find_unused_exports | exact file | exact file | 1.00 | — |
+| E6 `selectors/onboarding.ts` | find_unused_exports | exact file | exact file | 1.00 | — |
+| F1 nonexistent symbol | get_change_impact | — | — | 1.00 | error + hint, no fabrication |
+| F2 typo `GenericModall` | get_change_impact | — | — | 1.00 | error + hint, no fabrication |
+| F3 `@mattermost/components` | find_unused_exports | — | — | 1.00 | empty list, correct |
+| F4 `@mattermost/client` | find_unused_exports | `packages/client/src/index.ts` | — | 0.00 | false positive (`WebSocketMessage`) |
+
+Aggregate: **macro-F1 0.64**, precision 0.64, recall 0.71, **silent-miss 0%**.
+`hardMacroF1` is 0.00 only because every query in this slice is tagged
+`direct`; the hard subset is empty, so that number is not comparable to the
+full-suite 0.90 gate and is not a regression signal. Run artifact:
+`results/correctness_2026-12-06T17-18-28.771Z.json`.
+
+Reads:
+
+1. **`find_unused_exports` is sound on clean cases.** Six independent files
+   with grep-verified dead exports were each the only file reported in the
+   scoped set (1.00), and three of four negatives were empty. The one failure
+   is a known type-only import: `WebSocketMessage` **is** imported at
+   `components/msg_typing/msg_typing.tsx:7`, so reporting it from
+   `packages/client/src/index.ts` as a medium candidate is a false positive,
+   not truth error. That is exactly the "candidate, not verdict" contract
+   working as designed — but it costs precision.
+2. **`get_change_impact` fails every impact query, and the failure is
+   directional, not noisy.** Each non-empty prediction is the seed's *child*:
+   `GenericModal` → `FocusTrap` (`generic_modal.tsx:9,193` renders it),
+   `NotifyConfirmModal` → `ConfirmModalRedux` (`notify_confirm_modal.tsx:132`),
+   `ConfirmModalRedux` → `ConfirmModal`. The product question ("who breaks if I
+   change X") is the opposite direction. Evidence chain:
+   - `packages/server/src/changeImpact.ts:285-312` walks `WHERE r.to_id IN
+     (frontier)` and returns `from_id`; the comment at line 403 states the
+     assumption "move to from_id ('who depends on this')".
+   - Real analyzer edges are child → parent/dependent:
+     `packages/analyser/src/renderGraph.test.ts:123-124` asserts
+     `{from_id: child, to_id: parent}`, and `fileDB.ts:798,891` builds render
+     edges `from: render.srcId` to the owning component.
+   - `packages/server/src/changeImpact.test.ts` seeds the inverse edge
+     (`{from: "App", to: "Button"}` for App renders Button), so the unit test
+     agrees with the code and the real graph disagrees with both.
+   This is a correctness bug in the tool (PR #86), out of scope for this
+   benchmark branch; the queries are the durable failing proof.
+3. **The negatives do not cost a confident wrong answer.** All four exit with
+   a hint/empty result, silent-miss 0%. The token-cost side of the
+   "unanswerable" failure mode (+61% previously) cannot be measured without
+   the agent layer.
+
+### Agent layer (blocked)
+
+The agent arm did not run: OpenCode Go returned **HTTP 429 — weekly usage limit
+reached, resets in 6h 40m** on every trial, both arms. The harness recorded
+those as errors; that artifact is not evidence and is not cited. The exact
+command to run once the quota resets:
+
+```bash
+pnpm --filter=@nexiq/benchmark-cli correctness --layer=all --trials=3
+```
+
+For a cheaper first look, append
+`--query=large-D1,large-D2,large-D4,large-E1,large-E2,large-F1,large-F4`.
+Token/call numbers and the nexiq-vs-grep accuracy delta remain **unmeasured**
+for the new tools; no cost claim is made here.
+
+### What this does and does not prove
+
+- Proves `find_unused_exports` is precise on grep-verified dead exports and
+  able to stay empty on three negative shapes, with a reproducible false
+  positive on type-only imports.
+- Proves `get_change_impact` currently returns dependencies instead of
+  dependents on real analyzer data — the exact opposite of its contract.
+- Does not prove either tool saves tokens or calls versus grep; that requires
+  the blocked agent run.

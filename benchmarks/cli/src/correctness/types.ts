@@ -18,6 +18,9 @@ export const ExtractorKindSchema = z.enum([
   "fieldAccessFiles",
   "renderedByFiles",
   "traceChain",
+  "impactFiles",
+  "unusedExportFiles",
+  "unusedExportFileGroups",
 ]);
 export type ExtractorKind = z.infer<typeof ExtractorKindSchema>;
 
@@ -25,6 +28,7 @@ export const QueryClassSchema = z.enum([
   "renderer-discovery",
   "prop-origin",
   "impact",
+  "dead-code",
 ]);
 export type QueryClass = z.infer<typeof QueryClassSchema>;
 
@@ -51,6 +55,12 @@ export const QuerySchema = z.object({
   prompt: z.string().min(1),
   tool: ToolSpecSchema,
   extractor: ExtractorKindSchema,
+  /**
+   * Optional scope for the answer set (a corpus-relative file or directory).
+   * Used when the tool answers project-wide but the question is scoped; the
+   * predicted set is intersected with this prefix before scoring.
+   */
+  pathPrefix: z.string().optional(),
   /** null means "not hand-verified yet"; the run refuses to score it. */
   truth: z.array(z.string()).nullable(),
   notes: z.string().optional(),
