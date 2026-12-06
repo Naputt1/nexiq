@@ -43,22 +43,25 @@ export function buildVisitors(
   usage: UsageCollector = createUsageCollector(componentDB, fileName),
 ): ReturnType<typeof mergeVisitors> {
   const { mayReact } = kind;
+  // returnJSX and the export HOC scans only look for JSX/portal nodes, so
+  // they are provably false for every function when neither is present.
+  const scanReact = kind.hasJSX || kind.hasJSXLike;
 
   return mergeVisitors(
     {
       ImportDeclaration: ImportDeclaration(componentDB, fileName),
-      ExportNamedDeclaration: ExportNamedDeclaration(componentDB, fileName),
+      ExportNamedDeclaration: ExportNamedDeclaration(componentDB, fileName, scanReact),
       ExportAllDeclaration: ExportAllDeclaration(componentDB, fileName),
-      ExportDefaultDeclaration: ExportDefaultDeclaration(componentDB, fileName),
-      FunctionDeclaration: FunctionDeclaration(componentDB, fileName),
-      ClassDeclaration: ClassDeclaration(componentDB, fileName),
-      ClassExpression: ClassDeclaration(componentDB, fileName),
+      ExportDefaultDeclaration: ExportDefaultDeclaration(componentDB, fileName, scanReact),
+      FunctionDeclaration: FunctionDeclaration(componentDB, fileName, scanReact),
+      ClassDeclaration: ClassDeclaration(componentDB, fileName, scanReact),
+      ClassExpression: ClassDeclaration(componentDB, fileName, scanReact),
       ClassMethod: ClassMethod(componentDB, fileName),
       ClassPrivateMethod: ClassMethod(componentDB, fileName),
       ClassProperty: ClassProperty(componentDB, fileName),
       ClassPrivateProperty: ClassProperty(componentDB, fileName),
       ClassAccessorProperty: ClassProperty(componentDB, fileName),
-      VariableDeclarator: VariableDeclarator(componentDB, fileName),
+      VariableDeclarator: VariableDeclarator(componentDB, fileName, scanReact),
       ReturnStatement: ReturnStatement(componentDB, fileName),
       ArrowFunctionExpression: ArrowFunctionExpression(componentDB, fileName),
       FunctionExpression: FunctionExpression(componentDB, fileName),

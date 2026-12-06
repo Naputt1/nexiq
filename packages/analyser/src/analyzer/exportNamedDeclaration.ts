@@ -8,6 +8,7 @@ import { getPattern, getPatternIdentifiers } from "./pattern.ts";
 export default function ExportNamedDeclaration(
   componentDB: ComponentDB,
   fileName: string,
+  scanReact = true,
 ): traverse.VisitNode<traverse.Node, t.ExportNamedDeclaration> {
   return {
     exit(nodePath) {
@@ -29,9 +30,11 @@ export default function ExportNamedDeclaration(
           name = decl.id?.name;
         } else if (decl.type === "FunctionDeclaration") {
           let isComponent = false;
-          t.traverseFast(decl, (n) => {
-            if (t.isJSXElement(n)) isComponent = true;
-          });
+          if (scanReact) {
+            t.traverseFast(decl, (n) => {
+              if (t.isJSXElement(n)) isComponent = true;
+            });
+          }
 
           exportKind = isComponent ? "component" : "function";
           name = decl.id?.name;

@@ -15,6 +15,7 @@ import { getDeterministicId } from "../utils/hash.ts";
 export default function FunctionDeclaration(
   componentDB: ComponentDB,
   fileName: string,
+  scanReact = true,
 ): traverse.VisitNode<traverse.Node, t.FunctionDeclaration> {
   return (nodePath) => {
     if (!nodePath.node.id) return;
@@ -43,7 +44,7 @@ export default function FunctionDeclaration(
     };
 
     if (nodePath.parentPath.scope.block.type === "Program") {
-      if (returnJSX(nodePath.node)) {
+      if (scanReact && returnJSX(nodePath.node)) {
         const { props, propName } = getProps(nodePath, undefined, componentId);
         componentDB.addFunctionComponent(fileName, {
           name: pattern,

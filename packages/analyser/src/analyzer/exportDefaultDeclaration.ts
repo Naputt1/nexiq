@@ -49,6 +49,7 @@ export function getHocWrappedComponentName(node: t.Node): string | null {
 export default function ExportDefaultDeclaration(
   componentDB: ComponentDB,
   fileName: string,
+  scanReact = true,
 ): traverse.VisitNode<traverse.Node, t.ExportDefaultDeclaration> {
   return {
     exit(nodePath) {
@@ -66,9 +67,11 @@ export default function ExportDefaultDeclaration(
         name = decl.id?.name ?? "anonymous";
 
         let isComponent = false;
-        t.traverseFast(decl, (n) => {
-          if (t.isJSXElement(n)) isComponent = true;
-        });
+        if (scanReact) {
+          t.traverseFast(decl, (n) => {
+            if (t.isJSXElement(n)) isComponent = true;
+          });
+        }
 
         exportKind = isComponent ? "component" : "function";
       } else if (t.isClassDeclaration(decl)) {
@@ -92,9 +95,11 @@ export default function ExportDefaultDeclaration(
         // If it's an arrow/function with JSX, treat as component
         if (t.isArrowFunctionExpression(decl) || t.isFunctionExpression(decl)) {
           let isComponent = false;
-          t.traverseFast(decl, (n) => {
-            if (t.isJSXElement(n)) isComponent = true;
-          });
+          if (scanReact) {
+            t.traverseFast(decl, (n) => {
+              if (t.isJSXElement(n)) isComponent = true;
+            });
+          }
           exportKind = isComponent ? "component" : "function";
         } else if (t.isClassExpression(decl)) {
           exportKind = "class";

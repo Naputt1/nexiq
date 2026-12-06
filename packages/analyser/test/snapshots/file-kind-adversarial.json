@@ -137,6 +137,72 @@
         }
       ]
     },
+    "/src/PlainExport.ts": {
+      "path": "/src/PlainExport.ts",
+      "hash": "f0b994f6c16157c4",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "plain": {
+          "id": "61d02018daf29196",
+          "name": "plain",
+          "type": "default",
+          "exportKind": "function"
+        }
+      },
+      "starExports": [],
+      "defaultExport": "plain",
+      "tsTypes": {},
+      "var": {
+        "61d02018daf29196": {
+          "id": "61d02018daf29196",
+          "name": {
+            "type": "identifier",
+            "name": "plain",
+            "loc": {
+              "line": 1,
+              "column": 24
+            },
+            "id": "6b9653d41b66c850"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/PlainExport.ts",
+          "hash": "8155020717443f33",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 24
+          },
+          "var": {},
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 15
+            },
+            "end": {
+              "line": 3,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": {
+            "type": "literal-object",
+            "properties": {
+              "ok": {
+                "type": "literal-type",
+                "literal": {
+                  "type": "boolean",
+                  "value": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "relations": []
+    },
     "/src/PlainCompare.ts": {
       "path": "/src/PlainCompare.ts",
       "hash": "2242372b6d024c4",
