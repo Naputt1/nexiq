@@ -66,8 +66,9 @@ function declaresRouter(manifest: Record<string, unknown>): boolean {
 /**
  * Route scanner for projects that declare routes with React Router.
  *
- * Handles declarative `<Routes>/<Route>` trees, `createBrowserRouter` /
- * `createHashRouter` / `useRoutes` configuration arrays and navigation
+ * Handles declarative `<Routes>/<Route>` trees, React Router v5
+ * `<Switch>/<Route>` trees, `createBrowserRouter` / `createHashRouter` /
+ * `useRoutes` configuration arrays and navigation
  * references from `<Link>`, `<Navigate>`, `useNavigate()` and `navigate()`.
  */
 export class ReactRouterScanner implements RouteScanner {
