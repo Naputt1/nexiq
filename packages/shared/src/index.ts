@@ -8,6 +8,9 @@ import type {
   EntityMetadata,
 } from "./component.js";
 import type { RouteRow, RouteLinkRow } from "./types/routes.js";
+import { SqliteDB } from "./db/sqlite.js";
+
+export { SqliteDB };
 
 export type DataEdge = {
   from: string;
