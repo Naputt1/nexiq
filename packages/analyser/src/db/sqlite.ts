@@ -59,6 +59,18 @@ function normaliseRelation(rel: RelationRow): RelationRow {
   };
 }
 
+/**
+ * One resolved cross-package import, stored in the *importing* package's
+ * `relations` table. `fromId` is the target package's export entity id and
+ * `toId` the importing file's synthetic `symbol:import:<file>:<name>` id, the
+ * same direction merged `import` graph edges use (consumed → consumer).
+ */
+export interface CrossPackageImportRelation {
+  sourceFilePath: string;
+  fromId: string;
+  toId: string;
+}
+
 export interface AnalyzedFileResult {
   file: ComponentFile;
 }
@@ -340,8 +352,11 @@ export class SqliteDB extends BaseSqliteDB {
       "DELETE FROM file_blocked_vars WHERE path = ?",
     );
     this.loadUsageRelationsStmt = this.db.prepare(
+      // Cross-package `import` rows are graph edges, not file usage: they must
+      // not be rehydrated into a file's in-memory relations, or a warm run
+      // would differ from a cold one.
       `SELECT rel.* FROM relations rel
-       WHERE rel.file_id = ?
+       WHERE rel.file_id = ? AND rel.kind != 'import'
        ORDER BY rel.rowid`,
     );
     // Derived parent-child pairs: every entity whose scope belongs
@@ -1713,5 +1728,42 @@ export class SqliteDB extends BaseSqliteDB {
       },
     );
     transaction(edges);
+  }
+
+  /**
+   * Replace the cross-package `import` relations this package owns. The whole
+   * `import` kind is cleared first: a fresh package analysis has just rewritten
+   * every other relation, so any `import` row still present is stale (a removed
+   * import, or a resolved export id that changed). Rows carry `file_id` so every
+   * relation is tied to the importing file and `change_impact` can name that
+   * file without an entity row for the synthetic import id.
+   */
+  public replaceCrossPackageImportRelations(
+    relations: readonly CrossPackageImportRelation[],
+  ) {
+    const deleteAll = this.db.prepare(
+      "DELETE FROM relations WHERE kind = 'import'",
+    );
+    const selectFileId = this.db.prepare("SELECT id FROM files WHERE path = ?");
+    const transaction = this.db.transaction(
+      (rows: readonly CrossPackageImportRelation[]) => {
+        deleteAll.run();
+        for (const row of rows) {
+          const fileRow = selectFileId.get(row.sourceFilePath) as
+            | { id: number }
+            | undefined;
+          this.insertRelationStmt.run(
+            fileRow?.id ?? null,
+            row.fromId,
+            row.toId,
+            "import",
+            0,
+            -1,
+            null,
+          );
+        }
+      },
+    );
+    transaction(relations);
   }
 }

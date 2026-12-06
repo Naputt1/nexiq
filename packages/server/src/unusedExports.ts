@@ -169,20 +169,41 @@ function readEntryPoints(source: UnusedExportSource): string[] {
   return rows.map((row) => normalizePath(source.mapFile(row.path)));
 }
 
-function buildEvidenceReader(source: UnusedExportSource) {
-  const statement = source.db.prepare(
-    `
-    SELECT
-      (SELECT COUNT(*) FROM relations
-       WHERE to_id = ? AND kind NOT IN ('parent-child', 're-export', 'render'))
-        AS incoming_uses,
-      (SELECT COUNT(*) FROM relations
-       WHERE from_id = ? AND kind = 'render')
-        AS outgoing_renders
-  `,
+/**
+ * Evidence is accumulated across every DB, not only the candidate's package:
+ * a cross-package consumer is recorded in the *importing* package's DB, in the
+ * same direction merged `import` edges use — `from_id` is the consumed export,
+ * `to_id` the importing file's `symbol:import:` id.
+ */
+function buildEvidenceReader(sources: readonly UnusedExportSource[]) {
+  const statements = sources.map((source) =>
+    source.db.prepare(
+      `
+      SELECT
+        (SELECT COUNT(*) FROM relations
+         WHERE kind NOT IN ('parent-child', 're-export', 'render')
+           AND (to_id = ? OR (kind = 'import' AND from_id = ?)))
+          AS incoming_uses,
+        (SELECT COUNT(*) FROM relations
+         WHERE from_id = ? AND kind = 'render')
+          AS outgoing_renders
+    `,
+    ),
   );
-  return (evidenceId: string): EntityEvidence =>
-    statement.get(evidenceId, evidenceId) as EntityEvidence;
+  return (evidenceId: string): EntityEvidence => {
+    let incoming_uses = 0;
+    let outgoing_renders = 0;
+    for (const statement of statements) {
+      const row = statement.get(
+        evidenceId,
+        evidenceId,
+        evidenceId,
+      ) as EntityEvidence;
+      incoming_uses += row.incoming_uses;
+      outgoing_renders += row.outgoing_renders;
+    }
+    return { incoming_uses, outgoing_renders };
+  };
 }
 
 /**
@@ -282,8 +303,14 @@ export function findUnusedExportCandidates(
   const entryFiles = entryFilesFromConfig(options);
   const groups = new Map<string, ExportGroup>();
 
-  for (const source of sources) {
+  // Usage evidence spans every DB. Only the candidate set is package-scoped;
+  // filtering the sources before collecting evidence is what made exports
+  // imported by another package look unused (issue #107).
+  for (const source of allSources) {
     readUsedNames(source, usedNames);
+  }
+
+  for (const source of sources) {
     for (const entryPoint of readEntryPoints(source)) {
       entryFiles.add(entryPoint);
     }
@@ -306,10 +333,7 @@ export function findUnusedExportCandidates(
   }
 
   const candidates: UnusedExportCandidate[] = [];
-  const evidenceReaders = new Map<
-    UnusedExportSource,
-    ReturnType<typeof buildEvidenceReader>
-  >();
+  const readEvidence = buildEvidenceReader(allSources);
   const barrelReaders = new Map<
     UnusedExportSource,
     ReturnType<typeof buildBarrelReader>
@@ -328,11 +352,6 @@ export function findUnusedExportCandidates(
       barrelReaders.set(group.source, readBarrels);
     }
     const barrelFiles = readBarrels(group.evidenceId);
-    let readEvidence = evidenceReaders.get(group.source);
-    if (!readEvidence) {
-      readEvidence = buildEvidenceReader(group.source);
-      evidenceReaders.set(group.source, readEvidence);
-    }
     const evidence = readEvidence(group.evidenceId);
 
     // The declaration row (not the barrel's re-export row) is what a cleanup

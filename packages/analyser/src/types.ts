@@ -87,6 +87,13 @@ export interface WorkspaceExternalImport {
   sourceModule: string;
   sourcePackageName: string;
   sourceSubpath?: string | undefined;
+  /**
+   * Absolute path of an import that resolved to a file outside this package
+   * (a tsconfig/vite alias or a `../` path escaping the package root). The
+   * cross-package pass maps the path back to the owning workspace package;
+   * bare module specifiers leave this undefined.
+   */
+  resolvedFilePath?: string | undefined;
   localName: string;
   importedName: string | null;
   importType: ComponentFileImport["type"];
