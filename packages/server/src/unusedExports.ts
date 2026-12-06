@@ -2,6 +2,8 @@ import path from "node:path";
 import { minimatch } from "minimatch";
 import type Database from "better-sqlite3";
 
+import { isTestFile } from "./testFile.js";
+
 /**
  * `find_unused_exports` core. Conservative, candidate-based: an export is only
  * reported when the graph holds no evidence of a consumer. The graph does not
@@ -80,9 +82,6 @@ const FRAMEWORK_ENTRY_GLOBS = [
 
 const INDEX_EXTENSIONS = ["ts", "tsx", "js", "jsx", "mjs", "cjs"];
 
-const isTestFile = (filePath: string): boolean =>
-  /(^|\/)(__tests__|test|tests)\//i.test(filePath) ||
-  /\.(test|spec)\.[^/]+$/i.test(filePath);
 
 function normalizePath(filePath: string): string {
   return "/" + filePath.replace(/^\.?\/*/, "").replace(/\\/g, "/");

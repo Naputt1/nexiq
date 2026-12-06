@@ -35,6 +35,7 @@ import {
   type EntityCandidate,
   type MatchTier,
 } from "./entityMatcher.js";
+import { isTestFile } from "./testFile.js";
 import {
   computeChangeImpact,
   resolveChangeImpactSeed,
@@ -86,10 +87,6 @@ const DIRECT_COMPONENT_SQL = `
   WHERE e.id = ? AND e.kind = 'component'
   LIMIT 1
 `;
-
-const isTestFile = (filePath: string): boolean =>
-  /(^|\/)(__tests__|test|tests)\//i.test(filePath) ||
-  /\.(test|spec)\.[^/]+$/i.test(filePath);
 
 import { exec, execSync, fork, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";

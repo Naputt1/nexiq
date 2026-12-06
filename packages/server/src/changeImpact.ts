@@ -1,5 +1,7 @@
 import type Database from "better-sqlite3";
 
+import { isTestFile as isTestFilePath } from "./testFile.js";
+
 /**
  * Relation kinds traversed by `get_change_impact` by default. `parent-child`
  * is structural (scope nesting), not a dependency, so it never reveals what a
@@ -93,14 +95,7 @@ export type SeedResolution =
   | { seed: ChangeImpactSeed }
   | { error: string; hint?: string; candidates?: SeedCandidate[] };
 
-/**
- * Matches the test-file conventions used by `isTestFile` in projectManager:
- * `**\/__tests__/`, `test/`, `tests/` directories and `*.test.*` / `*.spec.*`
- * file names.
- */
-export const isTestFilePath = (filePath: string): boolean =>
-  /(^|\/)(__tests__|test|tests)\//i.test(filePath) ||
-  /\.(test|spec)\.[^/]+$/i.test(filePath);
+export { isTestFile as isTestFilePath } from "./testFile.js";
 
 const MAX_CANDIDATES = 10;
 const ID_CHUNK = 400;
