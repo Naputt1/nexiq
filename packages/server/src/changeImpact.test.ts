@@ -157,6 +157,7 @@ const ENTITIES: SeedEntitySpec[] = [
   { entityId: "ent-zone", symbolId: "sym-zone", name: "Zone", kind: "variable", file: "/src/Zone.tsx" },
   { entityId: "ent-layout", symbolId: "sym-layout", name: "Layout", kind: "component", file: "/src/Layout.tsx" },
   { entityId: "ent-page", symbolId: "sym-page", name: "Page", kind: "component", file: "/src/Page.tsx" },
+  { entityId: "ent-shell", symbolId: "sym-shell", name: "Shell", kind: "component", file: "/src/Shell.tsx" },
   { entityId: "ent-test", symbolId: "sym-test", name: "ButtonTest", kind: "component", file: "/src/Button.test.tsx" },
   { entityId: "ent-cycle-a", symbolId: "sym-cycle-a", name: "CycleA", kind: "function", file: "/src/cycle.ts" },
   { entityId: "ent-cycle-b", symbolId: "sym-cycle-b", name: "CycleB", kind: "function", file: "/src/cycle.ts" },
@@ -172,14 +173,21 @@ const ENTITIES: SeedEntitySpec[] = [
   })),
 ];
 
+// Edges follow the analyzer's real direction: `render`, `import`, `dependency`
+// and `usage-read` store the consumed endpoint in `from_id` and the consumer in
+// `to_id`; `usage-call` (and the other consumer-oriented kinds) store the
+// consumer in `from_id`. `App` renders `Button` means `Button -> App`.
 const RELATIONS: SeedRelationSpec[] = [
-  { from: "App", to: "Button", kind: "render", line: 10, column: 5 },
-  { from: "Card", to: "Button", kind: "usage-read", line: 20, column: 3 },
-  { from: "Dep", to: "Button", kind: "dependency", line: 5, column: 1 },
-  { from: "Zone", to: "Button", kind: "import", line: 0, column: -1 },
+  { from: "Button", to: "App", kind: "render", line: 10, column: 5 },
+  { from: "Button", to: "Card", kind: "usage-read", line: 20, column: 3 },
+  { from: "Button", to: "Dep", kind: "dependency", line: 5, column: 1 },
+  { from: "Button", to: "Zone", kind: "import", line: 0, column: -1 },
   { from: "ButtonTest", to: "Button", kind: "usage-call" },
-  { from: "Layout", to: "App", kind: "render" },
-  { from: "Page", to: "Layout", kind: "render" },
+  { from: "App", to: "Layout", kind: "render" },
+  { from: "Layout", to: "Page", kind: "render" },
+  // Diamond: App and Card both reach Shell.
+  { from: "App", to: "Shell", kind: "render" },
+  { from: "Card", to: "Shell", kind: "usage-read" },
   { from: "CycleB", to: "CycleA", kind: "usage-call" },
   { from: "CycleA", to: "CycleB", kind: "usage-call" },
   { from: "Anon", to: "CycleA", kind: "usage-call" },
@@ -265,10 +273,11 @@ describe("changeImpact", () => {
       ["Dep", 1, "dependency"],
       ["Zone", 1, "import"],
       ["Layout", 2, "render<-render"],
+      ["Shell", 2, "render<-render"],
       ["Page", 3, "render<-render<-render"],
     ]);
     expect(result.truncated).toBe(false);
-    expect(result.total).toBe(6);
+    expect(result.total).toBe(7);
     expect(result.completeness).toBe("partial");
     expect(result.partialReason).toContain("may be incomplete");
     expect(result.partialReason).toContain("dynamic imports");
@@ -295,6 +304,7 @@ describe("changeImpact", () => {
     expect(result.affected.map((row) => row.name)).toEqual([
       "App",
       "Layout",
+      "Shell",
       "Page",
     ]);
   });
@@ -337,7 +347,7 @@ describe("changeImpact", () => {
       includeTests: true,
     });
     expect(withTests.affected.map((row) => row.name)).toContain("ButtonTest");
-    expect(withTests.total).toBe(7);
+    expect(withTests.total).toBe(8);
   });
 
   it("survives cycles and falls back to entity identity without a symbol", () => {
@@ -350,6 +360,93 @@ describe("changeImpact", () => {
     expect(result.affected[0]!.distance).toBe(1);
   });
 
+  it("never walks render/usage-read edges toward the seed's children", () => {
+    const result = computeChangeImpact(
+      sources,
+      resolveSeed(sources, "App"),
+      OPTIONS,
+    );
+    expect(result.affected.map((row) => row.name)).toEqual([
+      "Layout",
+      "Shell",
+      "Page",
+    ]);
+    expect(result.affected.map((row) => row.name)).not.toContain("Button");
+  });
+
+  it("walks consumer-oriented kinds backward and resolves import bindings", () => {
+    const kindsDbPath = path.join(tmpRoot, "kinds.sqlite");
+    seedFixture(
+      kindsDbPath,
+      [
+        { entityId: "ent-target", symbolId: "sym-target", name: "Target", kind: "component", file: "/src/Target.tsx" },
+        { entityId: "ent-caller", symbolId: "sym-caller", name: "Caller", kind: "function", file: "/src/Caller.ts" },
+        { entityId: "ent-renderer", symbolId: "sym-renderer", name: "Renderer", kind: "component", file: "/src/Renderer.tsx" },
+        { entityId: "ent-writer", symbolId: "sym-writer", name: "Writer", kind: "function", file: "/src/Writer.ts" },
+        { entityId: "ent-dependent", symbolId: "sym-dependent", name: "Dependent", kind: "component", file: "/src/Dependent.tsx" },
+        { entityId: "ent-wrapper", symbolId: "sym-wrapper", name: "Wrapper", kind: "component", file: "/src/Wrapper.tsx" },
+        { entityId: "ent-screen", symbolId: "sym-screen", name: "Screen", kind: "component", file: "/src/Screen.tsx" },
+      ],
+      [
+        // Consumer stored in `from_id`.
+        { from: "Caller", to: "Target", kind: "usage-call" },
+        { from: "Renderer", to: "Target", kind: "usage-render-call" },
+        { from: "Writer", to: "Target", kind: "usage-write" },
+        { from: "Wrapper", to: "Target", kind: "usage-render-call" },
+        // Consumed symbol stored in `from_id`.
+        { from: "Target", to: "Dependent", kind: "dependency" },
+        { from: "Wrapper", to: "Screen", kind: "render" },
+      ],
+    );
+    const writer = new Database(kindsDbPath);
+    writer
+      .prepare(
+        `INSERT INTO relations (file_id, from_id, to_id, kind, line, "column")
+         VALUES (NULL, ?, ?, 'import', 1, 1)`,
+      )
+      // Real analyzer shape: imported export -> `symbol:import:<file>:<name>`.
+      .run("ent-target", "symbol:import:/src/Importer.ts:Target");
+    writer
+      .prepare(
+        `INSERT INTO relations (file_id, from_id, to_id, kind, line, "column")
+         VALUES (NULL, ?, ?, 're-export', 1, 1)`,
+      )
+      // Unresolvable barrel with no relation file: skipped rather than reported
+      // with an empty path.
+      .run("symbol:re-export:/src/index.ts:Target", "ent-target");
+    writer.close();
+
+    const kindsSource: ImpactSource = {
+      db: new Database(kindsDbPath, { readonly: true }),
+      dbPath: kindsDbPath,
+      mapFile: (file) => file,
+    };
+    const result = computeChangeImpact(
+      [kindsSource],
+      resolveSeed([kindsSource], "Target"),
+      OPTIONS,
+    );
+    kindsSource.db.close();
+
+    expect(
+      result.affected.map((row) => [
+        row.name,
+        row.kind,
+        row.distance,
+        row.via,
+        row.file,
+      ]),
+    ).toEqual([
+      ["Caller", "function", 1, "usage-call", "/src/Caller.ts"],
+      ["Dependent", "component", 1, "dependency", "/src/Dependent.tsx"],
+      ["Target", "import", 1, "import", "/src/Importer.ts"],
+      ["Renderer", "component", 1, "usage-render-call", "/src/Renderer.tsx"],
+      ["Wrapper", "component", 1, "usage-render-call", "/src/Wrapper.tsx"],
+      ["Writer", "function", 1, "usage-write", "/src/Writer.ts"],
+      ["Screen", "component", 2, "usage-render-call<-render", "/src/Screen.tsx"],
+    ]);
+  });
+
   it("follows dynamic-import relations into loaded files", () => {
     const dynamicDbPath = path.join(tmpRoot, "dynamic.sqlite");
     seedFixture(
@@ -359,7 +456,7 @@ describe("changeImpact", () => {
         { entityId: "ent-app", symbolId: "sym-app", name: "App", kind: "component", file: "/src/App.tsx" },
         { entityId: "ent-layout", symbolId: "sym-layout", name: "Layout", kind: "component", file: "/src/Layout.tsx" },
       ],
-      [{ from: "Layout", to: "App", kind: "render" }],
+      [{ from: "App", to: "Layout", kind: "render" }],
     );
     const writer = new Database(dynamicDbPath);
     const insert = writer.prepare(
@@ -447,7 +544,7 @@ describe("changeImpact", () => {
         ["/fileless", 0, "route"],
       ]);
       expect(result.files.find((row) => row.file === "/src/routes.tsx")?.count).toBe(2);
-      expect(result.total).toBe(9);
+      expect(result.total).toBe(10);
     } finally {
       emptyDb.close();
     }
@@ -587,7 +684,11 @@ describe("ProjectManager.getChangeImpact", () => {
     );
     expect("error" in result).toBe(false);
     if (!("error" in result)) {
-      expect(result.affected.map((row) => row.name)).toEqual(["App", "Layout"]);
+      expect(result.affected.map((row) => row.name)).toEqual([
+        "App",
+        "Layout",
+        "Shell",
+      ]);
     }
   });
 

@@ -7,12 +7,16 @@ Status: implemented, tests green, awaiting PR.
 - `get_change_impact` answers "what breaks if I change X" in one call instead
   of chaining `get_relations(direction: "incoming")` hops. It is a generic
   Phase 2 tool, not tied to a framework extension.
-- Traversal is reverse BFS in JS (`packages/server/src/changeImpact.ts`), one
-  batched query per DB per hop (`to_id IN (...) AND kind IN (...)`), rather than
-  a recursive CTE. The codebase already fans out over the root DB plus cached
-  workspace package DBs; a JS BFS reuses that source list, keeps the visited set
-  across DBs (a component can appear in more than one package DB), and avoids
-  dynamic CTE SQL.
+- Traversal is a BFS toward consumers in JS (`packages/server/src/changeImpact.ts`),
+  one batched query per DB, direction, and hop, rather than a recursive CTE. The
+  analyzer's edge direction is kind-dependent, so forward kinds (`render`,
+  `import`, `dependency`, `usage-read`) query `from_id IN (...)` and yield
+  `to_id`, while consumer-oriented kinds (`usage-call`, `usage-render-call`,
+  `usage-write`, `re-export`, `dynamic-import`) query `to_id IN (...)` and yield
+  `from_id`. The codebase already fans out over the root DB plus cached workspace
+  package DBs; a JS BFS reuses that source list, keeps the visited set across DBs
+  (a component can appear in more than one package DB), and avoids dynamic CTE
+  SQL.
 - The seed is exactly one of `symbolId` or `symbol` (exact entity name). Name
   matches are collapsed per entity (aliases), ambiguity returns candidates, and
   no exact match returns substring candidates.

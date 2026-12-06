@@ -23,6 +23,27 @@ export const DEFAULT_IMPACT_KINDS = [
 export type ImpactRelationKind = (typeof DEFAULT_IMPACT_KINDS)[number];
 
 /**
+ * Relation kinds whose edges point from the consumer to the thing consumed:
+ * `usage-call`/`usage-render-call`/`usage-write` go from the owning symbol to
+ * the callee/rendered component/state it touches, `re-export` goes from the
+ * barrel symbol to the original export, and `dynamic-import` goes from the
+ * importing owner to the loaded file.
+ *
+ * Every other impact kind points the other way: `render`, `import`,
+ * `dependency` and `usage-read` edges go from the consumed symbol to its
+ * consumer (the analyzer's child-to-parent convention). The traversal follows
+ * both shapes toward the consumer, so seeding on X answers "who uses X" rather
+ * than "what does X use".
+ */
+const CONSUMER_TO_TARGET_KINDS = new Set<string>([
+  "re-export",
+  "usage-call",
+  "usage-render-call",
+  "usage-write",
+  "dynamic-import",
+]);
+
+/**
  * One read-only package DB plus the mapping that turns its file paths into
  * workspace-relative paths. Mirrors `GraphQuerySource` in projectManager so a
  * caller can hand over `buildGraphQuerySources` output directly.
@@ -127,6 +148,10 @@ interface RelationRow {
   symbol_id: string | null;
   symbol_name: string | null;
   file: string | null;
+  /** Frontier id this row was reached from (the consumed endpoint). */
+  parent_id: string;
+  /** Consumer endpoint: the next node of the walk. */
+  consumer_id: string;
 }
 
 const SYMBOL_SELECT = `
@@ -267,103 +292,153 @@ function moduleScopeFile(fromId: string): string | null {
   return fromId.startsWith(prefix) ? fromId.slice(prefix.length) : null;
 }
 
-function collectIncoming(
+/**
+ * Import bindings are stored as `symbol:import:<file>:<localName>` and have no
+ * entity row, so the consumer of an `import` edge needs its display fields
+ * reconstructed from the id.
+ */
+function importSymbol(id: string): { file: string; name: string } | null {
+  const prefix = "symbol:import:";
+  if (!id.startsWith(prefix)) return null;
+  const rest = id.slice(prefix.length);
+  const separator = rest.lastIndexOf(":");
+  return { file: rest.slice(0, separator), name: rest.slice(separator + 1) };
+}
+
+/**
+ * Selects relation rows with the consumer on `consumerSide`. The joins resolve
+ * the consumer's entity/symbol/file; `parent_id` keeps the consumed endpoint so
+ * the BFS can find the frontier entry the row extends.
+ */
+function consumerSelect(consumerSide: "from_id" | "to_id"): string {
+  const parentSide = consumerSide === "from_id" ? "to_id" : "from_id";
+  return `
+    SELECT r.from_id, r.to_id, r.kind,
+           NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
+           c.id AS entity_id, c.name AS entity_name, c.kind AS entity_kind,
+           s.id AS symbol_id, s.name AS symbol_name,
+           COALESCE(f.path, rf.path) AS file,
+           r.${parentSide} AS parent_id,
+           COALESCE(c.id, r.${consumerSide}) AS consumer_id
+    FROM relations r
+    LEFT JOIN entities c ON r.${consumerSide} = c.id
+    LEFT JOIN scopes sc ON c.scope_id = sc.id
+    LEFT JOIN files f ON sc.file_id = f.id
+    LEFT JOIN symbols s ON s.entity_id = c.id
+    LEFT JOIN files rf ON r.file_id = rf.id
+  `;
+}
+
+function collectConsumers(
   sources: ImpactSource[],
   frontier: readonly FrontierEntry[],
   kinds: readonly string[],
 ): Array<{ entry: FrontierEntry; row: RelationRow }> {
   const results: Array<{ entry: FrontierEntry; row: RelationRow }> = [];
-  const kindPlaceholders = kinds.map(() => "?").join(",");
   const followDynamicImports = kinds.includes("dynamic-import");
+  // `dynamic-import` is addressed by target file, so it runs separately.
+  const backwardKinds = kinds.filter(
+    (kind) => kind !== "dynamic-import" && CONSUMER_TO_TARGET_KINDS.has(kind),
+  );
+  const forwardKinds = kinds.filter(
+    (kind) => !CONSUMER_TO_TARGET_KINDS.has(kind),
+  );
 
   const bySource = new Map<
     number,
-    { ids: string[]; files: string[] }
+    { ids: string[]; files: string[]; entries: FrontierEntry[] }
   >();
   for (const entry of frontier) {
-    const bucket = bySource.get(entry.sourceIndex) ?? { ids: [], files: [] };
+    const bucket = bySource.get(entry.sourceIndex) ?? {
+      ids: [],
+      files: [],
+      entries: [],
+    };
     bucket.ids.push(entry.entityId);
+    bucket.entries.push(entry);
     if (followDynamicImports && entry.file) bucket.files.push(entry.file);
     bySource.set(entry.sourceIndex, bucket);
   }
 
-  for (const [sourceIndex, raw] of bySource) {
+  for (const [sourceIndex, bucket] of bySource) {
     const source = sources[sourceIndex]!;
-    const ids = Array.from(new Set(raw.ids));
-    const files = Array.from(new Set(raw.files));
-
-    // `relations.file_id` is the importer's file, so a module-scope owner
-    // (`scope:module:<path>`) still gets a file even without an entity row.
-    const select = `
-      SELECT r.from_id, r.to_id, r.kind,
-             NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-             e.id AS entity_id, e.name AS entity_name, e.kind AS entity_kind,
-             s.id AS symbol_id, s.name AS symbol_name,
-             COALESCE(f.path, rf.path) AS file
-      FROM relations r
-      LEFT JOIN entities e ON r.from_id = e.id
-      LEFT JOIN scopes sc ON e.scope_id = sc.id
-      LEFT JOIN files f ON sc.file_id = f.id
-      LEFT JOIN symbols s ON s.entity_id = e.id
-      LEFT JOIN files rf ON r.file_id = rf.id
-    `;
+    const ids = Array.from(new Set(bucket.ids));
+    const files = Array.from(new Set(bucket.files));
 
     const rows: RelationRow[] = [];
-    for (const idChunk of chunk(ids, ID_CHUNK)) {
-      const placeholders = idChunk.map(() => "?").join(",");
-      rows.push(
-        ...(source.db
-          .prepare(
-            `${select}
-             WHERE r.to_id IN (${placeholders})
-               AND r.kind IN (${kindPlaceholders})
-             ORDER BY r.kind, file, s.name`,
-          )
-          .all(...idChunk, ...kinds) as RelationRow[]),
+    const read = (
+      select: string,
+      chunks: readonly string[][],
+      makeQuery: (placeholders: string) => string,
+      extraParams: readonly string[],
+    ): void => {
+      for (const values of chunks) {
+        const placeholders = values.map(() => "?").join(",");
+        rows.push(
+          ...(source.db
+            .prepare(`${select} ${makeQuery(placeholders)}`)
+            .all(...values, ...extraParams) as RelationRow[]),
+        );
+      }
+    };
+
+    if (forwardKinds.length > 0) {
+      const kindPlaceholders = forwardKinds.map(() => "?").join(",");
+      read(
+        consumerSelect("to_id"),
+        chunk(ids, ID_CHUNK),
+        (placeholders) => `
+          WHERE r.from_id IN (${placeholders})
+            AND r.kind IN (${kindPlaceholders})
+          ORDER BY r.kind, file, s.name`,
+        forwardKinds,
       );
     }
-    for (const fileChunk of chunk(files, ID_CHUNK)) {
-      const placeholders = fileChunk.map(() => "?").join(",");
-      rows.push(
-        ...(source.db
-          .prepare(
-            `${select}
-             WHERE r.kind = 'dynamic-import'
-               AND r.to_id IN (${placeholders})
-             ORDER BY r.kind, file, s.name`,
-          )
-          .all(...fileChunk) as RelationRow[]),
+
+    if (backwardKinds.length > 0) {
+      const kindPlaceholders = backwardKinds.map(() => "?").join(",");
+      read(
+        consumerSelect("from_id"),
+        chunk(ids, ID_CHUNK),
+        (placeholders) => `
+          WHERE r.to_id IN (${placeholders})
+            AND r.kind IN (${kindPlaceholders})
+          ORDER BY r.kind, file, s.name`,
+        backwardKinds,
+      );
+    }
+
+    if (followDynamicImports) {
+      read(
+        consumerSelect("from_id"),
+        chunk(files, ID_CHUNK),
+        (placeholders) => `
+          WHERE r.kind = 'dynamic-import'
+            AND r.to_id IN (${placeholders})
+          ORDER BY r.kind, file, s.name`,
+        [],
       );
     }
 
     const parentsById = new Map<string, FrontierEntry>();
     const parentsByFile = new Map<string, FrontierEntry>();
-    for (const entry of frontier) {
-      if (entry.sourceIndex !== sourceIndex) continue;
+    for (const entry of bucket.entries) {
       parentsById.set(entry.entityId, entry);
       if (entry.file && !parentsByFile.has(entry.file)) {
         parentsByFile.set(entry.file, entry);
       }
     }
 
-    const seen = new Set<string>();
     for (const row of rows) {
-      const key = `${row.from_id}\u0000${row.to_id}\u0000${row.kind}\u0000${
-        row.line ?? ""
-      }\u0000${row.column ?? ""}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-
-      const parent =
-        parentsById.get(row.to_id) ??
-        (row.kind === "dynamic-import"
-          ? parentsByFile.get(row.to_id)
-          : undefined);
-      if (!parent) continue;
+      // The query only returns rows whose consumed endpoint is in the frontier,
+      // so the parent lookup always resolves.
+      const parent = (row.kind === "dynamic-import"
+        ? parentsByFile.get(row.parent_id)
+        : parentsById.get(row.parent_id))!;
       results.push({
         entry: {
           sourceIndex,
-          entityId: row.from_id,
+          entityId: row.consumer_id,
           via: parent.via ? `${parent.via}<-${row.kind}` : row.kind,
           ...(row.file ? { file: row.file } : {}),
         },
@@ -453,11 +528,14 @@ function groupFiles(entries: readonly ChangeImpactAffected[]): ChangeImpactFile[
 }
 
 /**
- * Reverse BFS over `relations`: from the seed's entity, follow edges whose
- * `to_id` is the current node and move to `from_id` ("who depends on this").
- * Edges are batched per source and per hop, so the cost is one query per DB
- * per depth rather than one per node. A JS `visited` set makes cycles
- * harmless.
+ * BFS over `relations` toward consumers: from the seed's entity, follow each
+ * requested relation kind in the direction that ends at the consumer, so the
+ * answer is "who renders, imports, or uses this" rather than the seed's
+ * dependencies. `render`, `import`, `dependency` and `usage-read` edges are
+ * stored consumed→consumer; the remaining kinds are stored consumer→consumed
+ * (see `CONSUMER_TO_TARGET_KINDS`). Edges are batched per source and per hop,
+ * so the cost is one query per DB per depth rather than one per node. A JS
+ * `visited` set makes cycles harmless.
  */
 export function computeChangeImpact(
   sources: ImpactSource[],
@@ -481,7 +559,7 @@ export function computeChangeImpact(
   let depthReached = 0;
 
   for (let depth = 1; depth <= options.maxDepth && frontier.length > 0; depth++) {
-    const incoming = collectIncoming(sources, frontier, options.kinds);
+    const incoming = collectConsumers(sources, frontier, options.kinds);
     const next: FrontierEntry[] = [];
 
     for (const { entry, row } of incoming) {
@@ -489,8 +567,9 @@ export function computeChangeImpact(
       if (visited.has(key)) continue;
       visited.add(key);
 
-      const moduleFile = moduleScopeFile(row.from_id);
-      const file = row.file ?? moduleFile;
+      const moduleFile = moduleScopeFile(row.consumer_id);
+      const importBinding = importSymbol(row.consumer_id);
+      const file = row.file ?? importBinding?.file ?? moduleFile;
       if (file === null) continue;
 
       // Tests are pruned (not just hidden): their dependents are tests too, so
@@ -498,9 +577,16 @@ export function computeChangeImpact(
       if (!options.includeTests && isTestFilePath(file)) continue;
 
       affected.push({
-        symbolId: row.symbol_id ?? row.entity_id ?? row.from_id,
-        name: row.symbol_name ?? row.entity_name ?? moduleFile ?? row.from_id,
-        kind: row.entity_kind ?? (moduleFile ? "module" : "unknown"),
+        symbolId: row.symbol_id ?? row.entity_id ?? row.consumer_id,
+        name:
+          row.symbol_name ??
+          row.entity_name ??
+          importBinding?.name ??
+          moduleFile ??
+          row.consumer_id,
+        kind:
+          row.entity_kind ??
+          (importBinding ? "import" : moduleFile ? "module" : "unknown"),
         file: sources[entry.sourceIndex]!.mapFile(file),
         line: row.line,
         column: row.column,
