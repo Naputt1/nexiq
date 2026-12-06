@@ -371,4 +371,61 @@ describe("SqliteDB Recovery", () => {
     expect(plainDb.loadBlockedVarsForFile("/plain.ts")).toBeUndefined();
     plainDb.close();
   });
+
+  it("backfills slim-blob relations from rows, preserving order and null line/column", async () => {
+    const relations = [
+      {
+        from_id: "a",
+        to_id: "b",
+        kind: "usage-read",
+        line: null,
+        column: null,
+        data_json: null,
+      },
+      {
+        from_id: "b",
+        to_id: "c",
+        kind: "usage-call",
+        line: 12,
+        column: 3,
+        data_json: { extra: "call" },
+      },
+    ];
+    const file = new AnalyserFile();
+    file.load(
+      {
+        path: "/rel.ts",
+        fingerPrint: "1:1",
+        hash: "rel-hash",
+        package_id: undefined,
+        import: {},
+        export: {},
+        starExports: [],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations,
+      },
+      true,
+    );
+
+    const relDb = new SqliteDB(path.join(tmpDir, "relations.sqlite"));
+    relDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?,?,?,?)",
+      )
+      .run("run-rel", tmpDir, "running", new Date().toISOString());
+    relDb.saveFileResultsBatch([file], "run-rel");
+
+    // The slim blob must not carry relations...
+    const blobRow = relDb.db
+      .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
+      .get("/rel.ts") as { data_json: string };
+    expect("relations" in JSON.parse(blobRow.data_json)).toBe(false);
+
+    // ...and rehydration must rebuild them from the rows verbatim.
+    const rehydrated = relDb.loadFileResults("/rel.ts");
+    expect(rehydrated?.relations).toEqual(relations);
+    relDb.close();
+  });
 });
