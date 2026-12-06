@@ -884,23 +884,93 @@ export class ProjectManager {
         }),
       ]);
     } catch (e) {
+      // A worker failure must reach the caller: returning an empty graph here
+      // made a crashed/timed-out analysis indistinguishable from a successful
+      // one (issue #111).
       console.error(`Analysis failed for ${srcDir}:`, e);
-      return { src: "", files: {}, edges: [], resolve: [] } as JsonData;
+      throw e;
     }
 
-    if (options.cacheFile && fs.existsSync(options.cacheFile)) {
+    // Exit code 0 is not success on its own: a worker that never ran the
+    // analysis also exits 0 (issue #96). Require the output this run was asked
+    // to produce, mirroring the worker's own output-mode precedence
+    // (resolveWorkerGraphOutput in analysis-worker.ts): sqlitePath first, then
+    // cacheFile. In "sqlite" mode the worker deliberately does not write the
+    // cache file, so the cache file must not be required when both are given.
+    if (options.sqlitePath) {
+      this.assertFreshWorkerOutput(
+        srcDir,
+        options.sqlitePath,
+        "SQLite database",
+        workerStartMs,
+      );
+      return {} as JsonData;
+    }
+
+    if (options.cacheFile) {
+      this.assertFreshWorkerOutput(
+        srcDir,
+        options.cacheFile,
+        "graph cache file",
+        workerStartMs,
+      );
       try {
-        if (fs.statSync(options.cacheFile).mtimeMs >= workerStartMs) {
-          return JSON.parse(
-            fs.readFileSync(options.cacheFile, "utf-8"),
-          ) as JsonData;
-        }
+        return JSON.parse(
+          fs.readFileSync(options.cacheFile, "utf-8"),
+        ) as JsonData;
       } catch (e) {
-        console.error(`Failed to read cache file ${options.cacheFile}:`, e);
+        const message = `Analysis worker for ${srcDir} exited with code 0 but its graph cache file ${
+          options.cacheFile
+        } could not be read (worker started at ${new Date(
+          workerStartMs,
+        ).toISOString()}): ${e instanceof Error ? e.message : String(e)}`;
+        console.error(message);
+        throw new Error(message, { cause: e });
       }
     }
 
+    // Memory mode: neither output path was requested. Not reachable through
+    // forkAndAnalyze, which always supplies sqlitePath; a direct call keeps the
+    // pre-existing memory contract.
     return {} as JsonData;
+  }
+
+  /**
+   * A worker that exits 0 must have written the output it was asked for.
+   *
+   * `mtimeMs >= workerStartMs` is the freshness convention the cache-file read
+   * has always used: an older file belongs to an earlier run, and a missing one
+   * means this run produced nothing. A successful analysis always advances the
+   * sqlite mtime because the analyser records a run row even when no file
+   * changed.
+   */
+  private assertFreshWorkerOutput(
+    srcDir: string,
+    outputPath: string,
+    outputKind: string,
+    workerStartMs: number,
+  ): void {
+    const startedAt = new Date(workerStartMs).toISOString();
+    let mtimeMs: number | undefined;
+    try {
+      mtimeMs = fs.statSync(outputPath).mtimeMs;
+    } catch {
+      // Missing output: reported below with the same detail as a stale one.
+    }
+
+    if (mtimeMs === undefined) {
+      const message = `Analysis worker for ${srcDir} exited with code 0 but produced no ${outputKind}: expected ${outputPath}, which does not exist. Worker started at ${startedAt}; the worker likely never ran the analysis.`;
+      console.error(message);
+      throw new Error(message);
+    }
+
+    if (mtimeMs < workerStartMs) {
+      const message = `Analysis worker for ${srcDir} exited with code 0 but produced no fresh ${outputKind}: ${outputPath} has mtime ${new Date(
+        mtimeMs,
+      ).toISOString()}, older than the worker start ${startedAt}. The file belongs to an earlier run.`;
+      console.error(message);
+      throw new Error(message);
+    }
   }
 
   /** If `p` is a file path, return its parent directory; otherwise return as-is. */
