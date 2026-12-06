@@ -19,7 +19,7 @@ Reproduced with the exact command above. Measured before/after:
 | Statements | 76.92%         | **93.08% (2344/2518)** |
 | Functions  | 80.18% (255/318) | **95.25% (301/316)** |
 | Branches   | 68.42%         | **81.09% (1381/1703)** |
-| Tests      | 232            | **309**        |
+| Tests      | 232            | **314**        |
 
 Per file after the work:
 
