@@ -274,6 +274,7 @@ export class PackageMaster {
   private readonly viteAliases: Record<string, string>;
   private readonly tsConfigManager: TsConfigManager;
   private readonly tsConfigBaseUrl: string | undefined;
+  private readonly knownFilePaths: ReadonlySet<string>;
   private readonly componentDB: ComponentDB;
   private readonly packageRow: PackageRow | undefined;
   private readonly runId: string;
@@ -302,6 +303,7 @@ export class PackageMaster {
     };
     this.tsConfigManager = new TsConfigManager(this.srcDir);
     this.tsConfigBaseUrl = getTsConfigBaseUrl(this.srcDir);
+    this.knownFilePaths = new Set(this.files.map((file) => `/${file}`));
     this.componentDB = new ComponentDB({
       packageJson: this.packageJson,
       viteAliases: this.viteAliases,
@@ -309,6 +311,7 @@ export class PackageMaster {
       sqlite: this.sqlite,
       tsConfigManager: this.tsConfigManager,
       tsConfigBaseUrl: this.tsConfigBaseUrl,
+      knownFilePaths: this.knownFilePaths,
     });
     this.packageRow = getPackageRow(this.packageJson, this.srcDir);
     this.packageName =
@@ -783,6 +786,7 @@ export class PackageMaster {
           runId: this.runId,
           tsConfigMap: this.tsConfigManager.toJSON(),
           tsConfigBaseUrl: this.tsConfigBaseUrl,
+          knownFilePaths: [...this.knownFilePaths],
         },
       );
       const batchSize = this.getBatchSize(

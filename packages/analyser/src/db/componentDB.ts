@@ -85,6 +85,13 @@ export type ComponentDBOptions = {
   sqlite: SqliteDB | undefined;
   tsConfigManager?: TsConfigManager | undefined;
   tsConfigBaseUrl?: string | undefined;
+  /**
+   * Every project path (`/src/App.tsx` key form) the analyser will persist.
+   * Import probes are confirmed against this set so a case-insensitive
+   * filesystem cannot turn `./lazy` into `/src/lazy.tsx` while the analysed
+   * key is `/src/Lazy.tsx`.
+   */
+  knownFilePaths?: ReadonlySet<string> | undefined;
 };
 
 const IMPORT_CACHE_MAX = 200_000;
@@ -115,6 +122,9 @@ export class ComponentDB {
   private viteAliases: Record<string, string>;
   private tsConfigManager: TsConfigManager | undefined;
   private tsConfigBaseUrl: string | undefined;
+  private knownFilePaths: ReadonlySet<string>;
+  /** Lazily built lowercase → key lookup; null marks an ambiguous key. */
+  private foldedFilePaths: Map<string, string | null> | undefined;
 
   private importFileNameCache = new Map<string, string>();
 
@@ -136,6 +146,7 @@ export class ComponentDB {
     this.viteAliases = options.viteAliases;
     this.tsConfigManager = options.tsConfigManager;
     this.tsConfigBaseUrl = options.tsConfigBaseUrl;
+    this.knownFilePaths = options.knownFilePaths ?? new Set();
 
     this.dir = options.dir;
     this.sqlite = options.sqlite;
@@ -1693,14 +1704,20 @@ export class ComponentDB {
       if (fs.statSync(absPath).isDirectory()) {
         // Directory: look for index files
         const indexExts = ["tsx", "ts", "jsx", "js"];
+        const baseSource = source.replace(/\/?$/, "");
+        const known = this.resolveKnownCandidates(
+          indexExts.map((ext) => `${baseSource}/index.${ext}`),
+        );
+        if (known) return known;
         for (const ext of indexExts) {
           const indexPath = path.join(absPath, `index.${ext}`);
           if (fs.existsSync(indexPath)) {
-            const baseSource = source.replace(/\/?$/, "");
             return `${baseSource}/index.${ext}`;
           }
         }
       } else {
+        const known = this.matchKnownFile(source);
+        if (known) return known;
         return source;
       }
     }
@@ -1715,7 +1732,7 @@ export class ComponentDB {
     const isTsExt = sourceExt === ".ts" || sourceExt === ".tsx" || sourceExt === ".mts" || sourceExt === ".cts";
     const allowTs = this.tsConfigManager?.getAllowImportingTsExtensions(fileName) ?? false;
     if (isTsExt && allowTs) {
-      return source;
+      return this.matchKnownFile(source) ?? source;
     }
 
     const absBase = path.join(
@@ -1723,9 +1740,15 @@ export class ComponentDB {
       sourceBase.startsWith("/") ? "." + sourceBase : sourceBase,
     );
 
-    // Check if base path is a directory
+    // Check if base path is a directory. Analysed keys decide the answer
+    // first, so a differently-cased directory on a case-insensitive volume
+    // still resolves to the key the analyser persists.
+    const indexExts = ["tsx", "ts", "jsx", "js"];
+    const knownIndex = this.resolveKnownCandidates(
+      indexExts.map((ext) => `${sourceBase}/index.${ext}`),
+    );
+    if (knownIndex) return knownIndex;
     if (fs.existsSync(absBase) && fs.statSync(absBase).isDirectory()) {
-      const indexExts = ["tsx", "ts", "jsx", "js"];
       for (const ext of indexExts) {
         const indexPath = path.join(absBase, `index.${ext}`);
         if (fs.existsSync(indexPath)) {
@@ -1734,7 +1757,16 @@ export class ComponentDB {
       }
     }
 
-    // Try each known extension
+    // Analysed files win, in the normal extension order: an exact key is
+    // preferred across the whole probe sequence before any case-insensitive
+    // match, so `./lazy` with both `lazy.ts` and `Lazy.tsx` picks `lazy.ts`
+    // regardless of how the filesystem compares names.
+    const known = this.resolveKnownCandidates(
+      knownExts.map((ext) => `${sourceBase}${ext}`),
+    );
+    if (known) return known;
+
+    // Files outside the analysed set keep the previous on-disk probe.
     for (const ext of knownExts) {
       const testFile = `${absBase}${ext}`;
       if (fs.existsSync(testFile)) {
@@ -1743,6 +1775,54 @@ export class ComponentDB {
     }
 
     return source;
+  }
+
+  /**
+   * Resolve a set of probe candidates against the analysed file keys, in
+   * normal extension order. Exact keys are checked for every candidate before
+   * any case-insensitive match, so a same-case file always wins over a
+   * differently-cased one. Returns undefined when the analyser does not know
+   * any of the candidates.
+   */
+  private resolveKnownCandidates(
+    candidates: readonly string[],
+  ): string | undefined {
+    if (this.knownFilePaths.size === 0) return undefined;
+    for (const candidate of candidates) {
+      if (this.knownFilePaths.has(candidate)) return candidate;
+    }
+    for (const candidate of candidates) {
+      const match = this.matchKnownFile(candidate);
+      if (match !== undefined) return match;
+    }
+    return undefined;
+  }
+
+  /**
+   * Map a probed path onto an analysed key, ignoring case as a last resort,
+   * as long as the match is unambiguous: a case-insensitive volume cannot
+   * hold both variants, so two analysed keys that differ only in case mean
+   * the filesystem path is not authoritative.
+   */
+  private matchKnownFile(candidate: string): string | undefined {
+    // Bare package specifiers are never project file keys; skipping them also
+    // keeps the case-fold lookup off the dependency-heavy import path.
+    if (this.knownFilePaths.size === 0 || !candidate.startsWith("/")) {
+      return undefined;
+    }
+    if (this.knownFilePaths.has(candidate)) return candidate;
+
+    if (this.foldedFilePaths === undefined) {
+      this.foldedFilePaths = new Map();
+      for (const known of this.knownFilePaths) {
+        const folded = known.toLowerCase();
+        this.foldedFilePaths.set(
+          folded,
+          this.foldedFilePaths.has(folded) ? null : known,
+        );
+      }
+    }
+    return this.foldedFilePaths.get(candidate.toLowerCase()) ?? undefined;
   }
 
   public getVariableFromLoc(fileName: string, loc: VariableLoc) {
