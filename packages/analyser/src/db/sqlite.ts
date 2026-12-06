@@ -125,6 +125,14 @@ export class SqliteDB extends BaseSqliteDB {
   private deleteScopesStmt!: Database.Statement;
   private insertParentRelationStmt!: Database.Statement;
   private insertRelationStmt!: Database.Statement;
+  private insertFileRunStatusStmt!: Database.Statement;
+  private insertFileBlobStmt!: Database.Statement;
+  private loadFileBlobStmt!: Database.Statement;
+  private selectFilePathsStmt!: Database.Statement;
+  private deleteFileBlobStmt!: Database.Statement;
+  private insertFileBlockedVarsStmt!: Database.Statement;
+  private loadFileBlockedVarsStmt!: Database.Statement;
+  private deleteFileBlockedVarsStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
 
   private initStatements() {
@@ -191,45 +199,98 @@ export class SqliteDB extends BaseSqliteDB {
       "INSERT OR REPLACE INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
 
+    this.insertFileRunStatusStmt = this.db.prepare(`
+      INSERT OR REPLACE INTO file_run_status
+      (id, run_id, package_id, file_path, status, started_at, finished_at, attempt, file_hash, fingerprint)
+      VALUES (@id, @run_id, @package_id, @file_path, @status, @started_at, @finished_at, @attempt, @file_hash, @fingerprint)
+    `);
+
+    // One prepared statement per concern so bulk per-file reads in the
+    // workspace merge pass never re-prepare per file.
+    this.insertFileBlobStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO file_blobs (path, data_json) VALUES (?, ?)",
+    );
+    this.loadFileBlobStmt = this.db.prepare(
+      "SELECT data_json FROM file_blobs WHERE path = ?",
+    );
+    this.selectFilePathsStmt = this.db.prepare("SELECT path FROM files");
+    this.deleteFileBlobStmt = this.db.prepare(
+      "DELETE FROM file_blobs WHERE path = ?",
+    );
+    this.insertFileBlockedVarsStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO file_blocked_vars (path, data_json) VALUES (?, ?)",
+    );
+    this.loadFileBlockedVarsStmt = this.db.prepare(
+      "SELECT data_json FROM file_blocked_vars WHERE path = ?",
+    );
+    this.deleteFileBlockedVarsStmt = this.db.prepare(
+      "DELETE FROM file_blocked_vars WHERE path = ?",
+    );
+
     this.saveFileResultsTransaction = this.db.transaction(
       (data: FileResultWithPackage | File) => {
-        let file: File;
-        if (data instanceof File) {
-          file = data;
-        } else {
-          file = new File();
-          file.load(data, true);
-        }
-
-        // 1. Insert/Update file
-        const info = this.insertFileStmt.run(
-          file.path,
-          file.package_id || null,
-          file.hash,
-          file.fingerPrint,
-          file.defaultExport,
-          JSON.stringify(file.starExports),
-          file.entryPoint ? JSON.stringify(file.entryPoint) : null,
-        );
-
-        const fileId = info.lastInsertRowid as number;
-
-        // Purge stale relations for this file before persisting fresh ones,
-        // so relations removed from the current source aren't resurrected.
-        this.deleteRelationsByFileStmt.run(fileId);
-
-        const batch: DBBatch = {
-          entities: new Set(),
-          scopes: new Set(),
-          symbols: new Set(),
-          renders: new Set(),
-          exports: new Set(),
-          relations: new Set(),
-        };
-        file.toDBRow(batch);
-        this.processBatch(fileId, batch);
+        this.writeSingleFileResult(data);
       },
     );
+  }
+
+  private writeSingleFileResult(data: FileResultWithPackage | File) {
+    let file: File;
+    if (data instanceof File) {
+      file = data;
+    } else {
+      file = new File();
+      file.load(data, true);
+    }
+
+    // 1. Insert/Update file
+    const info = this.insertFileStmt.run(
+      file.path,
+      file.package_id || null,
+      file.hash,
+      file.fingerPrint,
+      file.defaultExport,
+      JSON.stringify(file.starExports),
+      file.entryPoint ? JSON.stringify(file.entryPoint) : null,
+    );
+
+    const fileId = info.lastInsertRowid as number;
+
+    // Purge stale relations for this file before persisting fresh ones,
+    // so relations removed from the current source aren't resurrected.
+    this.deleteRelationsByFileStmt.run(fileId);
+
+    const batch: DBBatch = {
+      entities: new Set(),
+      scopes: new Set(),
+      symbols: new Set(),
+      renders: new Set(),
+      exports: new Set(),
+      relations: new Set(),
+    };
+    file.toDBRow(batch);
+    this.processBatch(fileId, batch);
+
+    // Lossless blob: for live File instances this is exactly the getData()
+    // JSON the in-memory graph path returns, so rehydration is byte-identical.
+    // For pre-serialized plain objects the object itself is the blob.
+    const dataJson =
+      data instanceof File ? JSON.stringify(file.getData()) : JSON.stringify(data);
+    this.insertFileBlobStmt.run(file.path, dataJson);
+
+    // Block-scoped variables are not part of getData()'s var tree (Scope
+    // serialization only covers root and function-nested variables). Persist
+    // them alongside the blob so warm-cache rehydration restores the live
+    // tree exactly; an empty payload clears any stale row for the file.
+    const blockedVars = file.getBlockedVars();
+    if (Object.keys(blockedVars).length > 0) {
+      this.insertFileBlockedVarsStmt.run(
+        file.path,
+        JSON.stringify(blockedVars),
+      );
+    } else {
+      this.deleteFileBlockedVarsStmt.run(file.path);
+    }
   }
 
   private initSchema() {
@@ -238,7 +299,7 @@ export class SqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 8;
+    const targetVersion = 10;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -250,6 +311,8 @@ export class SqliteDB extends BaseSqliteDB {
         DROP TABLE IF EXISTS scopes;
         DROP TABLE IF EXISTS entities;
         DROP TABLE IF EXISTS files;
+        DROP TABLE IF EXISTS file_blobs;
+        DROP TABLE IF EXISTS file_blocked_vars;
         DROP TABLE IF EXISTS package_dependencies;
         DROP TABLE IF EXISTS packages;
         DROP TABLE IF EXISTS resolve_errors;
@@ -298,6 +361,25 @@ export class SqliteDB extends BaseSqliteDB {
         star_exports_json TEXT,
         entry_point TEXT,
         FOREIGN KEY (package_id) REFERENCES packages (id) ON DELETE SET NULL
+      );
+
+      -- Lossless per-file rehydration source: the exact getData() JSON that
+      -- produced the rows. The row tables serve relational consumers; the
+      -- blob serves the workspace merge stream (Commit C of the memory
+      -- architecture plan) and file-cache rehydration.
+      CREATE TABLE IF NOT EXISTS file_blobs (
+        path TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
+      );
+
+      -- Block-scoped variables: Scope serialization only covers root and
+      -- function-nested variables, so the blob alone cannot restore them.
+      -- This table holds the exact getBlockedVars() payloads loadBlockedVars()
+      -- consumes, separate from the blob so rehydrated ComponentFile objects
+      -- (which flow into graph output) never carry traversal-internal state.
+      CREATE TABLE IF NOT EXISTS file_blocked_vars (
+        path TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS analysis_runs (
@@ -500,22 +582,14 @@ export class SqliteDB extends BaseSqliteDB {
     file_hash?: string | null;
     fingerprint?: string | null;
   }) {
-    this.db
-      .prepare(
-        `
-        INSERT OR REPLACE INTO file_run_status
-        (id, run_id, package_id, file_path, status, started_at, finished_at, attempt, file_hash, fingerprint)
-        VALUES (@id, @run_id, @package_id, @file_path, @status, @started_at, @finished_at, @attempt, @file_hash, @fingerprint)
-      `,
-      )
-      .run({
-        ...data,
-        package_id: data.package_id ?? null,
-        finished_at: data.finished_at ?? null,
-        attempt: data.attempt ?? 1,
-        file_hash: data.file_hash ?? null,
-        fingerprint: data.fingerprint ?? null,
-      });
+    this.insertFileRunStatusStmt.run({
+      ...data,
+      package_id: data.package_id ?? null,
+      finished_at: data.finished_at ?? null,
+      attempt: data.attempt ?? 1,
+      file_hash: data.file_hash ?? null,
+      fingerprint: data.fingerprint ?? null,
+    });
   }
 
   public recordFileAnalysisError(
@@ -573,6 +647,25 @@ export class SqliteDB extends BaseSqliteDB {
     filePath: string,
   ): ComponentFile | undefined {
     return this.loadFileResults(filePath);
+  }
+
+  /**
+   * Restores the persisted getBlockedVars() payload for a file, or undefined
+   * when the file has none. Warm cache hits feed this into
+   * ComponentDB.loadBlockedVars so the rehydrated live tree matches the
+   * traversal-built one (the blob's var tree excludes block-scoped variables).
+   */
+  public loadBlockedVarsForFile(
+    filePath: string,
+  ): Record<string, Record<string, ComponentFileVar>> | undefined {
+    const row = this.loadFileBlockedVarsStmt.get(filePath) as
+      | { data_json: string }
+      | undefined;
+    if (!row?.data_json) return undefined;
+    return JSON.parse(row.data_json) as Record<
+      string,
+      Record<string, ComponentFileVar>
+    >;
   }
 
   public getFileErrorsForRun(runId: string, filePath?: string) {
@@ -707,6 +800,8 @@ export class SqliteDB extends BaseSqliteDB {
     if (file) {
       this.db.prepare("DELETE FROM files WHERE id = ?").run(file.id);
     }
+    this.deleteFileBlobStmt.run(filePath);
+    this.deleteFileBlockedVarsStmt.run(filePath);
   }
 
   /**
@@ -728,11 +823,26 @@ export class SqliteDB extends BaseSqliteDB {
     const stale = allFilePaths.filter((p) => !activePaths.has(p));
     if (stale.length > 0) {
       purge(stale);
+      for (const stalePath of stale) {
+        this.deleteFileBlobStmt.run(stalePath);
+        this.deleteFileBlockedVarsStmt.run(stalePath);
+      }
     }
   }
 
   public saveFileResults(fileData: FileResultWithPackage | File) {
     this.saveFileResultsTransaction(fileData);
+  }
+
+  /**
+   * File paths currently persisted in this db (the `files` table), in rowid
+   * order. Cheap enough to call for a whole package: it drives the canonical
+   * path map of the workspace merge without loading any file content.
+   */
+  public getPackageFilePaths(): string[] {
+    return (this.selectFilePathsStmt.all() as { path: string }[]).map(
+      (row) => row.path,
+    );
   }
 
   private processBatch(fileId: number, batch: DBBatch) {
@@ -788,7 +898,51 @@ export class SqliteDB extends BaseSqliteDB {
     });
   }
 
+  /**
+   * Persist a whole succeeded-file set in ONE transaction: every file's
+   * saveFileResults rows plus its per-file "persisted" file_run_status row.
+   * Same rows per file as saveFileResultsForRun, just without the per-file
+   * transaction and per-call statement preparation overhead.
+   */
+  public saveFileResultsBatch(
+    files: Array<FileResultWithPackage | File>,
+    runId: string,
+    packageId?: string,
+  ) {
+    if (files.length === 0) return;
+
+    const batch = this.db.transaction(() => {
+      for (const fileData of files) {
+        this.writeSingleFileResult(fileData);
+        const now = new Date().toISOString();
+        this.insertFileRunStatusStmt.run({
+          id: `${runId}:${fileData.path}`,
+          run_id: runId,
+          package_id: packageId ?? fileData.package_id ?? null,
+          file_path: fileData.path,
+          status: "persisted",
+          started_at: now,
+          finished_at: now,
+          attempt: 1,
+          file_hash: fileData.hash,
+          fingerprint: fileData.fingerPrint,
+        });
+      }
+    });
+    batch();
+  }
+
   public loadFileResults(filePath: string): ComponentFile | undefined {
+    // Fast path: the lossless blob written alongside the rows. Byte-identical
+    // to the in-memory getData() form, so workspace rehydration and file-cache
+    // reuse never go through the lossy row reconstruction below.
+    const blob = this.loadFileBlobStmt.get(filePath) as
+      | { data_json: string }
+      | undefined;
+    if (blob?.data_json) {
+      return JSON.parse(blob.data_json) as ComponentFile;
+    }
+
     const fileRow = this.getFileByPath(filePath);
     if (!fileRow) return undefined;
 

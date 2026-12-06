@@ -1,28 +1,39 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { JsonData, NexiqConfig } from "@nexiq/shared";
+import type { NexiqConfig } from "@nexiq/shared";
 import { getWorkspacePatterns } from "./workspace.ts";
 import analyzeFiles from "./analyzer/index.ts";
 import { getFiles, getViteConfig } from "./analyzer/utils.ts";
 import { CentralMaster } from "./centralMaster.ts";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
-import type { AnalyzeProjectOptions } from "./types.ts";
+import type {
+  AnalyzeProjectOptions,
+  AnalyzeProjectResult,
+} from "./types.ts";
 
 function normalizeOptions(
   cacheFileOrOptions?: string | AnalyzeProjectOptions,
   ignorePatterns?: string[],
   sqlitePath?: string,
 ): AnalyzeProjectOptions {
+  let options: AnalyzeProjectOptions;
   if (cacheFileOrOptions && typeof cacheFileOrOptions === "object") {
-    return cacheFileOrOptions;
+    options = { ...cacheFileOrOptions };
+  } else {
+    options = {
+      cacheFile: cacheFileOrOptions,
+      ignorePatterns,
+      sqlitePath,
+    };
   }
 
-  return {
-    cacheFile: cacheFileOrOptions,
-    ignorePatterns,
-    sqlitePath,
-  };
+  // graphOutput: "file" needs an output document; without one it would drop
+  // the files entirely, so fall back to the default "memory" contract.
+  if (options.graphOutput === "file" && !options.outFile) {
+    options.graphOutput = "memory";
+  }
+  return options;
 }
 
 export async function analyzeProject(
@@ -30,7 +41,7 @@ export async function analyzeProject(
   cacheFileOrOptions?: string | AnalyzeProjectOptions,
   ignorePatterns?: string[],
   sqlitePath?: string,
-): Promise<JsonData> {
+): Promise<AnalyzeProjectResult> {
   const options = normalizeOptions(
     cacheFileOrOptions,
     ignorePatterns,
@@ -96,6 +107,11 @@ export async function analyzeProject(
       sqlite,
       options.fileWorkerThreads,
       options.onPhase,
+      {
+        graphOutput: options.graphOutput,
+        outFile: options.outFile,
+        pretty: options.pretty,
+      },
     );
   } finally {
     sqlite?.close();

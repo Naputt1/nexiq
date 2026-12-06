@@ -388,26 +388,19 @@
     },
     "/src/Child.tsx": {
       "path": "/src/Child.tsx",
-      "hash": "f31f0627ced41708",
+      "hash": "6d51cfb987819c7b",
       "package_id": "sample-cache-new@0.0.0",
       "import": {
-        "React": {
-          "localName": "React",
-          "importedName": null,
+        "useEffect": {
+          "localName": "useEffect",
+          "importedName": "useEffect",
           "source": "react",
-          "type": "default",
+          "type": "named",
           "importKind": "value"
         },
         "useState": {
           "localName": "useState",
           "importedName": "useState",
-          "source": "react",
-          "type": "named",
-          "importKind": "value"
-        },
-        "useEffect": {
-          "localName": "useEffect",
-          "importedName": "useEffect",
           "source": "react",
           "type": "named",
           "importKind": "value"
@@ -439,50 +432,13 @@
           "kind": "component",
           "type": "function",
           "file": "/src/Child.tsx",
-          "hash": "2afbb212510dbc24",
+          "hash": "af5f44633f831fb",
           "dependencies": {},
           "loc": {
             "line": 3,
             "column": 16
           },
           "var": {
-            "14a07dc65c4ba3f1": {
-              "id": "14a07dc65c4ba3f1",
-              "name": {
-                "type": "identifier",
-                "name": "jsx@6:4",
-                "loc": {
-                  "line": 6,
-                  "column": 4
-                },
-                "id": "69e4aca41756b725"
-              },
-              "kind": "normal",
-              "type": "jsx",
-              "file": "/src/Child.tsx",
-              "hash": "16586064590bb4fc",
-              "dependencies": {},
-              "loc": {
-                "line": 6,
-                "column": 4
-              },
-              "render": {
-                "id": "c916671180e4aa7",
-                "srcId": "c916671180e4aa7",
-                "instanceId": "c916671180e4aa7",
-                "tag": "div",
-                "dependencies": [],
-                "isDependency": false,
-                "loc": {
-                  "line": 6,
-                  "column": 4
-                },
-                "renderIndex": 0,
-                "kind": "jsx",
-                "children": {}
-              },
-              "srcId": "/src/Child.tsx:div:6:4"
-            },
             "8058275cdfd1a41c:state:[count, setCount]": {
               "id": "8058275cdfd1a41c:state:[count, setCount]",
               "name": {
@@ -537,6 +493,166 @@
                 "line": 4,
                 "column": 8
               }
+            },
+            "bbecac8a3e469c0f": {
+              "id": "bbecac8a3e469c0f",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@11:4",
+                "loc": {
+                  "line": 11,
+                  "column": 4
+                },
+                "id": "7a583c6c06e1e0b9"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/Child.tsx",
+              "hash": "1583ab2aa939a49e",
+              "dependencies": {
+                "810a33751161c4f1": {
+                  "id": "810a33751161c4f1",
+                  "name": "count"
+                },
+                "3adce60116dd84f3": {
+                  "id": "3adce60116dd84f3",
+                  "name": "jsx@13:6"
+                }
+              },
+              "loc": {
+                "line": 11,
+                "column": 4
+              },
+              "render": {
+                "id": "1e6b21a0aabe5609",
+                "srcId": "1e6b21a0aabe5609",
+                "instanceId": "1e6b21a0aabe5609",
+                "tag": "div",
+                "dependencies": [],
+                "isDependency": false,
+                "loc": {
+                  "line": 11,
+                  "column": 4
+                },
+                "renderIndex": 0,
+                "kind": "jsx",
+                "children": {
+                  "c88063e86c1c2fd1": {
+                    "id": "c88063e86c1c2fd1",
+                    "srcId": "c88063e86c1c2fd1",
+                    "instanceId": "c88063e86c1c2fd1",
+                    "tag": "button",
+                    "dependencies": [
+                      {
+                        "id": "e67a7184a83a3fcb",
+                        "name": "onClick",
+                        "value": {
+                          "type": "literal-type",
+                          "literal": {
+                            "type": "string",
+                            "value": "() => setCount(count => count + 1)"
+                          }
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 13,
+                      "column": 6
+                    },
+                    "parentId": "1e6b21a0aabe5609",
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {
+                      "c0d657bb8f9b98ec": {
+                        "id": "c0d657bb8f9b98ec",
+                        "srcId": "c0d657bb8f9b98ec",
+                        "instanceId": "c0d657bb8f9b98ec",
+                        "tag": "onClick",
+                        "dependencies": [],
+                        "isDependency": false,
+                        "loc": {
+                          "line": 13,
+                          "column": 14
+                        },
+                        "parentId": "c88063e86c1c2fd1",
+                        "renderIndex": 0,
+                        "kind": "attribute",
+                        "children": {}
+                      }
+                    }
+                  }
+                }
+              },
+              "srcId": "/src/Child.tsx:div:11:4"
+            },
+            "3adce60116dd84f3": {
+              "id": "3adce60116dd84f3",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@13:6",
+                "loc": {
+                  "line": 13,
+                  "column": 6
+                },
+                "id": "38a6425d327ab480"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/Child.tsx",
+              "hash": "6b99fe0edbff3e72",
+              "dependencies": {
+                "810a33751161c4f1": {
+                  "id": "810a33751161c4f1",
+                  "name": "count"
+                }
+              },
+              "loc": {
+                "line": 13,
+                "column": 6
+              },
+              "render": null,
+              "srcId": "/src/Child.tsx:button:13:6"
+            },
+            "1246bcf3551b3c4c": {
+              "id": "1246bcf3551b3c4c",
+              "name": {
+                "type": "identifier",
+                "name": "setCountUpdater",
+                "loc": {
+                  "line": 13,
+                  "column": 38
+                },
+                "id": "f91a078e59aef8b0"
+              },
+              "kind": "normal",
+              "type": "function",
+              "file": "/src/Child.tsx",
+              "hash": "9efb7823d308a637",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 13,
+                "column": 38
+              },
+              "var": {},
+              "scope": {
+                "start": {
+                  "line": 13,
+                  "column": 38
+                },
+                "end": {
+                  "line": 13,
+                  "column": 58
+                }
+              },
+              "return": {
+                "type": "literal-type",
+                "literal": {
+                  "type": "string",
+                  "value": "count + 1"
+                }
+              }
             }
           },
           "scope": {
@@ -545,27 +661,73 @@
               "column": 7
             },
             "end": {
-              "line": 10,
+              "line": 18,
               "column": 1
             }
           },
           "async": false,
           "return": "bbecac8a3e469c0f",
           "children": {
-            "c916671180e4aa7": {
-              "id": "c916671180e4aa7",
-              "srcId": "c916671180e4aa7",
-              "instanceId": "c916671180e4aa7",
+            "1e6b21a0aabe5609": {
+              "id": "1e6b21a0aabe5609",
+              "srcId": "1e6b21a0aabe5609",
+              "instanceId": "1e6b21a0aabe5609",
               "tag": "div",
               "dependencies": [],
               "isDependency": false,
               "loc": {
-                "line": 6,
+                "line": 11,
                 "column": 4
               },
               "renderIndex": 0,
               "kind": "jsx",
-              "children": {}
+              "children": {
+                "c88063e86c1c2fd1": {
+                  "id": "c88063e86c1c2fd1",
+                  "srcId": "c88063e86c1c2fd1",
+                  "instanceId": "c88063e86c1c2fd1",
+                  "tag": "button",
+                  "dependencies": [
+                    {
+                      "id": "e67a7184a83a3fcb",
+                      "name": "onClick",
+                      "value": {
+                        "type": "literal-type",
+                        "literal": {
+                          "type": "string",
+                          "value": "() => setCount(count => count + 1)"
+                        }
+                      }
+                    }
+                  ],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 13,
+                    "column": 6
+                  },
+                  "parentId": "1e6b21a0aabe5609",
+                  "renderIndex": 0,
+                  "kind": "jsx",
+                  "children": {
+                    "c0d657bb8f9b98ec": {
+                      "id": "c0d657bb8f9b98ec",
+                      "srcId": "c0d657bb8f9b98ec",
+                      "instanceId": "c0d657bb8f9b98ec",
+                      "tag": "onClick",
+                      "dependencies": [],
+                      "isDependency": false,
+                      "loc": {
+                        "line": 13,
+                        "column": 14
+                      },
+                      "parentId": "c88063e86c1c2fd1",
+                      "renderIndex": 0,
+                      "kind": "attribute",
+                      "children": {}
+                    }
+                  }
+                }
+              }
             }
           },
           "states": [
@@ -614,166 +776,6 @@
           },
           "componentType": "Function",
           "contexts": []
-        },
-        "bbecac8a3e469c0f": {
-          "id": "bbecac8a3e469c0f",
-          "name": {
-            "type": "identifier",
-            "name": "jsx@11:4",
-            "loc": {
-              "line": 11,
-              "column": 4
-            },
-            "id": "7a583c6c06e1e0b9"
-          },
-          "kind": "normal",
-          "type": "jsx",
-          "file": "/src/Child.tsx",
-          "hash": "1583ab2aa939a49e",
-          "dependencies": {
-            "810a33751161c4f1": {
-              "id": "810a33751161c4f1",
-              "name": "count"
-            },
-            "3adce60116dd84f3": {
-              "id": "3adce60116dd84f3",
-              "name": "jsx@13:6"
-            }
-          },
-          "loc": {
-            "line": 11,
-            "column": 4
-          },
-          "render": {
-            "id": "1e6b21a0aabe5609",
-            "srcId": "1e6b21a0aabe5609",
-            "instanceId": "1e6b21a0aabe5609",
-            "tag": "div",
-            "dependencies": [],
-            "isDependency": false,
-            "loc": {
-              "line": 11,
-              "column": 4
-            },
-            "renderIndex": 0,
-            "kind": "jsx",
-            "children": {
-              "c88063e86c1c2fd1": {
-                "id": "c88063e86c1c2fd1",
-                "srcId": "c88063e86c1c2fd1",
-                "instanceId": "c88063e86c1c2fd1",
-                "tag": "button",
-                "dependencies": [
-                  {
-                    "id": "e67a7184a83a3fcb",
-                    "name": "onClick",
-                    "value": {
-                      "type": "literal-type",
-                      "literal": {
-                        "type": "string",
-                        "value": "() => setCount(count => count + 1)"
-                      }
-                    }
-                  }
-                ],
-                "isDependency": false,
-                "loc": {
-                  "line": 13,
-                  "column": 6
-                },
-                "parentId": "1e6b21a0aabe5609",
-                "renderIndex": 0,
-                "kind": "jsx",
-                "children": {
-                  "c0d657bb8f9b98ec": {
-                    "id": "c0d657bb8f9b98ec",
-                    "srcId": "c0d657bb8f9b98ec",
-                    "instanceId": "c0d657bb8f9b98ec",
-                    "tag": "onClick",
-                    "dependencies": [],
-                    "isDependency": false,
-                    "loc": {
-                      "line": 13,
-                      "column": 14
-                    },
-                    "parentId": "c88063e86c1c2fd1",
-                    "renderIndex": 0,
-                    "kind": "attribute",
-                    "children": {}
-                  }
-                }
-              }
-            }
-          },
-          "srcId": "/src/Child.tsx:div:11:4"
-        },
-        "3adce60116dd84f3": {
-          "id": "3adce60116dd84f3",
-          "name": {
-            "type": "identifier",
-            "name": "jsx@13:6",
-            "loc": {
-              "line": 13,
-              "column": 6
-            },
-            "id": "38a6425d327ab480"
-          },
-          "kind": "normal",
-          "type": "jsx",
-          "file": "/src/Child.tsx",
-          "hash": "6b99fe0edbff3e72",
-          "dependencies": {
-            "810a33751161c4f1": {
-              "id": "810a33751161c4f1",
-              "name": "count"
-            }
-          },
-          "loc": {
-            "line": 13,
-            "column": 6
-          },
-          "render": null,
-          "srcId": "/src/Child.tsx:button:13:6"
-        },
-        "1246bcf3551b3c4c": {
-          "id": "1246bcf3551b3c4c",
-          "name": {
-            "type": "identifier",
-            "name": "setCountUpdater",
-            "loc": {
-              "line": 13,
-              "column": 38
-            },
-            "id": "f91a078e59aef8b0"
-          },
-          "kind": "normal",
-          "type": "function",
-          "file": "/src/Child.tsx",
-          "hash": "9efb7823d308a637",
-          "declarationKind": "const",
-          "dependencies": {},
-          "loc": {
-            "line": 13,
-            "column": 38
-          },
-          "var": {},
-          "scope": {
-            "start": {
-              "line": 13,
-              "column": 38
-            },
-            "end": {
-              "line": 13,
-              "column": 58
-            }
-          },
-          "return": {
-            "type": "literal-type",
-            "literal": {
-              "type": "string",
-              "value": "count + 1"
-            }
-          }
         }
       },
       "relations": [
@@ -782,12 +784,12 @@
           "to_id": "8058275cdfd1a41c",
           "kind": "usage-read",
           "line": 7,
-          "column": 7,
+          "column": 25,
           "data_json": {
-            "usageId": "5c8b4d4558cc3236",
+            "usageId": "80d19257faba5508",
             "filePath": "/src/Child.tsx",
             "line": 7,
-            "column": 7,
+            "column": 25,
             "ownerId": "8058275cdfd1a41c",
             "ownerKind": "component",
             "accessPath": [
@@ -803,13 +805,13 @@
           "from_id": "8058275cdfd1a41c:prop:user",
           "to_id": "8058275cdfd1a41c",
           "kind": "usage-read",
-          "line": 7,
-          "column": 25,
+          "line": 12,
+          "column": 7,
           "data_json": {
-            "usageId": "80d19257faba5508",
+            "usageId": "c2883ce002e5bf9a",
             "filePath": "/src/Child.tsx",
-            "line": 7,
-            "column": 25,
+            "line": 12,
+            "column": 7,
             "ownerId": "8058275cdfd1a41c",
             "ownerKind": "component",
             "accessPath": [
@@ -868,12 +870,76 @@
             "ownerKind": "effect",
             "displayLabel": "count"
           }
+        },
+        {
+          "from_id": "8058275cdfd1a41c:state:[count, setCount]:10de422fa6270553",
+          "to_id": "/src/Child.tsx:div:11:4",
+          "kind": "usage-read",
+          "line": 12,
+          "column": 20,
+          "data_json": {
+            "usageId": "f463e14e250cfc63",
+            "filePath": "/src/Child.tsx",
+            "line": 12,
+            "column": 20,
+            "ownerId": "bbecac8a3e469c0f",
+            "ownerKind": "normal",
+            "displayLabel": "count"
+          }
+        },
+        {
+          "from_id": "d9614ab9bcd0e3dc",
+          "to_id": "8058275cdfd1a41c:state:[count, setCount]:1647a9d2bdd5ecd",
+          "kind": "usage-call",
+          "line": 13,
+          "column": 29,
+          "data_json": {
+            "usageId": "488a933ddf9b8e75",
+            "filePath": "/src/Child.tsx",
+            "line": 13,
+            "column": 29,
+            "ownerId": "d9614ab9bcd0e3dc",
+            "ownerKind": "attribute",
+            "displayLabel": "setCount"
+          }
+        },
+        {
+          "from_id": "8058275cdfd1a41c:state:[count, setCount]:10de422fa6270553",
+          "to_id": "d9614ab9bcd0e3dc",
+          "kind": "usage-read",
+          "line": 13,
+          "column": 49,
+          "data_json": {
+            "usageId": "640c87b0ab172638",
+            "filePath": "/src/Child.tsx",
+            "line": 13,
+            "column": 49,
+            "ownerId": "d9614ab9bcd0e3dc",
+            "ownerKind": "attribute",
+            "displayLabel": "count"
+          }
+        },
+        {
+          "from_id": "8058275cdfd1a41c:state:[count, setCount]:10de422fa6270553",
+          "to_id": "/src/Child.tsx:button:13:6",
+          "kind": "usage-read",
+          "line": 14,
+          "column": 18,
+          "data_json": {
+            "usageId": "efa41e4ed8f138b6",
+            "filePath": "/src/Child.tsx",
+            "line": 14,
+            "column": 18,
+            "ownerId": "3adce60116dd84f3",
+            "ownerKind": "normal",
+            "displayLabel": "count"
+          }
         }
       ]
     },
     "/src/App.tsx": {
       "path": "/src/App.tsx",
-      "hash": "fcd9426e159dcab0",
+      "hash": "ae80e97726cdc07f",
       "package_id": "sample-cache-new@0.0.0",
       "import": {
         "createContext": {
@@ -2650,222 +2716,6 @@
             "ownerKind": "normal",
             "displayLabel": "user"
           }
-        },
-        {
-          "from_id": "3b05a7ce5ff0d425",
-          "to_id": "2a486d3d9e6ca850",
-          "kind": "usage-read",
-          "line": 38,
-          "column": 6,
-          "data_json": null
-        },
-        {
-          "from_id": "3b05a7ce5ff0d425",
-          "to_id": "symbol:import:/src/App.tsx:createContext",
-          "kind": "usage-call",
-          "line": 10,
-          "column": 27,
-          "data_json": {
-            "usageId": "da16b2f07bdefd7f",
-            "filePath": "/src/App.tsx",
-            "line": 10,
-            "column": 27,
-            "ownerId": "3b05a7ce5ff0d425",
-            "ownerKind": "normal",
-            "displayLabel": "createContext"
-          }
-        },
-        {
-          "from_id": "7ed7fa9f9cff307f",
-          "to_id": "3b05a7ce5ff0d425",
-          "kind": "usage-read",
-          "line": 10,
-          "column": 41,
-          "data_json": {
-            "usageId": "4a1bc59f1f03b656",
-            "filePath": "/src/App.tsx",
-            "line": 10,
-            "column": 41,
-            "ownerId": "3b05a7ce5ff0d425",
-            "ownerKind": "normal",
-            "displayLabel": "User"
-          }
-        },
-        {
-          "from_id": "311c554b828f67a5:state:[count, setCount]",
-          "to_id": "symbol:import:/src/App.tsx:useState",
-          "kind": "usage-call",
-          "line": 13,
-          "column": 28,
-          "data_json": {
-            "usageId": "5bde54129f65687f",
-            "filePath": "/src/App.tsx",
-            "line": 13,
-            "column": 28,
-            "ownerId": "311c554b828f67a5:state:[count, setCount]",
-            "ownerKind": "state",
-            "displayLabel": "useState"
-          }
-        },
-        {
-          "from_id": "311c554b828f67a5:state:[user]",
-          "to_id": "symbol:import:/src/App.tsx:useState",
-          "kind": "usage-call",
-          "line": 14,
-          "column": 17,
-          "data_json": {
-            "usageId": "5d424658583b4552",
-            "filePath": "/src/App.tsx",
-            "line": 14,
-            "column": 17,
-            "ownerId": "311c554b828f67a5:state:[user]",
-            "ownerKind": "state",
-            "displayLabel": "useState"
-          }
-        },
-        {
-          "from_id": "7ed7fa9f9cff307f",
-          "to_id": "311c554b828f67a5:state:[user]",
-          "kind": "usage-read",
-          "line": 14,
-          "column": 26,
-          "data_json": {
-            "usageId": "220ee662edbfa048",
-            "filePath": "/src/App.tsx",
-            "line": 14,
-            "column": 26,
-            "ownerId": "311c554b828f67a5:state:[user]",
-            "ownerKind": "state",
-            "displayLabel": "User"
-          }
-        },
-        {
-          "from_id": "symbol:import:/src/App.tsx:viteLogo",
-          "to_id": "/src/App.tsx:img:20:10",
-          "kind": "usage-read",
-          "line": 20,
-          "column": 20,
-          "data_json": {
-            "usageId": "bc1840a9dca73b73",
-            "filePath": "/src/App.tsx",
-            "line": 20,
-            "column": 20,
-            "ownerId": "6afa80fbf87325a3",
-            "ownerKind": "normal",
-            "displayLabel": "viteLogo"
-          }
-        },
-        {
-          "from_id": "symbol:import:/src/App.tsx:reactLogo",
-          "to_id": "/src/App.tsx:img:23:10",
-          "kind": "usage-read",
-          "line": 23,
-          "column": 20,
-          "data_json": {
-            "usageId": "b1cbbae9fa7a8364",
-            "filePath": "/src/App.tsx",
-            "line": 23,
-            "column": 20,
-            "ownerId": "e5598523cf19d785",
-            "ownerKind": "normal",
-            "displayLabel": "reactLogo"
-          }
-        },
-        {
-          "from_id": "fc77505705ba4055",
-          "to_id": "311c554b828f67a5:state:[count, setCount]:1647a9d2bdd5ecd",
-          "kind": "usage-call",
-          "line": 28,
-          "column": 31,
-          "data_json": {
-            "usageId": "df9f5dd849e58e55",
-            "filePath": "/src/App.tsx",
-            "line": 28,
-            "column": 31,
-            "ownerId": "fc77505705ba4055",
-            "ownerKind": "attribute",
-            "displayLabel": "setCount"
-          }
-        },
-        {
-          "from_id": "311c554b828f67a5:state:[count, setCount]:10de422fa6270553",
-          "to_id": "fc77505705ba4055",
-          "kind": "usage-read",
-          "line": 28,
-          "column": 51,
-          "data_json": {
-            "usageId": "839d41fb6d2e140f",
-            "filePath": "/src/App.tsx",
-            "line": 28,
-            "column": 51,
-            "ownerId": "fc77505705ba4055",
-            "ownerKind": "attribute",
-            "displayLabel": "count"
-          }
-        },
-        {
-          "from_id": "311c554b828f67a5:state:[count, setCount]:10de422fa6270553",
-          "to_id": "/src/App.tsx:button:28:8",
-          "kind": "usage-read",
-          "line": 29,
-          "column": 20,
-          "data_json": {
-            "usageId": "2f970ffa3a8ab952",
-            "filePath": "/src/App.tsx",
-            "line": 29,
-            "column": 20,
-            "ownerId": "2572dd5248505fe1",
-            "ownerKind": "normal",
-            "displayLabel": "count"
-          }
-        },
-        {
-          "from_id": "311c554b828f67a5:state:[user]:a17008bc68eae07d",
-          "to_id": "2a486d3d9e6ca850",
-          "kind": "usage-read",
-          "line": 38,
-          "column": 35,
-          "data_json": {
-            "usageId": "b1d466f15319bf23",
-            "filePath": "/src/App.tsx",
-            "line": 38,
-            "column": 35,
-            "ownerId": "9f0b0dea1ac92e2f",
-            "ownerKind": "normal",
-            "displayLabel": "user"
-          }
-        },
-        {
-          "from_id": "434f1e2491af7531",
-          "to_id": "symbol:import:/src/App.tsx:Child",
-          "kind": "usage-render-call",
-          "line": 39,
-          "column": 9,
-          "data_json": {
-            "usageId": "40b9b2b90d5ab2aa",
-            "filePath": "/src/App.tsx",
-            "line": 39,
-            "column": 9,
-            "ownerId": "434f1e2491af7531",
-            "ownerKind": "normal",
-            "displayLabel": "Child"
-          }
-        },
-        {
-          "from_id": "311c554b828f67a5:state:[user]:a17008bc68eae07d",
-          "to_id": "8058275cdfd1a41c",
-          "kind": "usage-read",
-          "line": 39,
-          "column": 21,
-          "data_json": {
-            "usageId": "7749a0c1fd5e3eb9",
-            "filePath": "/src/App.tsx",
-            "line": 39,
-            "column": 21,
-            "ownerId": "434f1e2491af7531",
-            "ownerKind": "normal",
-            "displayLabel": "user"
-          }
         }
       ]
     },
@@ -3232,7 +3082,7 @@
     },
     "/src/export/arrow.tsx": {
       "path": "/src/export/arrow.tsx",
-      "hash": "8b387c04605e8362",
+      "hash": "db35b55a1b2a52b7",
       "package_id": "sample-cache-new@0.0.0",
       "import": {},
       "export": {
@@ -3247,147 +3097,77 @@
       "defaultExport": "anonymous",
       "tsTypes": {},
       "var": {
-        "eade3a9917ea85c8": {
-          "id": "eade3a9917ea85c8",
+        "865f510fdeed8f8f": {
+          "id": "865f510fdeed8f8f",
           "name": {
             "type": "identifier",
-            "name": "anonymous@1:15",
+            "name": "anonymous@2:15",
             "loc": {
-              "line": 1,
+              "line": 2,
               "column": 15
             },
-            "id": "7afbe11ba133ff83"
+            "id": "88ee2fa84539a4bb"
           },
           "kind": "normal",
           "type": "function",
           "file": "/src/export/arrow.tsx",
-          "hash": "ee22df2ad0200e26",
+          "hash": "52372927404d2a19",
           "declarationKind": "const",
           "dependencies": {},
           "loc": {
-            "line": 1,
+            "line": 2,
             "column": 15
           },
           "var": {
-            "d01276a4e9227f78": {
-              "id": "d01276a4e9227f78",
+            "e0a85ce057c77f50": {
+              "id": "e0a85ce057c77f50",
               "name": {
                 "type": "identifier",
-                "name": "jsx@2:9",
+                "name": "jsx@3:9",
                 "loc": {
-                  "line": 2,
+                  "line": 3,
                   "column": 9
                 },
-                "id": "869121b4aba3af5c"
+                "id": "1d39b08f15b70a4b"
               },
               "kind": "normal",
               "type": "jsx",
               "file": "/src/export/arrow.tsx",
-              "hash": "a2798be2b3cb5987",
+              "hash": "be68821d7176b463",
               "dependencies": {},
               "loc": {
-                "line": 2,
+                "line": 3,
                 "column": 9
               },
               "render": {
-                "id": "1a2b4151249dbfd6",
-                "srcId": "1a2b4151249dbfd6",
-                "instanceId": "1a2b4151249dbfd6",
+                "id": "e4790b8d4058480b",
+                "srcId": "e4790b8d4058480b",
+                "instanceId": "e4790b8d4058480b",
                 "tag": "div",
                 "dependencies": [],
                 "isDependency": false,
                 "loc": {
-                  "line": 2,
+                  "line": 3,
                   "column": 9
                 },
                 "renderIndex": 0,
                 "kind": "jsx",
                 "children": {}
               },
-              "srcId": "/src/export/arrow.tsx:div:2:9"
-            },
-            "865f510fdeed8f8f": {
-              "id": "865f510fdeed8f8f",
-              "name": {
-                "type": "identifier",
-                "name": "anonymous@2:15",
-                "loc": {
-                  "line": 2,
-                  "column": 15
-                },
-                "id": "88ee2fa84539a4bb"
-              },
-              "kind": "normal",
-              "type": "function",
-              "file": "/src/export/arrow.tsx",
-              "hash": "66642bd8483cd07",
-              "declarationKind": "const",
-              "dependencies": {},
-              "loc": {
-                "line": 2,
-                "column": 15
-              },
-              "var": {},
-              "scope": {
-                "start": {
-                  "line": 2,
-                  "column": 15
-                },
-                "end": {
-                  "line": 4,
-                  "column": 1
-                }
-              }
+              "srcId": "/src/export/arrow.tsx:div:3:9"
             }
           },
           "scope": {
             "start": {
-              "line": 1,
+              "line": 2,
               "column": 15
             },
             "end": {
-              "line": 3,
+              "line": 4,
               "column": 1
             }
           },
-          "return": "d01276a4e9227f78"
-        },
-        "e0a85ce057c77f50": {
-          "id": "e0a85ce057c77f50",
-          "name": {
-            "type": "identifier",
-            "name": "jsx@3:9",
-            "loc": {
-              "line": 3,
-              "column": 9
-            },
-            "id": "1d39b08f15b70a4b"
-          },
-          "kind": "normal",
-          "type": "jsx",
-          "file": "/src/export/arrow.tsx",
-          "hash": "be68821d7176b463",
-          "dependencies": {},
-          "loc": {
-            "line": 3,
-            "column": 9
-          },
-          "render": {
-            "id": "e4790b8d4058480b",
-            "srcId": "e4790b8d4058480b",
-            "instanceId": "e4790b8d4058480b",
-            "tag": "div",
-            "dependencies": [],
-            "isDependency": false,
-            "loc": {
-              "line": 3,
-              "column": 9
-            },
-            "renderIndex": 0,
-            "kind": "jsx",
-            "children": {}
-          },
-          "srcId": "/src/export/arrow.tsx:div:3:9"
+          "return": "e0a85ce057c77f50"
         }
       },
       "relations": []
@@ -3396,10 +3176,17 @@
   "edges": [
     {
       "from": "8058275cdfd1a41c",
-      "to": "14a07dc65c4ba3f1",
+      "to": "bbecac8a3e469c0f",
       "label": "render",
-      "line": 6,
+      "line": 11,
       "column": 4
+    },
+    {
+      "from": "8058275cdfd1a41c",
+      "to": "3adce60116dd84f3",
+      "label": "render",
+      "line": 13,
+      "column": 6
     },
     {
       "from": "2a486d3d9e6ca850",
@@ -3526,6 +3313,21 @@
       "label": "render",
       "line": 2,
       "column": 9
+    },
+    {
+      "from": "bbecac8a3e469c0f",
+      "to": "810a33751161c4f1",
+      "label": "hook"
+    },
+    {
+      "from": "bbecac8a3e469c0f",
+      "to": "3adce60116dd84f3",
+      "label": "hook"
+    },
+    {
+      "from": "3adce60116dd84f3",
+      "to": "810a33751161c4f1",
+      "label": "hook"
     },
     {
       "from": "cea4e20c8758f48c",

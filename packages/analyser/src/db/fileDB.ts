@@ -1616,12 +1616,26 @@ export class FileDB {
       return false; // Unchanged
     }
 
-    if (cache) {
-      file.load(cache, changed);
-    }
-
+    // Content changed: start from a clean file. Hydrating the stale cache
+    // here leaked its data into the rebuilt file — stale relations survived
+    // re-analysis, and the stale fingerprint/hash overwritten by load()
+    // masked later edits from detection.
     this.files.set(filename, file);
     return true; // Changed
+  }
+
+  /**
+   * Installs an already-serialized file result (a worker response, or the
+   * serial path's serialize -> reconstruct round trip) as the live file,
+   * bypassing change detection. Unlike add(), this always replaces the file
+   * wholesale, so no traversal state from a stale cache can leak into the
+   * reconstructed tree.
+   */
+  public replace(filename: string, data: ComponentFile) {
+    const file = new File();
+    file.path = filename;
+    file.load(data, true);
+    this.files.set(filename, file);
   }
 
   public getBlockedVars(fileName: string) {
@@ -1710,6 +1724,25 @@ export class FileDB {
         value.getData(),
       ]),
     );
+  }
+
+  // Per-file serialization: stringifies one file at a time so the whole files
+  // Record never materializes. Companion to getData() (kept unchanged for
+  // compatibility), used by the streaming JSON output path. Passing `pretty`
+  // yields JSON.stringify(file.getData(), null, 2) per file, which re-indented
+  // by the caller is byte-identical to pretty-printing the whole Record.
+  public forEachFileJson(
+    callback: (entry: { path: string; json: string }) => void,
+    pretty?: boolean,
+  ): void {
+    for (const [path, file] of this.files.entries()) {
+      callback({
+        path,
+        json: pretty
+          ? JSON.stringify(file.getData(), null, 2)
+          : JSON.stringify(file.getData()),
+      });
+    }
   }
 
   public addExport(

@@ -14,6 +14,7 @@ import { TsConfigManager } from "./tsconfig.ts";
 import type { PackageJson as PackageJsonStore } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
 import { WorkerPool } from "./workerPool.ts";
+import { writeGraphJson } from "./stream-output.ts";
 import { maybeGc, readMemoryBudget } from "./memory.ts";
 import { parseCode } from "./analyzer/utils.ts";
 import { File as AnalyserFile } from "./db/fileDB.ts";
@@ -50,6 +51,7 @@ import type {
   DeferredResolveTask,
   FileTaskMessage,
   FileRunStatus,
+  GraphOutputMode,
   PackageAnalysisSummary,
   PhaseCallback,
   WorkspaceAnalysisHandoff,
@@ -267,6 +269,12 @@ export interface PackageMasterOptions {
   sqlite: SqliteDB | undefined;
   threads: number | undefined;
   onPhase?: PhaseCallback | undefined;
+  /** Output mode for the package graph's files (see AnalyzeProjectOptions). */
+  graphOutput?: GraphOutputMode | undefined;
+  /** Output document path for graphOutput: "file". */
+  outFile?: string | undefined;
+  /** Pretty-print the streamed document (graphOutput: "file" only). */
+  pretty?: boolean | undefined;
 }
 
 export class PackageMaster {
@@ -279,6 +287,9 @@ export class PackageMaster {
   private readonly threads: number;
   private readonly gcState = { n: 0 };
   private readonly onPhase: PhaseCallback | undefined;
+  private readonly graphOutput: GraphOutputMode | undefined;
+  private readonly outFile: string | undefined;
+  private readonly pretty: boolean;
   private mainReconstructMs = 0;
   private sqliteWriteMs = 0;
   // Buffer per-file resolve tasks so they can be flushed in package file order,
@@ -301,6 +312,9 @@ export class PackageMaster {
     this.cacheData = options.cacheData;
     this.sqlite = options.sqlite;
     this.onPhase = options.onPhase;
+    this.graphOutput = options.graphOutput;
+    this.outFile = options.outFile;
+    this.pretty = options.pretty === true;
     this.threads =
       options.threads ??
       (process.env.VITEST || process.env.SNAPSHOT
@@ -695,7 +709,7 @@ export class PackageMaster {
     if (message.type === "file_success") {
       const result = message.result;
       const reconstructStart = performance.now();
-      this.componentDB.addFile(filePath, result);
+      this.componentDB.replaceFile(filePath, result);
       if (message.blockedVars) {
         this.componentDB.loadBlockedVars(filePath, message.blockedVars);
       }
@@ -752,10 +766,26 @@ export class PackageMaster {
         let fileCache: ComponentFile | undefined =
           this.cacheData?.files?.[fileNameWithSlash];
         if (!fileCache && this.sqlite) {
-          fileCache = this.sqlite.getLatestSuccessfulFileResult(fullfileName);
+          // file_blobs/files rows are keyed by the slash-prefixed path that
+          // File.path carries; looking up the bare relative name never matched
+          // and forced a full re-analysis on every run.
+          fileCache = this.sqlite.getLatestSuccessfulFileResult(
+            fileNameWithSlash,
+          );
         }
 
-        if (!this.componentDB.addFile(fileNameWithSlash, fileCache)) {
+        const cached = !this.componentDB.addFile(fileNameWithSlash, fileCache);
+        if (cached && this.sqlite) {
+          // Block-scoped variables are not part of the serialized var tree;
+          // restore them so a warm run's live tree matches a cold traversal.
+          const blockedVars = this.sqlite.loadBlockedVarsForFile(
+            fileNameWithSlash,
+          );
+          if (blockedVars) {
+            this.componentDB.loadBlockedVars(fileNameWithSlash, blockedVars);
+          }
+        }
+        if (cached) {
           continue;
         }
 
@@ -915,7 +945,7 @@ export class PackageMaster {
           // output identical to the worker path, which already round-trips.
           const fileData = result.getData();
           const blockedVars = result.getBlockedVars();
-          this.componentDB.addFile(filePath, fileData);
+          this.componentDB.replaceFile(filePath, fileData);
           this.componentDB.loadBlockedVars(filePath, blockedVars);
 
           const file = this.componentDB.getFile(filePath);
@@ -1000,16 +1030,18 @@ export class PackageMaster {
       // Persist after resolution so renders rows come from the final tree,
       // including JSX children that were only linked by resolve().
       const sqliteWriteStart = performance.now();
+      const persistFiles: AnalyserFile[] = [];
       for (const filePath of succeededFiles) {
         const file = this.componentDB.getFile(filePath);
         if (file) {
-          this.sqlite.saveFileResultsForRun(
-            this.runId,
-            file,
-            this.packageRow?.id,
-          );
+          persistFiles.push(file);
         }
       }
+      this.sqlite.saveFileResultsBatch(
+        persistFiles,
+        this.runId,
+        this.packageRow?.id,
+      );
       this.sqliteWriteMs = performance.now() - sqliteWriteStart;
       this.onPhase?.("sqliteWrite", this.sqliteWriteMs);
       this.sqlite.saveEdges(edges);
@@ -1045,9 +1077,52 @@ export class PackageMaster {
       );
     }
 
-    const graph = withPhase(this.onPhase, "getData", () =>
-      this.componentDB.getData(),
-    );
+    // Output mode. "memory" builds the full graph (pre-graphOutput contract).
+    // "file" streams the JSON document straight to disk from the live FileDB
+    // (never materializing the files Record). "sqlite" skips the files Record
+    // when the package's sqlite is the truth (workspace merge streams from
+    // its blobs); without sqlite there is no truth source, so it falls back
+    // to memory.
+    let filesOnDisk: number | undefined;
+    let outFileWritten: string | undefined;
+    const streamFileOutput =
+      this.graphOutput === "file" && this.outFile !== undefined;
+    const skipFilesRecord =
+      this.graphOutput === "file" ||
+      (this.graphOutput === "sqlite" && this.sqlite !== undefined);
+
+    if (streamFileOutput) {
+      const streamStart = performance.now();
+      filesOnDisk = writeGraphJson(
+        this.outFile!,
+        {
+          src: resolvePath(this.srcDir),
+          files: this.componentDB.getFileDB(),
+          edges,
+          resolve: unresolvedTasks,
+        },
+        { pretty: this.pretty },
+      );
+      this.onPhase?.("outputStream", performance.now() - streamStart);
+      outFileWritten = this.outFile;
+    } else if (skipFilesRecord) {
+      filesOnDisk = succeededFiles.length;
+    }
+
+    const graph: JsonData = skipFilesRecord
+      ? {
+          src: resolvePath(this.srcDir),
+          files: {},
+          edges,
+          resolve: unresolvedTasks,
+        }
+      : withPhase(this.onPhase, "getData", () => this.componentDB.getData());
+    if (filesOnDisk !== undefined) {
+      (graph as JsonData & { filesOnDisk?: number }).filesOnDisk = filesOnDisk;
+      if (outFileWritten !== undefined) {
+        (graph as JsonData & { outFile?: string }).outFile = outFileWritten;
+      }
+    }
     const workspaceHandoff = withPhase(this.onPhase, "buildHandoff", () =>
       this.buildWorkspaceHandoff(unresolvedTasks),
     );

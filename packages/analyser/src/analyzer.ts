@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 import os from "node:os";
 import { PackageJson } from "./db/packageJson.ts";
 import analyzeFiles from "./analyzer/index.ts";
@@ -53,6 +52,10 @@ export async function main() {
     cacheData,
     sqlite,
     useThreads,
+    undefined,
+    // Streamed straight to OUT_FILE by the analyser (files never materialize);
+    // keeps the pretty default of this CLI.
+    { graphOutput: "file", outFile: OUT_FILE, pretty: true },
   );
 
   if (sqlite) {
@@ -60,9 +63,11 @@ export async function main() {
     console.log(`SQLite written to ${SQLITE_FILE}`);
   }
 
-  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-  fs.writeFileSync(OUT_FILE, JSON.stringify(graph, null, 2));
-  console.log(`Graph written to ${OUT_FILE}`);
+  console.log(
+    `Graph written to ${OUT_FILE} (${
+      (graph as { filesOnDisk?: number }).filesOnDisk ?? "?"
+    } files)`,
+  );
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

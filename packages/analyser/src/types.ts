@@ -119,6 +119,27 @@ export interface ResolvedCrossPackageRelation {
 
 export type PhaseCallback = (phase: string, ms: number) => void;
 
+/** Where the merged graph's `files` end up after analysis. */
+export type GraphOutputMode = "file" | "sqlite" | "memory";
+
+/**
+ * Result of analyzeProject. In `graphOutput: "memory"` mode (the default) this
+ * is the full merged graph, identical to the pre-graphOutput contract. In
+ * `"file"`/`"sqlite"` mode the merged `files` Record is never materialized —
+ * it is streamed to disk (`file`) or left in the workspace's SQLite databases
+ * (`sqlite`) — so `files` is an empty Record here and the extra fields carry
+ * what the caller needs instead.
+ */
+export type AnalyzeProjectResult = JsonData & {
+  /**
+   * Only in "file"/"sqlite" mode: how many merged files were streamed to the
+   * output document (file) or processed into the workspace databases (sqlite).
+   */
+  filesOnDisk?: number;
+  /** Only in "file" mode: path of the streamed JSON document. */
+  outFile?: string;
+};
+
 export interface AnalyzeProjectOptions {
   cacheFile?: string | undefined;
   ignorePatterns?: string[] | undefined;
@@ -131,6 +152,18 @@ export interface AnalyzeProjectOptions {
   analysisPaths?: string[] | undefined;
   /** When false, skip all SQLite persistence (pure in-memory analysis). Defaults to true. */
   persist?: boolean | undefined;
+  /**
+   * Where the merged graph's files go. "memory" (default) returns the full
+   * graph object. "file" streams the merged JSON document to `outFile` without
+   * ever materializing the files Record. "sqlite" behaves like "file" except
+   * no JSON document is written — the workspace SQLite databases are the
+   * source of truth.
+   */
+  graphOutput?: GraphOutputMode | undefined;
+  /** Output document path for graphOutput: "file" (required in that mode). */
+  outFile?: string | undefined;
+  /** Pretty-print the streamed document (graphOutput: "file" only). */
+  pretty?: boolean | undefined;
   onPhase?: PhaseCallback | undefined;
 }
 

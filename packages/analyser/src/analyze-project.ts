@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import os from "node:os";
 import { analyzeProject } from "./lib.ts";
 import { getViteConfig } from "./analyzer/utils.ts";
@@ -30,14 +28,18 @@ export async function main() {
     cacheFile: CACHE_FILE,
     sqlitePath: SQLITE_FILE,
     fileWorkerThreads: useThreads,
+    // The merged graph document is streamed once by analyzeProject itself
+    // (per-file, never materializing the files Record); no second write.
+    graphOutput: "file",
+    outFile: OUT_FILE,
+    pretty: PRETTY,
   });
 
-  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-  fs.writeFileSync(
-    OUT_FILE,
-    PRETTY ? JSON.stringify(graph, null, 2) : JSON.stringify(graph),
+  console.log(
+    `Graph written to ${OUT_FILE} (${
+      (graph as { filesOnDisk?: number }).filesOnDisk ?? "?"
+    } files)`,
   );
-  console.log(`Graph written to ${OUT_FILE}`);
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

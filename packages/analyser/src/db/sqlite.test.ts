@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { SqliteDB } from "./sqlite.ts";
+import { File as AnalyserFile } from "./fileDB.ts";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
@@ -68,6 +69,170 @@ describe("SqliteDB Recovery", () => {
     expect(() => new SqliteDB(dbPath, { readonly: true })).toThrow();
   });
 
+  it("saveFileResultsBatch writes the same rows as per-file saveFileResultsForRun", async () => {
+    const projectDir = path.join(tmpDir, "project");
+    fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, "package.json"),
+      JSON.stringify({ name: "batch-parity", version: "1.0.0" }),
+    );
+    fs.writeFileSync(
+      path.join(projectDir, "src", "App.tsx"),
+      `
+        import { memo, useEffect } from "react";
+
+        type Props = { label: string };
+
+        export const App = memo(function AppInner(props: Props) {
+          useEffect(() => {
+            for (let i = 0; i < 1; i++) {
+              const value = props.label + i;
+              console.log(value);
+            }
+          }, [props.label]);
+
+          return <div>{props.label}</div>;
+        });
+      `,
+    );
+    fs.writeFileSync(
+      path.join(projectDir, "src", "main.tsx"),
+      `
+        import { App } from "./App";
+        export const root = <App label="x" />;
+      `,
+    );
+
+    // Produce realistic serialized file data. The live analyzeProject run
+    // itself exercises the batch path (packageMaster now uses it).
+    const liveDbPath = path.join(tmpDir, "live.sqlite");
+    const graph = await analyzeProject(projectDir, {
+      monorepo: false,
+      sqlitePath: liveDbPath,
+      fileWorkerThreads: 1,
+    });
+    const serialized = Object.values(graph.files ?? {}).map((file) => ({
+      ...file,
+      package_id: "batch-parity@1.0.0",
+    }));
+    expect(serialized.length).toBeGreaterThan(0);
+
+    const packageRow = {
+      id: "batch-parity@1.0.0",
+      name: "batch-parity",
+      version: "1.0.0",
+      path: projectDir,
+    };
+    const runId = "run:parity";
+
+    // Same File instances' data through the per-file API...
+    const perFileDbPath = path.join(tmpDir, "perfile.sqlite");
+    const perFileDb = new SqliteDB(perFileDbPath);
+    perFileDb.insertPackage(packageRow);
+    perFileDb.beginRun({
+      id: runId,
+      package_id: packageRow.id,
+      src_dir: projectDir,
+      status: "running",
+      started_at: new Date().toISOString(),
+    });
+    for (const data of serialized) {
+      const file = new AnalyserFile();
+      file.load(data, true);
+      perFileDb.saveFileResultsForRun(runId, file, packageRow.id);
+    }
+    for (const data of serialized) {
+      perFileDb.markFileStatus({
+        id: `${runId}:${data.path}`,
+        run_id: runId,
+        package_id: packageRow.id,
+        file_path: data.path,
+        status: "resolved",
+        started_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+        file_hash: data.hash,
+        fingerprint: data.fingerPrint,
+      });
+    }
+
+    // ...and through the batch API.
+    const batchDbPath = path.join(tmpDir, "batch.sqlite");
+    const batchDb = new SqliteDB(batchDbPath);
+    batchDb.insertPackage(packageRow);
+    batchDb.beginRun({
+      id: runId,
+      package_id: packageRow.id,
+      src_dir: projectDir,
+      status: "running",
+      started_at: new Date().toISOString(),
+    });
+    const batchFiles = serialized.map((data) => {
+      const file = new AnalyserFile();
+      file.load(data, true);
+      return file;
+    });
+    batchDb.saveFileResultsBatch(batchFiles, runId, packageRow.id);
+    for (const data of serialized) {
+      batchDb.markFileStatus({
+        id: `${runId}:${data.path}`,
+        run_id: runId,
+        package_id: packageRow.id,
+        file_path: data.path,
+        status: "resolved",
+        started_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+        file_hash: data.hash,
+        fingerprint: data.fingerPrint,
+      });
+    }
+
+    const perFileRows = perFileDb.getAllData();
+    const batchRows = batchDb.getAllData();
+    perFileDb.close();
+    batchDb.close();
+
+    const keyOf = (row: Record<string, unknown>, keys: readonly string[]) =>
+      keys.map((k) => JSON.stringify(row[k])).join("|");
+    for (const [table, sortKeys] of [
+      ["files", ["path"]],
+      ["entities", ["id"]],
+      ["scopes", ["id"]],
+      ["symbols", ["id"]],
+      ["renders", ["id"]],
+      ["exports", ["id"]],
+      ["relations", ["from_id", "to_id", "kind", "line", "column"]],
+    ] as const) {
+      const sortRows = (rows: Record<string, unknown>[]) =>
+        [...rows].sort((x, y) =>
+          keyOf(x, sortKeys).localeCompare(keyOf(y, sortKeys)),
+        );
+      expect(
+        sortRows(batchRows[table] as unknown as Record<string, unknown>[]),
+      ).toEqual(
+        sortRows(perFileRows[table] as unknown as Record<string, unknown>[]),
+      );
+    }
+
+    // file_run_status: run ids/timestamps legitimately differ; compare the
+    // per-file status semantics.
+    const statusByPath = (rows: typeof batchRows.file_run_status) =>
+      Object.fromEntries(
+        rows.map((r) => [
+          r.file_path,
+          {
+            package_id: r.package_id,
+            status: r.status,
+            attempt: r.attempt,
+            file_hash: r.file_hash,
+            fingerprint: r.fingerprint,
+          },
+        ]),
+      );
+    expect(statusByPath(batchRows.file_run_status)).toEqual(
+      statusByPath(perFileRows.file_run_status),
+    );
+  });
+
   it("persists block scopes, function scope bounds, and props for graph consumers", async () => {
     const projectDir = path.join(tmpDir, "project");
     fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
@@ -127,5 +292,83 @@ describe("SqliteDB Recovery", () => {
     expect(blockScopes.length).toBeGreaterThan(0);
 
     db.close();
+  });
+
+  it("persists and restores blocked variables alongside the file blob", async () => {
+    const srcDir = path.join(tmpDir, "src");
+    fs.mkdirSync(srcDir);
+    fs.writeFileSync(
+      path.join(srcDir, "App.tsx"),
+      [
+        "export const App = () => {",
+        "  if (true) {",
+        "    const renderLabel = () => <span>label</span>;",
+        "    return <div>{renderLabel()}</div>;",
+        "  }",
+        "  return null;",
+        "};",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ name: "blocked-roundtrip" }),
+    );
+
+    await analyzeProject(tmpDir, { sqlitePath: dbPath, fileWorkerThreads: 1 });
+
+    const sourceDb = new SqliteDB(dbPath, { readonly: true });
+    const fileData = sourceDb.loadFileResults("/src/App.tsx");
+    const blockedVars = sourceDb.loadBlockedVarsForFile("/src/App.tsx");
+    sourceDb.close();
+    expect(fileData).toBeDefined();
+    expect(Object.keys(blockedVars ?? {}).length).toBeGreaterThan(0);
+
+    // Rehydrate exactly like a warm cache hit, then persist through a second
+    // DB: the blocked-vars payload must survive the round trip unchanged.
+    const file = new AnalyserFile();
+    file.load(fileData!, true);
+    file.loadBlockedVars(blockedVars!);
+    // The package FK exists only in the source DB; drop it for the round trip.
+    file.package_id = undefined;
+
+    const roundTripDb = new SqliteDB(path.join(tmpDir, "roundtrip.sqlite"));
+    roundTripDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("run-roundtrip", tmpDir, "running", new Date().toISOString());
+    roundTripDb.saveFileResultsBatch([file], "run-roundtrip");
+    expect(roundTripDb.loadBlockedVarsForFile("/src/App.tsx")).toEqual(
+      blockedVars,
+    );
+    roundTripDb.close();
+
+    // A file without blocked variables must clear any stale row.
+    const plain = new AnalyserFile();
+    plain.load(
+      {
+        path: "/plain.ts",
+        fingerPrint: "1:1",
+        hash: "plain-hash",
+        package_id: undefined,
+        import: {},
+        export: {},
+        starExports: [],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations: [],
+      },
+      true,
+    );
+    const plainDb = new SqliteDB(path.join(tmpDir, "plain.sqlite"));
+    plainDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("run-plain", tmpDir, "running", new Date().toISOString());
+    plainDb.saveFileResultsBatch([plain], "run-plain");
+    expect(plainDb.loadBlockedVarsForFile("/plain.ts")).toBeUndefined();
+    plainDb.close();
   });
 });

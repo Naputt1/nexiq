@@ -1037,6 +1037,10 @@ export class ComponentDB {
     return this.files.add(file, cache);
   }
 
+  public replaceFile(file: string, data: ComponentFile) {
+    this.files.replace(file, data);
+  }
+
   public getBlockedVars(fileName: string) {
     return this.files.getBlockedVars(fileName);
   }
@@ -1315,6 +1319,11 @@ export class ComponentDB {
       edges: this.getEdges(),
       resolve: this.resolveTasks,
     };
+  }
+
+  /** The live FileDB, for streaming per-file serialization without building the files Record. */
+  public getFileDB(): FileDB {
+    return this.files;
   }
 
   public addResolveTask(task: ComponentDBResolve) {
