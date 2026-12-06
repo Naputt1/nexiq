@@ -23,8 +23,13 @@ Truth is file-level by design:
 
 | class | truth shape |
 | --- | --- |
-| `renderer-discovery`, `impact` | set of corpus-relative file paths |
+| `renderer-discovery`, `impact`, `dead-code` | set of corpus-relative file paths |
 | `prop-origin` | ordered `Component@corpus-relative/path`, child first |
+
+An optional `pathPrefix` scores a scoped question ("in this file/directory")
+when the tool answers project-wide: predicted paths outside the prefix are
+dropped before scoring. `dead-code` truth names files whose exports are unused
+outside that file, verified with the source (not inferred from the tool).
 
 An LLM's answer is normalized the same way before scoring. A tool result is a
 **silent miss** when recall < 1 and it gave no `error`/`hint`/`warning`/

@@ -4,6 +4,20 @@ import { toScoredResult } from "./scorer.js";
 import type { Query, ScoredResult } from "./types.js";
 
 /**
+ * A scoped question ("in this file/directory") can be answered project-wide by
+ * the tool; keep only predicted entries inside the requested prefix.
+ */
+function applyPathPrefix(predicted: string[], prefix: string | undefined): string[] {
+  if (!prefix) return predicted;
+  const clean = prefix.replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!clean) return predicted;
+  return predicted.filter((entry) => {
+    const rel = entry.replace(/^\/+/, "");
+    return rel === clean || rel.startsWith(`${clean}/`);
+  });
+}
+
+/**
  * Layer 1: deterministic. Calls nexiq tools directly and scores their raw
  * output against hand-verified truth. No LLM is involved, so results are
  * reproducible across runs and machines.
@@ -30,7 +44,10 @@ export async function runToolLayer(options: {
       };
     }
 
-    const predicted = extract(query.extractor, structured, root);
+    const predicted = applyPathPrefix(
+      extract(query.extractor, structured, root),
+      query.pathPrefix,
+    );
     const scored = toScoredResult(query, predicted, query.truth, structured);
     results.push(scored);
 
