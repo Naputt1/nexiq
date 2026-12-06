@@ -79,11 +79,20 @@ export class SqliteDB extends BaseSqliteDB {
       db = new Database(resolvedPath, options);
     }
     super(db);
+    // Package DBs are rebuildable caches: WAL + synchronous=OFF trades
+    // crash-durability for write throughput on the bulk persist transaction
+    // (a torn write costs a re-analysis, and the constructor recovery path
+    // already unlinks corrupt DBs). The durable workspace DB is a separate
+    // class and keeps its own NORMAL setting. Readonly connections cannot
+    // change journal mode, so they keep whatever the file already uses.
     this.db.pragma("busy_timeout = 600000");
-    this.db.pragma("synchronous = NORMAL");
+    if (!options.readonly) {
+      this.db.pragma("journal_mode = WAL");
+      this.db.pragma("synchronous = OFF");
+    }
     this.db.pragma("temp_store = MEMORY");
     this.db.pragma("mmap_size = 0");
-    this.db.pragma("cache_size = -16000");
+    this.db.pragma("cache_size = -64000");
     this.initSchema();
     this.initStatements();
   }
@@ -548,6 +557,7 @@ export class SqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_resolve_errors_run ON resolve_errors (run_id);
     `);
   }
+
 
   public beginRun(
     data: Omit<AnalysisRunRow, "finished_at"> & { finished_at?: string | null },

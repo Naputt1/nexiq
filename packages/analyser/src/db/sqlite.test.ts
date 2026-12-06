@@ -294,6 +294,23 @@ describe("SqliteDB Recovery", () => {
     db.close();
   });
 
+  it("opens writable connections with WAL + synchronous=OFF, leaves readonly ones untouched", () => {
+    const writable = new SqliteDB(path.join(tmpDir, "pragmas.sqlite"));
+    expect(writable.db.pragma("journal_mode", { simple: true })).toBe("wal");
+    expect(writable.db.pragma("synchronous", { simple: true })).toBe(0); // OFF
+    writable.close();
+
+    // Readonly connections cannot switch journal mode; they must not attempt
+    // to (the file keeps whatever mode it was created with).
+    new SqliteDB(path.join(tmpDir, "readonly.sqlite")).close();
+    const ro = new SqliteDB(path.join(tmpDir, "readonly.sqlite"), {
+      readonly: true,
+    });
+    // A failed journal-mode switch would throw SQLITE_READONLY here.
+    expect(typeof ro.db.pragma("user_version", { simple: true })).toBe("number");
+    ro.close();
+  });
+
   it("persists and restores blocked variables alongside the file blob", async () => {
     const srcDir = path.join(tmpDir, "src");
     fs.mkdirSync(srcDir);
