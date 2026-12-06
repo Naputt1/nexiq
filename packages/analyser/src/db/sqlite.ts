@@ -125,6 +125,7 @@ export class SqliteDB extends BaseSqliteDB {
   private deleteScopesStmt!: Database.Statement;
   private insertParentRelationStmt!: Database.Statement;
   private insertRelationStmt!: Database.Statement;
+  private insertFileRunStatusStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
 
   private initStatements() {
@@ -191,45 +192,55 @@ export class SqliteDB extends BaseSqliteDB {
       "INSERT OR REPLACE INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
 
+    this.insertFileRunStatusStmt = this.db.prepare(`
+      INSERT OR REPLACE INTO file_run_status
+      (id, run_id, package_id, file_path, status, started_at, finished_at, attempt, file_hash, fingerprint)
+      VALUES (@id, @run_id, @package_id, @file_path, @status, @started_at, @finished_at, @attempt, @file_hash, @fingerprint)
+    `);
+
     this.saveFileResultsTransaction = this.db.transaction(
       (data: FileResultWithPackage | File) => {
-        let file: File;
-        if (data instanceof File) {
-          file = data;
-        } else {
-          file = new File();
-          file.load(data, true);
-        }
-
-        // 1. Insert/Update file
-        const info = this.insertFileStmt.run(
-          file.path,
-          file.package_id || null,
-          file.hash,
-          file.fingerPrint,
-          file.defaultExport,
-          JSON.stringify(file.starExports),
-          file.entryPoint ? JSON.stringify(file.entryPoint) : null,
-        );
-
-        const fileId = info.lastInsertRowid as number;
-
-        // Purge stale relations for this file before persisting fresh ones,
-        // so relations removed from the current source aren't resurrected.
-        this.deleteRelationsByFileStmt.run(fileId);
-
-        const batch: DBBatch = {
-          entities: new Set(),
-          scopes: new Set(),
-          symbols: new Set(),
-          renders: new Set(),
-          exports: new Set(),
-          relations: new Set(),
-        };
-        file.toDBRow(batch);
-        this.processBatch(fileId, batch);
+        this.writeSingleFileResult(data);
       },
     );
+  }
+
+  private writeSingleFileResult(data: FileResultWithPackage | File) {
+    let file: File;
+    if (data instanceof File) {
+      file = data;
+    } else {
+      file = new File();
+      file.load(data, true);
+    }
+
+    // 1. Insert/Update file
+    const info = this.insertFileStmt.run(
+      file.path,
+      file.package_id || null,
+      file.hash,
+      file.fingerPrint,
+      file.defaultExport,
+      JSON.stringify(file.starExports),
+      file.entryPoint ? JSON.stringify(file.entryPoint) : null,
+    );
+
+    const fileId = info.lastInsertRowid as number;
+
+    // Purge stale relations for this file before persisting fresh ones,
+    // so relations removed from the current source aren't resurrected.
+    this.deleteRelationsByFileStmt.run(fileId);
+
+    const batch: DBBatch = {
+      entities: new Set(),
+      scopes: new Set(),
+      symbols: new Set(),
+      renders: new Set(),
+      exports: new Set(),
+      relations: new Set(),
+    };
+    file.toDBRow(batch);
+    this.processBatch(fileId, batch);
   }
 
   private initSchema() {
@@ -500,22 +511,14 @@ export class SqliteDB extends BaseSqliteDB {
     file_hash?: string | null;
     fingerprint?: string | null;
   }) {
-    this.db
-      .prepare(
-        `
-        INSERT OR REPLACE INTO file_run_status
-        (id, run_id, package_id, file_path, status, started_at, finished_at, attempt, file_hash, fingerprint)
-        VALUES (@id, @run_id, @package_id, @file_path, @status, @started_at, @finished_at, @attempt, @file_hash, @fingerprint)
-      `,
-      )
-      .run({
-        ...data,
-        package_id: data.package_id ?? null,
-        finished_at: data.finished_at ?? null,
-        attempt: data.attempt ?? 1,
-        file_hash: data.file_hash ?? null,
-        fingerprint: data.fingerprint ?? null,
-      });
+    this.insertFileRunStatusStmt.run({
+      ...data,
+      package_id: data.package_id ?? null,
+      finished_at: data.finished_at ?? null,
+      attempt: data.attempt ?? 1,
+      file_hash: data.file_hash ?? null,
+      fingerprint: data.fingerprint ?? null,
+    });
   }
 
   public recordFileAnalysisError(
@@ -786,6 +789,40 @@ export class SqliteDB extends BaseSqliteDB {
       file_hash: fileData.hash,
       fingerprint: fileData.fingerPrint,
     });
+  }
+
+  /**
+   * Persist a whole succeeded-file set in ONE transaction: every file's
+   * saveFileResults rows plus its per-file "persisted" file_run_status row.
+   * Same rows per file as saveFileResultsForRun, just without the per-file
+   * transaction and per-call statement preparation overhead.
+   */
+  public saveFileResultsBatch(
+    files: Array<FileResultWithPackage | File>,
+    runId: string,
+    packageId?: string,
+  ) {
+    if (files.length === 0) return;
+
+    const batch = this.db.transaction(() => {
+      for (const fileData of files) {
+        this.writeSingleFileResult(fileData);
+        const now = new Date().toISOString();
+        this.insertFileRunStatusStmt.run({
+          id: `${runId}:${fileData.path}`,
+          run_id: runId,
+          package_id: packageId ?? fileData.package_id ?? null,
+          file_path: fileData.path,
+          status: "persisted",
+          started_at: now,
+          finished_at: now,
+          attempt: 1,
+          file_hash: fileData.hash,
+          fingerprint: fileData.fingerPrint,
+        });
+      }
+    });
+    batch();
   }
 
   public loadFileResults(filePath: string): ComponentFile | undefined {

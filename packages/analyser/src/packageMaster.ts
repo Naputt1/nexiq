@@ -1000,16 +1000,18 @@ export class PackageMaster {
       // Persist after resolution so renders rows come from the final tree,
       // including JSX children that were only linked by resolve().
       const sqliteWriteStart = performance.now();
+      const persistFiles: AnalyserFile[] = [];
       for (const filePath of succeededFiles) {
         const file = this.componentDB.getFile(filePath);
         if (file) {
-          this.sqlite.saveFileResultsForRun(
-            this.runId,
-            file,
-            this.packageRow?.id,
-          );
+          persistFiles.push(file);
         }
       }
+      this.sqlite.saveFileResultsBatch(
+        persistFiles,
+        this.runId,
+        this.packageRow?.id,
+      );
       this.sqliteWriteMs = performance.now() - sqliteWriteStart;
       this.onPhase?.("sqliteWrite", this.sqliteWriteMs);
       this.sqlite.saveEdges(edges);
