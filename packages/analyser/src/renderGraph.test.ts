@@ -329,7 +329,9 @@ describe("render graph extraction", () => {
 
     for (const name of ["Thing", "Other"]) {
       const child = db.db
-        .prepare("SELECT id FROM entities WHERE name = ?")
+        .prepare(
+          "SELECT id FROM entities WHERE name = ? AND kind NOT IN ('import', 'type')",
+        )
         .get(name) as EntityRow | undefined;
       expect(child?.id).toBeTruthy();
 
@@ -524,7 +526,9 @@ describe("render graph extraction", () => {
 
     const db = await analyze();
     const child = db.db
-      .prepare("SELECT id FROM entities WHERE name = 'Child'")
+      .prepare(
+        "SELECT id FROM entities WHERE name = 'Child' AND kind NOT IN ('import', 'type')",
+      )
       .get() as EntityRow | undefined;
     expect(child?.id).toBeTruthy();
 

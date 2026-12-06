@@ -288,13 +288,21 @@ export class SqliteDB extends BaseSqliteDB {
     this.processBatch(fileId, batch);
 
     // Slim blob: `relations` are a verbatim duplicate of the rows written
-    // above (~50% of blob bytes on large projects), so File blobs omit them
-    // and loadFileResults backfills from the relations rows (which preserve
-    // insertion order via rowid and null line/column). Pre-serialized plain
-    // objects keep their relations in the blob itself.
+    // above (~50% of blob bytes on large projects), and `import`/`tsTypes`/
+    // `starExports`/`defaultExport` have their own lossless carriers (entities
+    // rows and files columns). File blobs omit all five and loadFileResults
+    // backfills them, rebuilding the object in getData() key order. Pre-serialized
+    // plain objects keep the complete payload in the blob itself.
     let dataJson: string;
     if (data instanceof File) {
-      const { relations: _relations, ...blobData } = file.getData();
+      const {
+        relations: _relations,
+        import: _import,
+        tsTypes: _tsTypes,
+        starExports: _starExports,
+        defaultExport: _defaultExport,
+        ...blobData
+      } = file.getData();
       dataJson = JSON.stringify(blobData);
     } else {
       dataJson = JSON.stringify(data);
@@ -976,42 +984,87 @@ export class SqliteDB extends BaseSqliteDB {
 
   public loadFileResults(filePath: string): ComponentFile | undefined {
     // Fast path: the blob written alongside the rows. File blobs omit
-    // `relations` (the rows are the source of truth; see writeSingleFileResult),
-    // so they are backfilled below, rebuilding the object in getData()'s key
-    // order to stay byte-identical to the in-memory graph path.
+    // `relations` (the rows are the source of truth), plus `import`/`tsTypes`
+    // (entities rows) and `starExports`/`defaultExport` (files columns), so
+    // they are backfilled below, rebuilding the object in getData()'s key
+    // order to stay byte-identical to the in-memory graph path. The checks are
+    // key-driven, so complete blobs from older DBs (same user_version) still
+    // return unchanged.
     const blob = this.loadFileBlobStmt.get(filePath) as
       | { data_json: string }
       | undefined;
     if (blob?.data_json) {
       const cached = JSON.parse(blob.data_json) as ComponentFile;
-      if (cached.relations === undefined) {
-        let relations: ComponentFile["relations"] = [];
+      const backfillRelations = cached.relations === undefined;
+      const backfillImport = cached.import === undefined;
+      const backfillTsTypes = cached.tsTypes === undefined;
+      const backfillStarExports = cached.starExports === undefined;
+      const backfillDefaultExport = cached.defaultExport === undefined;
+      if (
+        backfillRelations ||
+        backfillImport ||
+        backfillTsTypes ||
+        backfillStarExports ||
+        backfillDefaultExport
+      ) {
         const fileRow = this.getFileByPath(filePath);
-        if (fileRow) {
-          const rows = this.db
-            .prepare(
-              "SELECT * FROM relations WHERE file_id = ? ORDER BY rowid",
-            )
-            .all(fileRow.id) as RelationRow[];
-          relations = rows.map((rel) => ({
-            from_id: rel.from_id,
-            to_id: rel.to_id,
-            kind: rel.kind,
-            line: rel.line,
-            column: rel.column,
-            data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
-          }));
+
+        let imports = cached.import;
+        let tsTypes = cached.tsTypes;
+        if (backfillImport || backfillTsTypes) {
+          if (backfillImport) imports = {};
+          if (backfillTsTypes) tsTypes = {};
+          if (fileRow) {
+            const entityRows = this.db
+              .prepare(
+                "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? AND e.kind IN ('import', 'type') ORDER BY e.rowid",
+              )
+              .all(fileRow.id) as EntityRow[];
+            for (const e of entityRows) {
+              if (e.name == null) continue;
+              if (e.kind === "import") {
+                imports[e.name] = JSON.parse(e.data_json || "{}");
+              } else {
+                tsTypes[e.name] = JSON.parse(e.data_json || "{}");
+              }
+            }
+          }
         }
+
+        let relations = cached.relations;
+        if (backfillRelations) {
+          relations = [];
+          if (fileRow) {
+            const rows = this.db
+              .prepare(
+                "SELECT * FROM relations WHERE file_id = ? ORDER BY rowid",
+              )
+              .all(fileRow.id) as RelationRow[];
+            relations = rows.map((rel) => ({
+              from_id: rel.from_id,
+              to_id: rel.to_id,
+              kind: rel.kind,
+              line: rel.line,
+              column: rel.column,
+              data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+            }));
+          }
+        }
+
         const rebuilt: ComponentFile = {
           path: cached.path,
           fingerPrint: cached.fingerPrint,
           hash: cached.hash,
           package_id: cached.package_id,
-          import: cached.import,
+          import: imports,
           export: cached.export,
-          starExports: cached.starExports,
-          defaultExport: cached.defaultExport,
-          tsTypes: cached.tsTypes,
+          starExports: backfillStarExports
+            ? JSON.parse(fileRow?.star_exports_json || "[]")
+            : cached.starExports,
+          defaultExport: backfillDefaultExport
+            ? (fileRow?.default_export ?? null)
+            : cached.defaultExport,
+          tsTypes,
           var: cached.var,
           ...(cached.blockScopes ? { blockScopes: cached.blockScopes } : {}),
           relations,
@@ -1028,7 +1081,7 @@ export class SqliteDB extends BaseSqliteDB {
     const fileId = fileRow.id;
     const entities = this.db
       .prepare(
-        "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ?",
+        "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? ORDER BY e.rowid",
       )
       .all(fileId) as EntityRow[];
     const renders = this.db
@@ -1075,7 +1128,8 @@ export class SqliteDB extends BaseSqliteDB {
 
     // Reconstruct TS types
     for (const e of entities.filter((e) => e.kind === "type")) {
-      result.tsTypes[e.id] = JSON.parse(e.data_json || "{}");
+      if (e.name == null) continue;
+      result.tsTypes[e.name] = JSON.parse(e.data_json || "{}");
     }
 
     // Reconstruct Variables and Renders

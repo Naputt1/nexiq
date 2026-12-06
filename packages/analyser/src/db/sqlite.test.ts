@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { SqliteDB } from "./sqlite.ts";
 import { File as AnalyserFile } from "./fileDB.ts";
+import type {
+  ComponentFile,
+  ComponentFileImport,
+  TypeDataDeclare,
+} from "@nexiq/shared";
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
@@ -608,6 +613,407 @@ describe("SqliteDB Recovery", () => {
         .prepare("SELECT COUNT(*) AS count FROM file_run_status WHERE run_id = ?")
         .get("run-0"),
     ).toEqual({ count: 1 });
+    db.close();
+  });
+
+  it("round-trips imports, tsTypes, starExports, and defaultExport through slim blobs", () => {
+    // Record keys are insertion order; include names that are not valid
+    // identifiers to prove the maps are keyed by raw import/type strings.
+    const imports: Record<string, ComponentFileImport> = {
+      react: {
+        localName: "react",
+        importedName: null,
+        source: "react",
+        type: "namespace",
+        importKind: "value",
+      },
+      useState: {
+        localName: "useState",
+        importedName: "useState",
+        source: "react",
+        type: "named",
+        importKind: "value",
+      },
+      "helper-alias": {
+        localName: "helper-alias",
+        importedName: "helperFn",
+        source: "./helper",
+        type: "named",
+        importKind: "value",
+        resolvedId: "export:helper",
+      },
+      "type-only": {
+        localName: "type-only",
+        importedName: "HelperProps",
+        source: "./helper",
+        type: "type",
+        importKind: "type",
+      },
+    };
+    const tsTypes: Record<string, TypeDataDeclare> = {
+      "type-helper-props": {
+        id: "type-helper-props",
+        type: "interface",
+        name: {
+          type: "identifier",
+          name: "HelperProps",
+          id: "name-helper-props",
+          loc: { line: 1, column: 10 },
+        },
+        loc: { line: 1, column: 0 },
+        body: [],
+      },
+      "type-helper-map": {
+        id: "type-helper-map",
+        type: "interface",
+        name: {
+          type: "identifier",
+          name: "HelperMap",
+          id: "name-helper-map",
+          loc: { line: 5, column: 10 },
+        },
+        loc: { line: 5, column: 0 },
+        body: [],
+      },
+    };
+    const file = new AnalyserFile();
+    file.load(
+      {
+        path: "/slim.ts",
+        fingerPrint: "2:2",
+        hash: "slim-hash",
+        package_id: undefined,
+        import: imports,
+        export: {
+          helperFn: {
+            id: "export:helper",
+            name: "helperFn",
+            type: "named",
+            exportKind: "function",
+          },
+        },
+        starExports: ["./barrel-a", "./barrel-b"],
+        defaultExport: "helperFn",
+        tsTypes,
+        var: {},
+        relations: [],
+      },
+      true,
+    );
+    const expected = file.getData();
+
+    const slimDb = new SqliteDB(path.join(tmpDir, "slim.sqlite"));
+    slimDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?,?,?,?)",
+      )
+      .run("run-slim", tmpDir, "running", new Date().toISOString());
+    slimDb.saveFileResultsBatch([file], "run-slim");
+
+    // File blobs omit all five relational/column-backed keys.
+    const blob = JSON.parse(
+      (
+        slimDb.db
+          .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
+          .get("/slim.ts") as { data_json: string }
+      ).data_json,
+    ) as Record<string, unknown>;
+    for (const key of [
+      "relations",
+      "import",
+      "tsTypes",
+      "starExports",
+      "defaultExport",
+    ]) {
+      expect(key in blob).toBe(false);
+    }
+
+    // Imports and types are file-level entities on the module scope, written
+    // in Record key order.
+    const importRows = slimDb.db
+      .prepare(
+        "SELECT name, data_json, scope_id FROM entities WHERE kind = 'import' ORDER BY rowid",
+      )
+      .all() as { name: string; data_json: string; scope_id: string }[];
+    expect(importRows.map((row) => row.name)).toEqual(Object.keys(imports));
+    expect(importRows.map((row) => JSON.parse(row.data_json))).toEqual(
+      Object.values(imports),
+    );
+    expect(importRows.every((row) => row.scope_id === "scope:module:/slim.ts")).
+      toBe(true);
+
+    const typeRows = slimDb.db
+      .prepare(
+        "SELECT name, data_json FROM entities WHERE kind = 'type' ORDER BY rowid",
+      )
+      .all() as { name: string; data_json: string }[];
+    expect(typeRows.map((row) => row.name)).toEqual(Object.keys(tsTypes));
+    expect(typeRows.map((row) => JSON.parse(row.data_json))).toEqual(
+      Object.values(tsTypes),
+    );
+
+    // Rehydration restores the maps/columns and keeps getData() key order:
+    // deep equality plus byte identity.
+    const rehydrated = slimDb.loadFileResults("/slim.ts");
+    expect(rehydrated).toEqual(expected);
+    expect(JSON.stringify(rehydrated)).toBe(JSON.stringify(expected));
+    slimDb.close();
+  });
+
+  it("round-trips empty import/type maps through slim blobs", () => {
+    const file = new AnalyserFile();
+    file.load(
+      {
+        path: "/empty.ts",
+        fingerPrint: "3:3",
+        hash: "empty-hash",
+        package_id: undefined,
+        import: {},
+        export: {},
+        starExports: [],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations: [],
+      },
+      true,
+    );
+    const expected = file.getData();
+
+    const emptyDb = new SqliteDB(path.join(tmpDir, "empty.sqlite"));
+    emptyDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?,?,?,?)",
+      )
+      .run("run-empty", tmpDir, "running", new Date().toISOString());
+    emptyDb.saveFileResultsBatch([file], "run-empty");
+
+    const entityKinds = emptyDb.db
+      .prepare(
+        "SELECT kind, COUNT(*) AS count FROM entities WHERE kind IN ('import','type') GROUP BY kind",
+      )
+      .all();
+    expect(entityKinds).toEqual([]);
+
+    const rehydrated = emptyDb.loadFileResults("/empty.ts");
+    expect(rehydrated).toEqual(expected);
+    expect(JSON.stringify(rehydrated)).toBe(JSON.stringify(expected));
+    emptyDb.close();
+  });
+
+  it("loads complete (pre-slim) blobs unchanged", () => {
+    const complete = {
+      path: "/legacy.ts",
+      fingerPrint: "4:4",
+      hash: "legacy-hash",
+      package_id: undefined,
+      import: {
+        legacyImport: {
+          localName: "legacyImport",
+          importedName: "value",
+          source: "./legacy",
+          type: "named" as const,
+          importKind: "value" as const,
+        },
+      },
+      export: {
+        legacyExport: {
+          id: "export:legacy",
+          name: "legacyExport",
+          type: "named" as const,
+          exportKind: "value" as const,
+        },
+      },
+      starExports: ["./legacy-barrel"],
+      defaultExport: "legacyExport",
+      tsTypes: {},
+      var: {},
+      relations: [],
+    };
+
+    const legacyDb = new SqliteDB(path.join(tmpDir, "legacy.sqlite"));
+    legacyDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?,?,?,?)",
+      )
+      .run("run-legacy", tmpDir, "running", new Date().toISOString());
+    // Plain objects are persisted verbatim: the blob keeps every key.
+    legacyDb.saveFileResultsBatch([complete], "run-legacy");
+
+    const blob = JSON.parse(
+      (
+        legacyDb.db
+          .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
+          .get("/legacy.ts") as { data_json: string }
+      ).data_json,
+    ) as Record<string, unknown>;
+    expect(blob.import).toEqual(complete.import);
+    expect(blob.tsTypes).toEqual({});
+    expect(blob.starExports).toEqual(complete.starExports);
+    expect(blob.defaultExport).toBe("legacyExport");
+
+    const rehydrated = legacyDb.loadFileResults("/legacy.ts");
+    expect(rehydrated).toEqual(complete);
+    expect(JSON.stringify(rehydrated)).toBe(JSON.stringify(complete));
+    legacyDb.close();
+  });
+
+  it("backfills only the keys a partial blob omits", () => {
+    const file = new AnalyserFile();
+    file.load(
+      {
+        path: "/partial.ts",
+        fingerPrint: "5:5",
+        hash: "partial-hash",
+        package_id: undefined,
+        import: {
+          partialImport: {
+            localName: "partialImport",
+            importedName: "partialImport",
+            source: "./partial",
+            type: "named",
+            importKind: "value",
+          },
+        },
+        export: {},
+        starExports: ["./partial-barrel"],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations: [],
+      },
+      true,
+    );
+    const expected = file.getData();
+
+    const partialDb = new SqliteDB(path.join(tmpDir, "partial.sqlite"));
+    partialDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?,?,?,?)",
+      )
+      .run("run-partial", tmpDir, "running", new Date().toISOString());
+    partialDb.saveFileResultsBatch([file], "run-partial");
+
+    // Drop only `import` from a blob that still caches the other keys: they
+    // must be preserved while the import map is rebuilt from the rows.
+    const cached = { ...expected } as Record<string, unknown>;
+    delete cached.import;
+    partialDb.db
+      .prepare("UPDATE file_blobs SET data_json = ? WHERE path = ?")
+      .run(JSON.stringify(cached), "/partial.ts");
+
+    const rehydrated = partialDb.loadFileResults("/partial.ts");
+    expect(rehydrated).toEqual(expected);
+    expect(JSON.stringify(rehydrated)).toBe(JSON.stringify(expected));
+
+    // Omit only `tsTypes`: the cached import map must be kept while tsTypes is
+    // rebuilt from its rows.
+    const cachedTypes = { ...expected } as Record<string, unknown>;
+    delete cachedTypes.tsTypes;
+    partialDb.db
+      .prepare("UPDATE file_blobs SET data_json = ? WHERE path = ?")
+      .run(JSON.stringify(cachedTypes), "/partial.ts");
+
+    const rehydratedTypes = partialDb.loadFileResults("/partial.ts");
+    expect(rehydratedTypes).toEqual(expected);
+    expect(JSON.stringify(rehydratedTypes)).toBe(JSON.stringify(expected));
+
+    // Now omit only the files-column backed keys from a blob that still caches
+    // import/tsTypes (and relations): those cached values must survive the
+    // rebuild.
+    const cachedColumns = {
+      ...expected,
+      relations: [] as ComponentFile["relations"],
+    } as Record<string, unknown>;
+    delete cachedColumns.starExports;
+    delete cachedColumns.defaultExport;
+    partialDb.db
+      .prepare("UPDATE file_blobs SET data_json = ? WHERE path = ?")
+      .run(JSON.stringify(cachedColumns), "/partial.ts");
+
+    const rehydratedColumns = partialDb.loadFileResults("/partial.ts");
+    expect(rehydratedColumns).toEqual(expected);
+    expect(JSON.stringify(rehydratedColumns)).toBe(JSON.stringify(expected));
+    partialDb.close();
+  });
+
+  it("backfills from defaults when a slim blob has no files row", () => {
+    const orphanDb = new SqliteDB(path.join(tmpDir, "orphan.sqlite"));
+    orphanDb.db
+      .prepare("INSERT INTO file_blobs (path, data_json) VALUES (?, ?)")
+      .run(
+        "/orphan.ts",
+        JSON.stringify({
+          path: "/orphan.ts",
+          fingerPrint: "6:6",
+          hash: "orphan-hash",
+          export: {},
+          var: {},
+        }),
+      );
+
+    const rehydrated = orphanDb.loadFileResults("/orphan.ts");
+    expect(rehydrated).toEqual({
+      path: "/orphan.ts",
+      fingerPrint: "6:6",
+      hash: "orphan-hash",
+      package_id: undefined,
+      import: {},
+      export: {},
+      starExports: [],
+      defaultExport: null,
+      tsTypes: {},
+      var: {},
+      relations: [],
+    });
+    orphanDb.close();
+  });
+
+  it("ignores nameless import and type rows when backfilling", () => {
+    const db = new SqliteDB(path.join(tmpDir, "nameless.sqlite"));
+    db.db
+      .prepare("INSERT INTO file_blobs (path, data_json) VALUES (?, ?)")
+      .run(
+        "/nameless.ts",
+        JSON.stringify({
+          path: "/nameless.ts",
+          fingerPrint: "6:6",
+          hash: "nameless-hash",
+          export: {},
+          var: {},
+        }),
+      );
+    db.db
+      .prepare(
+        `INSERT INTO files (path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point)
+         VALUES (?, NULL, ?, ?, NULL, '[]', NULL)`,
+      )
+      .run("/nameless.ts", "nameless-hash", "6:6");
+    const fileId = (
+      db.db.prepare("SELECT id FROM files WHERE path = ?").get("/nameless.ts") as {
+        id: number;
+      }
+    ).id;
+    const scopeId = "scope:module:/nameless.ts";
+    db.db
+      .prepare(
+        "INSERT INTO scopes (id, file_id, parent_id, kind, entity_id, data_json) VALUES (?, ?, NULL, 'module', NULL, NULL)",
+      )
+      .run(scopeId, fileId);
+    const insertEntity = db.db.prepare(
+      "INSERT INTO entities (id, scope_id, kind, name, data_json) VALUES (?, ?, ?, NULL, '{}')",
+    );
+    insertEntity.run("nameless-import", scopeId, "import");
+    insertEntity.run("nameless-type", scopeId, "type");
+    const insertNullData = db.db.prepare(
+      "INSERT INTO entities (id, scope_id, kind, name, data_json) VALUES (?, ?, ?, ?, NULL)",
+    );
+    insertNullData.run("null-import", scopeId, "import", "ghost-import");
+    insertNullData.run("null-type", scopeId, "type", "ghost-type");
+
+    const rehydrated = db.loadFileResults("/nameless.ts");
+    expect(rehydrated?.import).toEqual({ "ghost-import": {} });
+    expect(rehydrated?.tsTypes).toEqual({ "ghost-type": {} });
     db.close();
   });
 });
