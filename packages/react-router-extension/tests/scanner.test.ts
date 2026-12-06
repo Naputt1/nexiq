@@ -4,9 +4,9 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import type { Database as DatabaseType } from "better-sqlite3";
 import type { RouteScanContext } from "@nexiq/extension-sdk";
+import { collectSourceFiles, toProjectPath } from "@nexiq/extension-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { reactRouterExtension } from "../src/index.js";
-import { collectSourceFiles, toProjectPath } from "../src/paths.js";
 import { ReactRouterScanner } from "../src/scanner.js";
 
 const APP_SOURCE = `import { Link, Navigate, Route, Routes } from "react-router-dom";

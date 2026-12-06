@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ReactRouterScanner } from "../src/scanner.js";
 import {
   analyzePath,
   collectSourceFiles,
@@ -11,7 +10,8 @@ import {
   joinRoutePath,
   normalizeRoutePath,
   toProjectPath,
-} from "../src/paths.js";
+} from "@nexiq/extension-sdk";
+import { ReactRouterScanner } from "../src/scanner.js";
 
 describe("path helpers", () => {
   it("normalizes route paths and dot segments", () => {

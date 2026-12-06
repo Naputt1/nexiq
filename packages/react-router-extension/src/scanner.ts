@@ -1,20 +1,18 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Database } from "better-sqlite3";
 import type { RouteScanner, RouteScanContext } from "@nexiq/extension-sdk";
-import { initRouteTables } from "@nexiq/extension-sdk";
-import { extractSource } from "./extract.js";
-import type { ExtractedLink, ExtractedRoute } from "./extract.js";
 import {
   collectSourceFiles,
-  normalizeRoutePath,
+  findFileRow,
+  initRouteTables,
+  listTables,
+  refreshRouteTables,
+  resolveComponentSymbol,
+  resolveEnclosingEntity,
   toProjectPath,
-} from "./paths.js";
-
-interface FileLookup {
-  id: number;
-  path: string;
-}
+} from "@nexiq/extension-sdk";
+import { extractSource } from "./extract.js";
+import type { ExtractedLink, ExtractedRoute } from "./extract.js";
 
 interface PendingRoute extends ExtractedRoute {
   id: string;
@@ -65,165 +63,6 @@ function declaresRouter(manifest: Record<string, unknown>): boolean {
   return false;
 }
 
-function loadTables(db: Database): Set<string> {
-  const rows = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
-    .all() as { name: string }[];
-  return new Set(rows.map((row) => row.name));
-}
-
-function findFileRow(
-  db: Database,
-  tables: Set<string>,
-  candidates: string[],
-): FileLookup | null {
-  if (!tables.has("files") || candidates.length === 0) {
-    return null;
-  }
-  const placeholders = candidates.map(() => "?").join(", ");
-  const row = db
-    .prepare(`SELECT id, path FROM files WHERE path IN (${placeholders}) LIMIT 1`)
-    .get(...candidates) as FileLookup | undefined;
-  return row ?? null;
-}
-
-function resolveEnclosingEntity(
-  db: Database,
-  tables: Set<string>,
-  fileId: number,
-  name: string,
-  line: number,
-): string | null {
-  if (!tables.has("entities") || !tables.has("scopes")) {
-    return null;
-  }
-  const row = db
-    .prepare(
-      `SELECT e.id AS id
-       FROM entities e
-       JOIN scopes s ON s.id = e.scope_id
-       WHERE s.file_id = ?
-         AND e.name = ?
-         AND (e.line IS NULL OR e.line <= ?)
-         AND (e.end_line IS NULL OR e.end_line >= ?)
-       ORDER BY e.line DESC
-       LIMIT 1`,
-    )
-    .get(fileId, name, line, line) as { id: string } | undefined;
-  return row?.id ?? null;
-}
-
-function resolveComponentSymbol(
-  db: Database,
-  tables: Set<string>,
-  fileId: number | null,
-  name: string,
-): string | null {
-  if (
-    !tables.has("symbols") ||
-    !tables.has("entities") ||
-    !tables.has("scopes") ||
-    !tables.has("exports")
-  ) {
-    return null;
-  }
-  const row = db
-    .prepare(
-      `SELECT sy.id AS id
-       FROM symbols sy
-       JOIN entities e ON e.id = sy.entity_id
-       JOIN scopes sc ON sc.id = sy.scope_id
-       LEFT JOIN exports ex ON ex.entity_id = e.id
-       WHERE e.name = ? OR sy.name = ? OR ex.name = ?
-       ORDER BY CASE WHEN sc.file_id = ? THEN 0 ELSE 1 END,
-                CASE WHEN e.kind = 'component' THEN 0 ELSE 1 END,
-                sy.id
-       LIMIT 1`,
-    )
-    .get(name, name, name, fileId ?? -1) as { id: string } | undefined;
-  return row?.id ?? null;
-}
-
-function resolveRouteId(
-  routeIds: Map<string, string>,
-  pathPattern: string | null,
-): string | null {
-  if (!pathPattern) {
-    return null;
-  }
-  const exact = routeIds.get(pathPattern);
-  if (exact) {
-    return exact;
-  }
-  if (pathPattern.startsWith("/")) {
-    return routeIds.get(normalizeRoutePath(pathPattern)) ?? null;
-  }
-  return null;
-}
-
-function persist(
-  db: Database,
-  routes: PendingRoute[],
-  links: PendingLink[],
-): void {
-  const routeIds = new Map<string, string>();
-  for (const route of routes) {
-    if (!routeIds.has(route.pathPattern)) {
-      routeIds.set(route.pathPattern, route.id);
-    }
-    const normalized = normalizeRoutePath(route.pathPattern);
-    if (!routeIds.has(normalized)) {
-      routeIds.set(normalized, route.id);
-    }
-  }
-
-  const insertRoute = db.prepare(
-    `INSERT OR REPLACE INTO routes (
-       id, framework, path_pattern, route_type, route_kind, file_path,
-       component_symbol_id, parent_route_id, params, priority, data_json
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  const insertLink = db.prepare(
-    `INSERT OR REPLACE INTO route_links (
-       id, from_entity_id, to_route_id, path_pattern, link_type, line,
-       "column", file_path, data_json
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-
-  db.transaction(() => {
-    db.prepare("DELETE FROM route_links WHERE id LIKE 'rrl:%'").run();
-    db.prepare("DELETE FROM routes WHERE framework = 'react-router'").run();
-    for (const route of routes) {
-      insertRoute.run(
-        route.id,
-        "react-router",
-        route.pathPattern,
-        route.routeType,
-        route.routeKind,
-        route.filePath,
-        route.componentSymbolId,
-        route.parentRouteId,
-        route.params,
-        route.priority,
-        JSON.stringify(route.data),
-      );
-    }
-    for (const link of links) {
-      insertLink.run(
-        link.id,
-        link.fromEntityId,
-        resolveRouteId(routeIds, link.pathPattern),
-        link.pathPattern,
-        link.linkType,
-        link.line,
-        link.column,
-        link.filePath,
-        null,
-      );
-    }
-  })();
-}
-
 /**
  * Route scanner for projects that declare routes with React Router.
  *
@@ -258,7 +97,7 @@ export class ReactRouterScanner implements RouteScanner {
     const { db, projectRoot } = context;
     initRouteTables(db);
 
-    const tables = loadTables(db);
+    const tables = listTables(db);
     const roots =
       context.analysisPaths && context.analysisPaths.length > 0
         ? context.analysisPaths
@@ -330,6 +169,19 @@ export class ReactRouterScanner implements RouteScanner {
       links.push(...fileLinks);
     }
 
-    persist(db, routes, links);
+    refreshRouteTables(
+      db,
+      routes.map((route) => ({ ...route, framework: "react-router" })),
+      links.map((link) => ({
+        id: link.id,
+        fromEntityId: link.fromEntityId,
+        pathPattern: link.pathPattern,
+        linkType: link.linkType,
+        line: link.line,
+        column: link.column,
+        filePath: link.filePath,
+      })),
+      { routeFramework: "react-router", routeLinkIdPrefix: "rrl:" },
+    );
   }
 }
