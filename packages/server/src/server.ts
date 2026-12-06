@@ -154,6 +154,19 @@ export interface TraceDataFlowArgs {
   fields?: string[];
 }
 
+export interface GetChangeImpactArgs {
+  projectPath: string;
+  subProject?: string;
+  symbolId?: string;
+  symbol?: string;
+  maxDepth?: number;
+  kinds?: string[];
+  includeRoutes?: boolean;
+  includeTests?: boolean;
+  limit?: number;
+  fields?: string[];
+}
+
 export interface GetWorkspaceInfoArgs {
   projectPath: string;
   subProject?: string;
@@ -220,6 +233,7 @@ export interface ToolArgsMap {
   get_field_accesses: GetFieldAccessesArgs;
   get_relations: GetRelationsArgs;
   trace_data_flow: TraceDataFlowArgs;
+  get_change_impact: GetChangeImpactArgs;
   get_workspace_info: GetWorkspaceInfoArgs;
   search_workspace_symbol: SearchWorkspaceSymbolArgs;
   find_entity: FindEntityArgs;
@@ -418,6 +432,34 @@ export class BackendServer {
               fields: { type: "array", items: { type: "string" } },
             },
             required: ["projectPath", "componentName", "fieldPath"],
+          },
+        },
+        {
+          name: "get_change_impact",
+          description: "Answer \"what breaks if I change X\" in one call: transitive reverse impact (who renders, imports, uses, or depends on a symbol, directly or through a chain) over the relation graph. Seeds from exactly one of symbolId or symbol (an exact entity name). Walks the root DB and every analysed workspace package DB, follows the requested relation kinds, and reports each affected symbol with its hop distance and the relation chain (via). Returns completeness:'partial' with partialReason because dynamic imports, HOCs, and string-based references are not visible to the graph; when the answer looks insufficient, fall back to grep_search rather than retrying. Optionally appends route hits (includeRoutes) and test-file consumers (includeTests, off by default).",
+          outputSchema: { type: "object", properties: { seed: { type: "object" }, affected: { type: "array" }, files: { type: "array" }, total: { type: "number" }, truncated: { type: "boolean" }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" }, routes: { type: "array" } } },
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectPath: { type: "string" },
+              subProject: { type: "string" },
+              symbolId: { type: "string", description: "Seed symbol ID from get_symbol_info or find_entity (pass exactly one of symbolId/symbol)" },
+              symbol: { type: "string", description: "Seed entity name, exact match (pass exactly one of symbolId/symbol)" },
+              maxDepth: { type: "number", description: "Max reverse hops to traverse (default 5, 1–10)" },
+              kinds: {
+                type: "array",
+                items: {
+                  type: "string",
+                  enum: ["render", "import", "dependency", "re-export", "usage-read", "usage-call", "usage-write", "usage-render-call"],
+                },
+                description: "Relation kinds to traverse (default all except parent-child)",
+              },
+              includeRoutes: { type: "boolean", description: "Append route hits for the affected components (default false)" },
+              includeTests: { type: "boolean", description: "Include test-file consumers (default false)" },
+              limit: { type: "number", description: "Max affected symbols returned (default 200)" },
+              fields: { type: "array", items: { type: "string" } },
+            },
+            required: ["projectPath"],
           },
         },
         {
@@ -1182,6 +1224,29 @@ export class BackendServer {
           fieldPath,
           subProject,
           maxDepth,
+        );
+        return this.toStructuredResult(this.stripIds(this.filterFields(result, fields)));
+      }
+
+      case "get_change_impact": {
+        const {
+          projectPath,
+          subProject,
+          symbolId,
+          symbol,
+          maxDepth,
+          kinds,
+          includeRoutes,
+          includeTests,
+          limit,
+          fields,
+        } = knownCall.args;
+        const resolvedPath = this.resolveProjectPath(projectPath, subProject);
+        const result = await this.projectManager.getChangeImpact(
+          resolvedPath,
+          { symbolId, symbol },
+          { maxDepth, kinds, includeRoutes, includeTests, limit },
+          subProject,
         );
         return this.toStructuredResult(this.stripIds(this.filterFields(result, fields)));
       }

@@ -35,6 +35,14 @@ import {
   type EntityCandidate,
   type MatchTier,
 } from "./entityMatcher.js";
+import {
+  computeChangeImpact,
+  resolveChangeImpactSeed,
+  DEFAULT_IMPACT_KINDS,
+  type ChangeImpactResult,
+  type SeedCandidate,
+  type SeedSelector,
+} from "./changeImpact.js";
 
 const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -3053,6 +3061,44 @@ export class ProjectManager {
       completeness,
       partialReason,
     };
+  }
+
+  /**
+   * `get_change_impact`: transitive reverse traversal ("what breaks if I
+   * change X") over the relation graph. Seed resolution and the traversal
+   * itself live in changeImpact.ts; this method only resolves the project,
+   * enumerates the root + workspace package DBs, and clamps the options.
+   */
+  async getChangeImpact(
+    projectPath: string,
+    seed: SeedSelector,
+    options?: {
+      maxDepth?: number;
+      kinds?: string[];
+      includeRoutes?: boolean;
+      includeTests?: boolean;
+      limit?: number;
+    },
+    subProject?: string,
+  ): Promise<
+    | ChangeImpactResult
+    | { error: string; hint?: string; candidates?: SeedCandidate[] }
+  > {
+    const project = await this.openProject(projectPath, subProject);
+    const sources = this.buildGraphQuerySources(project, projectPath);
+    const resolution = resolveChangeImpactSeed(sources, seed);
+    if ("error" in resolution) return resolution;
+
+    const maxDepth = Math.min(10, Math.max(1, options?.maxDepth ?? 5));
+    const limit = Math.max(1, options?.limit ?? 200);
+
+    return computeChangeImpact(sources, resolution.seed, {
+      maxDepth,
+      kinds: options?.kinds?.length ? options.kinds : DEFAULT_IMPACT_KINDS,
+      includeTests: options?.includeTests ?? false,
+      includeRoutes: options?.includeRoutes ?? false,
+      limit,
+    });
   }
 
   async getWorkspaceInfo(projectPath: string, subProject?: string) {

@@ -519,6 +519,132 @@ describe("BackendServer", () => {
       expect(content.files[0]).not.toHaveProperty("exports");
     });
 
+    it("should register get_change_impact with an exact seed schema", async () => {
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{
+          name: string;
+          inputSchema: {
+            required?: string[];
+            properties: Record<string, unknown>;
+          };
+        }>;
+      }>;
+      const { tools } = await listToolsHandler();
+      const tool = tools.find((candidate) => candidate.name === "get_change_impact");
+      expect(tool).toBeDefined();
+      expect(tool!.inputSchema.required).toEqual(["projectPath"]);
+      expect(Object.keys(tool!.inputSchema.properties)).toEqual(
+        expect.arrayContaining(["symbolId", "symbol", "maxDepth", "kinds"]),
+      );
+    });
+
+    it("should handle get_change_impact tool", async () => {
+      const mockResult = {
+        seed: {
+          symbolId: "sym-button",
+          entityId: "ent-button",
+          sourceIndex: 0,
+          name: "Button",
+          kind: "component",
+          file: "/src/Button.tsx",
+          line: 1,
+          column: 1,
+          distance: 0 as const,
+          via: "" as const,
+        },
+        affected: [
+          {
+            symbolId: "sym-app",
+            name: "App",
+            kind: "component",
+            file: "/src/App.tsx",
+            line: 10,
+            column: 5,
+            distance: 1,
+            via: "render",
+          },
+        ],
+        files: [{ file: "/src/App.tsx", maxDistance: 1, count: 1 }],
+        total: 1,
+        truncated: false,
+        completeness: "partial" as const,
+        partialReason: "may be incomplete",
+      };
+      vi.mocked(mockProjectManager.getChangeImpact).mockResolvedValue(mockResult);
+
+      const result = await server.handleCallTool({
+        name: "get_change_impact",
+        args: {
+          projectPath: "/test",
+          subProject: "packages/app",
+          symbolId: "sym-button",
+          maxDepth: 3,
+          kinds: ["render"],
+          includeRoutes: true,
+          includeTests: true,
+          limit: 10,
+        },
+      });
+
+      expect(mockProjectManager.getChangeImpact).toHaveBeenCalledWith(
+        "/test",
+        { symbolId: "sym-button", symbol: undefined },
+        {
+          maxDepth: 3,
+          kinds: ["render"],
+          includeRoutes: true,
+          includeTests: true,
+          limit: 10,
+        },
+        "packages/app",
+      );
+
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent as {
+        affected: Array<{ name: string }>;
+        completeness: string;
+      };
+      expect(content.affected.map((row) => row.name)).toEqual(["App"]);
+      expect(content.completeness).toBe("partial");
+    });
+
+    it("should pass through a get_change_impact symbol error", async () => {
+      vi.mocked(mockProjectManager.getChangeImpact).mockResolvedValue({
+        error: 'Symbol "Butto" not found.',
+        hint: "Use find_entity.",
+        candidates: [{ name: "Button", file: "/src/Button.tsx", symbolId: "sym-button" }],
+      });
+
+      const result = await server.handleCallTool({
+        name: "get_change_impact",
+        args: { projectPath: "/test", symbol: "Butto" },
+      });
+
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent as { error: string; candidates: unknown[] };
+      expect(content.error).toContain("not found");
+      expect(content.candidates).toHaveLength(1);
+    });
+
+    it("should surface a get_change_impact project failure", async () => {
+      vi.mocked(mockProjectManager.getChangeImpact).mockRejectedValue(
+        new Error("Project not found"),
+      );
+
+      await expect(
+        server.handleCallTool({
+          name: "get_change_impact",
+          args: { projectPath: "/missing", symbol: "Button" },
+        }),
+      ).rejects.toThrow("Project not found");
+    });
+
     it("should return error if tool is unknown", async () => {
       await expect(
         server.handleCallTool({
