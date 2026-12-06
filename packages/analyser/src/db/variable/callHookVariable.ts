@@ -4,6 +4,7 @@ import type {
   CallHookMetadata,
 } from "@nexiq/shared";
 import type { File } from "../fileDB.ts";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { ReactVariable } from "./reactVariable.ts";
 
 export class CallHookVariable extends ReactVariable<"data", "hook"> {
@@ -43,11 +44,15 @@ export class CallHookVariable extends ReactVariable<"data", "hook"> {
     };
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({
-      call: this.call,
-    } as CallHookMetadata);
+    row.data_json = JSON.stringify(
+      this.getSkeleton(skeletons) ?? ({ call: this.call } as CallHookMetadata),
+    );
     batch.entities.add(row);
   }
 }

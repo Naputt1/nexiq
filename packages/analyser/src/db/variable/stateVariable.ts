@@ -5,6 +5,7 @@ import type {
   StateMetadata,
 } from "@nexiq/shared";
 import type { File } from "../fileDB.ts";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { ReactVariable } from "./reactVariable.ts";
 
 export class StateVariable extends ReactVariable<"data", "state"> {
@@ -54,12 +55,19 @@ export class StateVariable extends ReactVariable<"data", "state"> {
     };
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({
-      setter: this.setter,
-      stateType: this.stateType,
-    } as StateMetadata);
+    row.data_json = JSON.stringify(
+      this.getSkeleton(skeletons) ??
+        ({
+          setter: this.setter,
+          stateType: this.stateType,
+        } as StateMetadata),
+    );
     batch.entities.add(row);
   }
 }

@@ -93,11 +93,11 @@ export abstract class BaseFunctionVariable<
   ): void {
     const row = this.getBaseRow(scopeId);
     row.data_json = JSON.stringify(
-      skeletons?.get(this.id) ?? this.getMetadata(),
+      this.getSkeleton(skeletons) ?? this.getMetadata(),
     );
     batch.entities.add(row);
 
-    const innerScopeId = `scope:block:${this.id}`;
+    const innerScopeId = this.getBodyScopeId(skeletons);
     batch.scopes.add({
       id: innerScopeId,
       file_id: 0, // Will be updated by SqliteDB

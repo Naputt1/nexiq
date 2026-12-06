@@ -62,7 +62,7 @@ export class DataVariable extends Variable<"data"> {
   ): void {
     const row = this.getBaseRow(scopeId);
     row.data_json = JSON.stringify(
-      skeletons?.get(this.id) ?? {
+      this.getSkeleton(skeletons) ?? {
         children: this.children,
       },
     );

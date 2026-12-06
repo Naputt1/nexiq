@@ -508,7 +508,7 @@ export abstract class ReactFunctionVariable<
   ): void {
     super.toDBRow(batch, scopeId, skeletons);
 
-    const innerScopeId = `scope:block:${this.id}`;
+    const innerScopeId = this.getBodyScopeId(skeletons);
 
     const insertProp = (prop: PropData, pathSegments: string[] = []) => {
       batch.entities.add({
