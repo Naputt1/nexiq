@@ -27,6 +27,7 @@
     "@nexiq/nextjs-extension": "workspace:*",
     "@nexiq/react-router-extension": "workspace:*",
     "@nexiq/shared": "workspace:*",
+    "@nexiq/tanstack-extension": "workspace:*",
     "@parcel/watcher": "^2.5.6",
     "better-sqlite3": "^12.8.0",
     "js-yaml": "^4.1.1",
