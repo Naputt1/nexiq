@@ -87,7 +87,7 @@ The monorepo ships three scanner extensions, one per router framework:
 |---|---|---|
 | `@nexiq/react-router-extension` | `react-router` (or `react-router-dom`) in the manifest | v6/v7 `<Routes>/<Route>` trees and data routers (`createBrowserRouter`, `createHashRouter`, `useRoutes`), plus v5 `<Switch>` trees (flat page rows, `exact`/`strict` ignored), including `<Link>`, `<Navigate>`, and `useNavigate` link extraction |
 | `@nexiq/nextjs-extension` | `next` in the manifest and an `app/` directory | App Router special files (`page`, `layout`, `loading`, `error`, `not-found`, `template`, `route`, `default`), `[param]`/`[...param]`/`[[...param]]` segments, `(group)` and `@slot` directories (excluded from URLs), layout-tree parenting, `next/link`/`useRouter`/`redirect` link extraction |
-| `@nexiq/tanstack-extension` | `@tanstack/react-router` in the manifest, with a `src/routes/` directory or code-based route factories | File-based routes (`__root.tsx`, `index.tsx`, `$param` segments stored as `:param`, `_pathless` underscore layouts, directory `route.tsx` layouts, lazy-file merges) **and** code-based `createRootRoute`/`createRoute` trees (relative child-path joins, parent resolution via `getParentRoute`), `Link`/`useNavigate` link extraction |
+| `@nexiq/tanstack-extension` | `@tanstack/react-router` in the manifest, with a `src/routes/` directory or code-based route factories | File-based routes (`__root.tsx`, `index.tsx`, `$param` segments stored as `:param`, `_pathless` underscore layouts, directory `route.tsx` layouts, lazy-file merges) **and** code-based `createRootRoute`/`createRoute` trees (relative child-path joins, parent resolution via `getParentRoute`); `Link`/`useNavigate` link extraction across the whole project, not just route files |
 
 To use one, install it in the analyzed project (or rely on the workspace link
 inside this monorepo) and list it in `nexiq.config.json`:
@@ -129,3 +129,14 @@ Every built-in scanner also registers a `<extension-id>_get_routes` MCP tool
 `tanstack-extension_get_routes`) that returns `{ routes, route_links, total,
 link_total }` for an opened project, with an optional `subProject` argument for
 workspace packages.
+
+To render routes for humans, `@nexiq/route-view-extension` contributes a graph
+view task (view type `router`): one node per route, `route-group` combos for
+layout nesting, and route-link edges labeled by link type with file/line
+metadata. List it in `nexiq.config.json` alongside the scanner:
+
+```json
+{
+  "extensions": ["@nexiq/react-router-extension", "@nexiq/route-view-extension"]
+}
+```
