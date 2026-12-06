@@ -46,12 +46,7 @@ export class ContextVariable extends ReactVariable<"data", "context"> {
     skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify(
-      this.getSkeleton(skeletons) ??
-        ({
-          context: this.context,
-        } as ContextMetadata),
-    );
+    row.data_json = JSON.stringify({ context: this.context } as ContextMetadata);
     batch.entities.add(row);
   }
 }

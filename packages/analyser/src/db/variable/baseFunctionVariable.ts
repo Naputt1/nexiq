@@ -92,9 +92,7 @@ export abstract class BaseFunctionVariable<
     skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify(
-      this.getSkeleton(skeletons) ?? this.getMetadata(),
-    );
+    row.data_json = JSON.stringify(this.getMetadata());
     batch.entities.add(row);
 
     const innerScopeId = this.getBodyScopeId(skeletons);

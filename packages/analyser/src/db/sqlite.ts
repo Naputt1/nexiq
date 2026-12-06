@@ -88,7 +88,37 @@ function isENOTDIR(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as NodeJS.ErrnoException).code === "ENOTDIR";
 }
 
+interface FileVarRows {
+  entities: EntityRow[];
+  scopes: ScopeRow[];
+  renders: RenderRow[];
+  occurrences: VarOccurrenceRow[];
+}
+
+interface CachedVarBackfill {
+  var: Record<string, ComponentFileVar>;
+  blockScopes?: ComponentFileBlockScope[] | undefined;
+}
+
+/**
+ * A warm run loads every cached file twice: packageMaster hydrates the live
+ * component DB, then centralMaster streams the same blobs for the merged
+ * graph. Keep the row-rebuilt var tree for that second read so the lossless
+ * row path does not double the warm cost. Entries carry a use count instead of
+ * growing forever, and writes invalidate them.
+ */
+const varBackfillCache = new Map<
+  string,
+  { value: CachedVarBackfill; uses: number }
+>();
+
 export class SqliteDB extends BaseSqliteDB {
+  /**
+   * Warm runs stream every cached file of a package through one readonly
+   * connection. Loading the var rows per file means four queries per file;
+   * one grouped pass per connection keeps warm analysis at blob-path speed.
+   */
+  private varRowsByFile: Map<number, FileVarRows> | undefined;
   constructor(dbPath: string, options: { readonly?: boolean } = {}) {
     let resolvedPath = dbPath;
 
@@ -352,6 +382,8 @@ export class SqliteDB extends BaseSqliteDB {
     };
     file.toDBRow(batch, skeletons);
     this.processBatch(fileId, batch);
+    this.varRowsByFile = undefined;
+    this.invalidateVarBackfill(file.path);
 
     // Slim blob: `relations`, `import`, `tsTypes`, `starExports`,
     // `defaultExport`, `var`, and `blockScopes` have lossless row carriers
@@ -805,18 +837,83 @@ export class SqliteDB extends BaseSqliteDB {
     >;
   }
 
-  private loadScopeRows(fileId: number): ScopeRow[] {
-    return this.db
-      .prepare(
-        "SELECT id, file_id, parent_id, parent_ref, kind, entity_id, data_json FROM scopes WHERE file_id = ? ORDER BY rowid",
-      )
-      .all(fileId) as ScopeRow[];
+  private varCacheKey(filePath: string): string {
+    return `${this.db.name}\u0000${filePath}`;
   }
 
-  private loadRenderRows(fileId: number): RenderRow[] {
-    return this.db
-      .prepare("SELECT * FROM renders WHERE file_id = ? ORDER BY rowid")
-      .all(fileId) as RenderRow[];
+  private takeCachedVarBackfill(filePath: string): CachedVarBackfill | undefined {
+    const key = this.varCacheKey(filePath);
+    const entry = varBackfillCache.get(key);
+    if (!entry) return undefined;
+    entry.uses -= 1;
+    if (entry.uses <= 0) varBackfillCache.delete(key);
+    return entry.value;
+  }
+
+  private storeVarBackfill(filePath: string, value: CachedVarBackfill): void {
+    varBackfillCache.set(this.varCacheKey(filePath), { value, uses: 2 });
+    if (varBackfillCache.size > 5000) {
+      const oldest = varBackfillCache.keys().next().value;
+      if (oldest !== undefined) varBackfillCache.delete(oldest);
+    }
+  }
+
+  private invalidateVarBackfill(filePath: string): void {
+    varBackfillCache.delete(this.varCacheKey(filePath));
+  }
+
+  private getVarRowsForFile(fileId: number): FileVarRows {
+    if (!this.varRowsByFile) {
+      const byFile = new Map<number, FileVarRows>();
+      const rowsFor = (id: number): FileVarRows => {
+        let rows = byFile.get(id);
+        if (!rows) {
+          rows = { entities: [], scopes: [], renders: [], occurrences: [] };
+          byFile.set(id, rows);
+        }
+        return rows;
+      };
+
+      const entities = this.db
+        .prepare(
+          "SELECT e.*, s.file_id AS row_file_id FROM entities e JOIN scopes s ON e.scope_id = s.id ORDER BY e.rowid",
+        )
+        .all() as Array<EntityRow & { row_file_id: number }>;
+      for (const row of entities) {
+        const { row_file_id, ...entity } = row;
+        rowsFor(row_file_id).entities.push(entity as EntityRow);
+      }
+
+      const scopes = this.db
+        .prepare(
+          "SELECT id, file_id, parent_id, parent_ref, kind, entity_id, data_json FROM scopes ORDER BY rowid",
+        )
+        .all() as ScopeRow[];
+      for (const row of scopes) rowsFor(row.file_id).scopes.push(row);
+
+      const renders = this.db
+        .prepare("SELECT * FROM renders ORDER BY rowid")
+        .all() as RenderRow[];
+      for (const row of renders) rowsFor(row.file_id).renders.push(row);
+
+      const occurrences = this.db
+        .prepare(
+          "SELECT file_id, scope_id, position, var_id, data_json FROM var_occurrences ORDER BY file_id, scope_id, position",
+        )
+        .all() as VarOccurrenceRow[];
+      for (const row of occurrences) rowsFor(row.file_id).occurrences.push(row);
+
+      this.varRowsByFile = byFile;
+    }
+
+    return (
+      this.varRowsByFile.get(fileId) ?? {
+        entities: [],
+        scopes: [],
+        renders: [],
+        occurrences: [],
+      }
+    );
   }
 
   /**
@@ -1227,6 +1324,8 @@ export class SqliteDB extends BaseSqliteDB {
     }
     this.deleteFileBlobStmt.run(filePath);
     this.deleteFileBlockedVarsStmt.run(filePath);
+    this.varRowsByFile = undefined;
+    this.invalidateVarBackfill(filePath);
   }
 
   /**
@@ -1251,7 +1350,9 @@ export class SqliteDB extends BaseSqliteDB {
       for (const stalePath of stale) {
         this.deleteFileBlobStmt.run(stalePath);
         this.deleteFileBlockedVarsStmt.run(stalePath);
+        this.invalidateVarBackfill(stalePath);
       }
+      this.varRowsByFile = undefined;
     }
   }
 
@@ -1395,19 +1496,9 @@ export class SqliteDB extends BaseSqliteDB {
         backfillVar
       ) {
         const fileRow = this.getFileByPath(filePath);
-
-        // Query the row sets lazily so a blob that only omits, say, relations
-        // does not pay for scope/entity reads.
-        let entities: EntityRow[] | undefined;
-        const ensureEntities = (): EntityRow[] => {
-          if (!entities && fileRow) entities = this.loadEntityRows(fileRow.id);
-          return entities ?? [];
-        };
-        let scopes: ScopeRow[] | undefined;
-        const ensureScopes = (): ScopeRow[] => {
-          if (!scopes && fileRow) scopes = this.loadScopeRows(fileRow.id);
-          return scopes ?? [];
-        };
+        const varRows = fileRow ? this.getVarRowsForFile(fileRow.id) : undefined;
+        const ensureEntities = (): EntityRow[] => varRows?.entities ?? [];
+        const ensureScopes = (): ScopeRow[] => varRows?.scopes ?? [];
 
         let imports = cached.import;
         let tsTypes = cached.tsTypes;
@@ -1429,22 +1520,28 @@ export class SqliteDB extends BaseSqliteDB {
         let varTree = cached.var;
         let blockScopes = cached.blockScopes;
         if (backfillVar) {
-          const renderMap = this.buildRenderMap(
-            fileRow ? this.loadRenderRows(fileRow.id) : [],
-          );
-          varTree = this.buildVarTreeFromRows(
-            ensureEntities(),
-            ensureScopes(),
-            renderMap,
-            fileRow ? this.loadVarOccurrences(fileRow.id) : [],
-          );
-          const rebuiltBlockScopes = this.buildBlockScopesFromRows(
-            ensureEntities(),
-            ensureScopes(),
-            fileRow ? this.loadVarOccurrences(fileRow.id) : [],
-          );
-          blockScopes =
-            rebuiltBlockScopes.length > 0 ? rebuiltBlockScopes : undefined;
+          const memo = this.takeCachedVarBackfill(filePath);
+          if (memo) {
+            varTree = memo.var;
+            blockScopes = memo.blockScopes;
+          } else {
+            const occurrences = varRows?.occurrences ?? [];
+            const renderMap = this.buildRenderMap(varRows?.renders ?? []);
+            varTree = this.buildVarTreeFromRows(
+              ensureEntities(),
+              ensureScopes(),
+              renderMap,
+              occurrences,
+            );
+            const rebuiltBlockScopes = this.buildBlockScopesFromRows(
+              ensureEntities(),
+              ensureScopes(),
+              occurrences,
+            );
+            blockScopes =
+              rebuiltBlockScopes.length > 0 ? rebuiltBlockScopes : undefined;
+            this.storeVarBackfill(filePath, { var: varTree, blockScopes });
+          }
         }
 
         const relations = backfillRelations
@@ -1488,16 +1585,17 @@ export class SqliteDB extends BaseSqliteDB {
     if (!fileRow) return undefined;
 
     const fileId = fileRow.id;
-    const entities = this.loadEntityRows(fileId);
-    const scopes = this.loadScopeRows(fileId);
+    const varRows = this.getVarRowsForFile(fileId);
+    const entities = varRows.entities;
+    const scopes = varRows.scopes;
     const exports_ = this.db
       .prepare(
         "SELECT e.* FROM exports e JOIN scopes sc ON e.scope_id = sc.id WHERE sc.file_id = ?",
       )
       .all(fileId) as ExportRow[];
 
-    const renderMap = this.buildRenderMap(this.loadRenderRows(fileId));
-    const occurrences = this.loadVarOccurrences(fileId);
+    const renderMap = this.buildRenderMap(varRows.renders);
+    const occurrences = varRows.occurrences;
     const varTree = this.buildVarTreeFromRows(
       entities,
       scopes,

@@ -61,13 +61,7 @@ export class StateVariable extends ReactVariable<"data", "state"> {
     skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify(
-      this.getSkeleton(skeletons) ??
-        ({
-          setter: this.setter,
-          stateType: this.stateType,
-        } as StateMetadata),
-    );
+    row.data_json = JSON.stringify({ setter: this.setter, stateType: this.stateType } as StateMetadata);
     batch.entities.add(row);
   }
 }

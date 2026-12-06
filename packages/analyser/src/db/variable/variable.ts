@@ -51,7 +51,7 @@ export function getBodyScopeIdForVariable(
   skeletons?: PersistedVarSkeletons,
 ): string {
   const base = `scope:block:${variable.id}`;
-  return skeletons?.duplicateIds.has(variable.id)
+  return skeletons?.duplicateIds.has(variable.id) && variable.loc
     ? `${base}@${variable.loc.line}:${variable.loc.column}`
     : base;
 }
@@ -179,12 +179,6 @@ export abstract class Variable<
     scopeId: string,
     skeletons?: PersistedVarSkeletons,
   ): void;
-
-  protected getSkeleton(
-    skeletons?: PersistedVarSkeletons,
-  ): ComponentFileVar | undefined {
-    return skeletons?.get(getVarSkeletonKey(this.id, this.loc));
-  }
 
   /**
    * Scope id owning a function/class body. Shadowed declarations can share a

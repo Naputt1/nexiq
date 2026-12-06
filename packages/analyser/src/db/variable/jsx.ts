@@ -68,12 +68,7 @@ export class JSXVariable extends Variable<"jsx", "normal"> {
     skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify(
-      this.getSkeleton(skeletons) ??
-        ({
-          srcId: this.srcId,
-        } as JSXMetadata),
-    );
+    row.data_json = JSON.stringify({ srcId: this.srcId } as JSXMetadata);
     batch.entities.add(row);
 
     if (this.render) {
