@@ -211,6 +211,12 @@ describe("ProjectManager", () => {
       return child;
     }) as unknown as typeof fork);
 
+    // The worker's success now requires fresh output: this run must have
+    // written the sqlite database it was asked for.
+    vi.mocked(fs.statSync).mockReturnValue({
+      mtimeMs: Date.now() + 60_000,
+    } as unknown as fs.Stats);
+
     vi.stubEnv("VITEST", "");
     try {
       await projectManager.openProject("/test/fork-project");
@@ -241,6 +247,191 @@ describe("ProjectManager", () => {
     expect(workerInput.srcDir).toBe("/test/fork-project");
     expect(workerInput.sqlitePath).toBeTruthy();
     expect(workerInput.graphOutput).toBeUndefined();
+  });
+
+  describe("runAnalysisWorker output freshness (issue #111)", () => {
+    type WorkerOptions = { cacheFile?: string; sqlitePath?: string };
+    type WorkerHost = {
+      runAnalysisWorker(srcDir: string, options: WorkerOptions): Promise<JsonData>;
+    };
+
+    const runWorker = (srcDir: string, options: WorkerOptions) =>
+      (projectManager as unknown as WorkerHost).runAnalysisWorker(
+        srcDir,
+        options,
+      );
+
+    /** Mock `fork` so the fake worker exits with `code` on the next tick. */
+    function mockWorkerExit(code: number) {
+      const child = new EventEmitter() as EventEmitter & {
+        stdin: {
+          write: ReturnType<typeof vi.fn>;
+          end: ReturnType<typeof vi.fn>;
+        };
+        stderr: EventEmitter & { setEncoding: ReturnType<typeof vi.fn> };
+      };
+      child.stdin = { write: vi.fn(), end: vi.fn() };
+      const stderr = new EventEmitter() as EventEmitter & {
+        setEncoding: ReturnType<typeof vi.fn>;
+      };
+      stderr.setEncoding = vi.fn();
+      child.stderr = stderr;
+      vi.mocked(fork).mockImplementation((() => {
+        queueMicrotask(() => child.emit("exit", code));
+        return child;
+      }) as unknown as typeof fork);
+    }
+
+    function mockMtime(mtimeMs: number) {
+      vi.mocked(fs.statSync).mockReturnValue({
+        mtimeMs,
+      } as unknown as fs.Stats);
+    }
+
+    const graphJson = JSON.stringify({
+      src: "/test/noop-fresh-cache",
+      files: {},
+      edges: [],
+      resolve: [],
+    });
+
+    it("accepts exit 0 when this run wrote a fresh cache file", async () => {
+      mockWorkerExit(0);
+      mockMtime(Date.now() + 60_000);
+      vi.mocked(fs.readFileSync).mockReturnValue(graphJson);
+
+      const graph = await runWorker("/test/noop-fresh-cache", {
+        cacheFile: "/test/cache/noop.json",
+      });
+
+      expect(graph.src).toBe("/test/noop-fresh-cache");
+    });
+
+    it("accepts exit 0 when this run wrote a fresh sqlite database", async () => {
+      mockWorkerExit(0);
+      mockMtime(Date.now() + 60_000);
+
+      const graph = await runWorker("/test/noop-fresh-sqlite", {
+        sqlitePath: "/test/cache/noop.sqlite",
+      });
+
+      expect(graph).toEqual({});
+    });
+
+    it("fails when exit 0 produced no cache file", async () => {
+      mockWorkerExit(0);
+      vi.mocked(fs.statSync).mockImplementation(() => {
+        throw new Error("ENOENT");
+      });
+
+      const error = await runWorker("/test/noop-missing-cache", {
+        cacheFile: "/test/cache/missing.json",
+      }).then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      // The message must name both the analysed path and the output the
+      // worker was supposed to write.
+      expect(error?.message).toContain("/test/noop-missing-cache");
+      expect(error?.message).toContain("/test/cache/missing.json");
+    });
+
+    it("fails when exit 0 left a stale cache file", async () => {
+      mockWorkerExit(0);
+      mockMtime(Date.now() - 60_000);
+
+      await expect(
+        runWorker("/test/noop-stale-cache", {
+          cacheFile: "/test/cache/stale.json",
+        }),
+      ).rejects.toThrow("/test/noop-stale-cache");
+    });
+
+    it("fails when a fresh cache file cannot be read", async () => {
+      mockWorkerExit(0);
+      mockMtime(Date.now() + 60_000);
+      vi.mocked(fs.readFileSync).mockImplementation(() => {
+        throw new Error("EIO");
+      });
+
+      await expect(
+        runWorker("/test/noop-unreadable-cache", {
+          cacheFile: "/test/cache/unreadable.json",
+        }),
+      ).rejects.toThrow("/test/noop-unreadable-cache");
+    });
+
+    it("fails when a fresh cache file is not valid JSON", async () => {
+      mockWorkerExit(0);
+      mockMtime(Date.now() + 60_000);
+      vi.mocked(fs.readFileSync).mockReturnValue("{not json");
+
+      await expect(
+        runWorker("/test/noop-invalid-cache", {
+          cacheFile: "/test/cache/invalid.json",
+        }),
+      ).rejects.toThrow("/test/noop-invalid-cache");
+    });
+
+    it("fails when exit 0 produced no sqlite database", async () => {
+      mockWorkerExit(0);
+      vi.mocked(fs.statSync).mockImplementation(() => {
+        throw new Error("ENOENT");
+      });
+
+      await expect(
+        runWorker("/test/noop-missing-sqlite", {
+          sqlitePath: "/test/cache/missing.sqlite",
+        }),
+      ).rejects.toThrow("/test/noop-missing-sqlite");
+    });
+
+    it("fails when exit 0 left a stale sqlite database", async () => {
+      mockWorkerExit(0);
+      mockMtime(Date.now() - 60_000);
+
+      await expect(
+        runWorker("/test/noop-stale-sqlite", {
+          sqlitePath: "/test/cache/stale.sqlite",
+        }),
+      ).rejects.toThrow("/test/noop-stale-sqlite");
+    });
+
+    it("prefers sqlite output when both outputs were requested", async () => {
+      // The worker derives its output mode from sqlitePath first, so it never
+      // writes cacheFile in "sqlite" mode; the check must not require it.
+      mockWorkerExit(0);
+      mockMtime(Date.now() + 60_000);
+      vi.mocked(fs.readFileSync).mockImplementation(() => {
+        throw new Error("cache file must not be read in sqlite mode");
+      });
+
+      const graph = await runWorker("/test/noop-both", {
+        cacheFile: "/test/cache/both.json",
+        sqlitePath: "/test/cache/both.sqlite",
+      });
+
+      expect(graph).toEqual({});
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
+    it("propagates a non-zero worker exit", async () => {
+      mockWorkerExit(1);
+
+      await expect(
+        runWorker("/test/noop-crash", { sqlitePath: "/test/cache/crash.sqlite" }),
+      ).rejects.toThrow("Worker exited with code 1");
+    });
+
+    it("keeps the memory-mode contract for a direct call with no output", async () => {
+      mockWorkerExit(0);
+
+      const graph = await runWorker("/test/noop-memory", {});
+
+      expect(graph).toEqual({});
+    });
   });
 
   it("should not write a JSON graph cache by default", async () => {
