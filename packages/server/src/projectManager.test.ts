@@ -9,20 +9,50 @@ import type { RouteScanContext, RouteScanner } from "@nexiq/extension-sdk";
 import fs from "node:fs";
 import path from "node:path";
 import * as watcher from "@parcel/watcher";
-import { analyzeProject } from "@nexiq/analyser";
+import { analyzeProject, getWorkspacePatterns, discoverWorkspacePackages } from "@nexiq/analyser";
 import "@nexiq/extension-sdk";
 import type { JsonData } from "@nexiq/shared";
 import { EventEmitter } from "node:events";
-import { fork } from "node:child_process";
+import { exec, fork } from "node:child_process";
+import { promisify } from "node:util";
 
 import Database from "better-sqlite3";
+
+const { mockGit, execPromisifiedMock, tmpDirSync } = vi.hoisted(() => ({
+  mockGit: {
+    status: vi.fn(),
+    log: vi.fn(),
+    diff: vi.fn(),
+    show: vi.fn(),
+    revparse: vi.fn(),
+    getRemotes: vi.fn(),
+  },
+  execPromisifiedMock: vi.fn<() => Promise<{ stdout: string; stderr: string }>>(),
+  tmpDirSync: vi.fn(),
+}));
 
 vi.mock("node:fs");
 vi.mock("@parcel/watcher");
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
-  return { ...actual, fork: vi.fn() };
+  const execMock = vi.fn(
+    (
+      _command: string,
+      _options: unknown,
+      callback?: (error: Error | null) => void,
+    ) => {
+      if (callback) queueMicrotask(() => callback(null));
+    },
+  );
+  Object.defineProperty(execMock, Symbol.for("nodejs.util.promisify.custom"), {
+    value: execPromisifiedMock,
+  });
+  return { ...actual, fork: vi.fn(), exec: execMock };
 });
+vi.mock("simple-git", () => ({ simpleGit: vi.fn(() => mockGit) }));
+vi.mock("tmp", () => ({
+  default: { dirSync: tmpDirSync },
+}));
 vi.mock("@nexiq/test-extension", () => ({
   default: { id: "test-ext" },
 }));
@@ -59,6 +89,8 @@ const mockDb = {
 
 vi.mock("@nexiq/analyser", () => ({
   analyzeProject: vi.fn(),
+  getWorkspacePatterns: vi.fn(() => []),
+  discoverWorkspacePackages: vi.fn(async () => []),
   readMemoryBudget: vi.fn(() => ({
     totalMB: 8192,
     totalWorkers: 4,
@@ -98,6 +130,14 @@ describe("ProjectManager", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDb.prepare.mockReset();
+    vi.mocked(fs.readFileSync).mockReset();
+    vi.mocked(fs.writeFileSync).mockReset();
+    vi.mocked(fs.readdirSync).mockReset();
+    vi.mocked(fs.unlinkSync).mockReset();
+    vi.mocked(fs.mkdirSync).mockReset();
+    vi.mocked(Database).mockImplementation(function () {
+      return mockDb;
+    } as unknown as typeof Database);
     const labelRows: { entity_id: string; label: string }[] = [];
     mockDb.prepare.mockImplementation((sql: string) => {
       const stmt = createMockStmt();
@@ -1274,6 +1314,65 @@ describe("ProjectManager", () => {
       );
       expect(imports["useState"]).toBeDefined();
       expect(imports["Button"]).toBeDefined();
+    });
+  });
+
+  describe("DB-backed reads", () => {
+    const projectPath = "/test/db-project";
+
+    beforeEach(async () => {
+      vi.mocked(analyzeProject).mockResolvedValue({
+        src: projectPath,
+        files: {},
+        edges: [],
+      } as unknown as JsonData);
+      await projectManager.openProject(projectPath);
+    });
+
+    it("prefers persisted rows over the in-memory graph", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("FROM files WHERE path LIKE")) {
+          stmt.all.mockReturnValue([
+            { path: "/src/App.tsx" },
+            { path: "/src/components/Button.tsx" },
+          ]);
+        } else if (sql.includes("SELECT path FROM files")) {
+          stmt.all.mockReturnValue([
+            { path: "/src/App.tsx" },
+            { path: "/src/components/Button.tsx" },
+          ]);
+        } else if (sql.includes("SELECT e.id, e.name")) {
+          stmt.all.mockReturnValue([
+            { id: "e2", name: "jsx@div", kind: "component", type: "tag", line: 2 },
+            { id: "e1", name: "App", kind: "component", type: "function", line: 3 },
+          ]);
+        } else if (sql.includes("e.kind = 'import'")) {
+          stmt.all.mockReturnValue([
+            { name: "Button", data_json: JSON.stringify({ importedName: "Button" }) },
+            { name: "", data_json: null },
+          ]);
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      await expect(
+        projectManager.findFiles(projectPath, "App*"),
+      ).resolves.toEqual(["/src/App.tsx"]);
+
+      await expect(
+        projectManager.listDirectory(projectPath, "src"),
+      ).resolves.toEqual({ directories: ["components"], files: ["App.tsx"] });
+
+      await expect(
+        projectManager.getFileOutline(projectPath, "/src/App.tsx"),
+      ).resolves.toEqual([
+        { id: "e1", name: "App", kind: "component", type: "function", line: 3 },
+      ]);
+
+      await expect(
+        projectManager.getFileImports(projectPath, "/src/App.tsx"),
+      ).resolves.toEqual({ Button: { importedName: "Button" } });
     });
   });
 
@@ -2858,6 +2957,867 @@ describe("ProjectManager", () => {
       expect(result[0].content).toContain("postListIds");
       expect(result[0].content).toContain("PostList");
     });
+  });
+
+  describe("getNodeDetail", () => {
+    const projectPath = "/test/project";
+
+    beforeEach(async () => {
+      await projectManager.openProject(projectPath);
+    });
+
+    it("returns a symbol detail and caches it", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("FROM symbols s") && sql.includes("JOIN entities")) {
+          stmt.get.mockReturnValue({
+            id: "n1",
+            name: "Button",
+            pure_path: "/src/Button.tsx",
+            kind: "component",
+            componentType: "function",
+            line: 4,
+            column: 2,
+            data_json: '{"extra":true}',
+            fileName: "/src/Button.tsx",
+          });
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      const detail = await projectManager.getNodeDetail(projectPath, "n1");
+      expect(detail).toEqual({
+        id: "n1",
+        name: "Button",
+        fileName: "/src/Button.tsx",
+        projectPath,
+        loc: { line: 4, column: 2 },
+        componentType: "function",
+        raw: { extra: true },
+      });
+
+      const again = await projectManager.getNodeDetail(projectPath, "n1");
+      expect(again).toBe(detail);
+      const symbolQueries = mockDb.prepare.mock.calls.filter(([sql]) =>
+        String(sql).includes("FROM symbols s"),
+      );
+      expect(symbolQueries).toHaveLength(1);
+    });
+
+    it("falls back to a render detail without raw data", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("FROM renders r")) {
+          stmt.get.mockReturnValue({
+            id: "r1",
+            name: "Button",
+            line: 0,
+            column: -1,
+            data_json: null,
+            fileName: "/src/App.tsx",
+          });
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      const detail = await projectManager.getNodeDetail(projectPath, "r1");
+      expect(detail).toEqual({
+        id: "r1",
+        name: "Button",
+        fileName: "/src/App.tsx",
+        projectPath,
+        loc: { line: 0, column: -1 },
+        raw: undefined,
+      });
+    });
+
+    it("returns null for an unknown node", async () => {
+      expect(await projectManager.getNodeDetail(projectPath, "missing")).toBeNull();
+    });
+  });
+
+  describe("project metadata helpers", () => {
+    it("lists open project paths and database data", async () => {
+      await projectManager.openProject("/p1");
+      await projectManager.openProject("/p2");
+
+      expect(projectManager.getOpenProjectPaths()).toEqual(["/p1", "/p2"]);
+      const data = await projectManager.getDatabaseData("/p1");
+      expect(data).toEqual({
+        files: [],
+        entities: [],
+        scopes: [],
+        symbols: [],
+        renders: [],
+        exports: [],
+        relations: [],
+      });
+    });
+
+    it("indexes a subproject open separately from its root", async () => {
+      await projectManager.openProject("/root", "packages/app");
+      expect(projectManager.getProject("/root", "packages/app")).toBeDefined();
+      expect(projectManager.getProject("/root")).toBeUndefined();
+    });
+
+    it("deduplicates extensions across open projects", async () => {
+      const configs = new Map([
+        ["/a/nexiq.config.json", "/a"],
+        ["/b/nexiq.config.json", "/b"],
+      ]);
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => configs.has(String(p)),
+      );
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({ extensions: ["@nexiq/test-extension"] }),
+      );
+
+      await projectManager.openProject("/a");
+      await projectManager.openProject("/b");
+
+      expect(projectManager.getAllExtensions().map((e) => e.id)).toEqual([
+        "test-ext",
+      ]);
+    });
+  });
+
+  describe("idle eviction and health checks", () => {
+    it("evicts the least recently used project past the limit", async () => {
+      await projectManager.openProject("/p1");
+      await projectManager.openProject("/p2");
+      await projectManager.openProject("/p3");
+      projectManager.getProject("/p1")!.lastUsedAt = 100;
+      projectManager.getProject("/p2")!.lastUsedAt = 200;
+      projectManager.getProject("/p3")!.lastUsedAt = 300;
+
+      await projectManager.openProject("/p4");
+
+      expect(projectManager.getProject("/p1")).toBeUndefined();
+      expect(projectManager.getProject("/p2")).toBeDefined();
+      expect(projectManager.getProject("/p3")).toBeDefined();
+      expect(projectManager.getProject("/p4")).toBeDefined();
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("Closing idle project /p1"),
+      );
+    });
+
+    it("re-opens a project whose database handle is broken", async () => {
+      const subscription = { unsubscribe: vi.fn() };
+      vi.mocked(watcher.subscribe).mockResolvedValue(
+        subscription as unknown as watcher.AsyncSubscription,
+      );
+      const first = await projectManager.openProject("/broken");
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p) === first.sqlitePath,
+      );
+      let probeSkipped = false;
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql === "SELECT 1" && !probeSkipped) {
+          probeSkipped = true;
+          stmt.get.mockImplementation(() => {
+            throw new Error("database is locked");
+          });
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      const reopened = await projectManager.openProject("/broken");
+
+      expect(reopened).not.toBe(first);
+      expect(subscription.unsubscribe).toHaveBeenCalled();
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining("Database handle broken"),
+        expect.any(Error),
+      );
+    });
+  });
+
+  describe("getRelations", () => {
+    const projectPath = "/test/project";
+
+    beforeEach(async () => {
+      await projectManager.openProject(projectPath);
+    });
+
+    const relationRow = {
+      kind: "render",
+      line: null,
+      column: null,
+      data_json: null,
+      other_id: "other-1",
+      other_name: null,
+      file: "/src/App.tsx",
+      other_kind: "component",
+      other_type: "function",
+    };
+
+    const primeRelations = (symbol: unknown) => {
+      const alls: { args: unknown[]; sql: string }[] = [];
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("FROM symbols s") && sql.includes("WHERE s.id = ?")) {
+          stmt.get.mockReturnValue(symbol);
+        } else if (sql.includes("FROM relations r")) {
+          stmt.all = vi.fn((...args: unknown[]) => {
+            alls.push({ args, sql });
+            return [relationRow];
+          }) as unknown as typeof stmt.all;
+        }
+        return stmt as unknown as Database.Statement;
+      });
+      return alls;
+    };
+
+    it("maps outgoing and incoming relations in both directions", async () => {
+      primeRelations({ id: "sym-1", name: "Button", entity_id: "entity-1" });
+
+      const result = (await projectManager.getRelations(
+        projectPath,
+        "sym-1",
+      )) as unknown as {
+        totalOutgoing: number;
+        totalIncoming: number;
+        outgoing?: Record<string, unknown>[];
+        incoming?: Record<string, unknown>[];
+      };
+
+      expect(result.totalOutgoing).toBe(1);
+      expect(result.totalIncoming).toBe(1);
+      if ("outgoing" in result && result.outgoing) {
+        expect(result.outgoing[0]).toMatchObject({
+          kind: "render",
+          toId: "other-1",
+          toName: "anonymous",
+        });
+      }
+      if ("incoming" in result && result.incoming) {
+        expect(result.incoming[0]).toMatchObject({
+          fromId: "other-1",
+          fromName: "anonymous",
+        });
+      }
+    });
+
+    it("filters by direction and kind", async () => {
+      const alls = primeRelations({
+        id: "sym-1",
+        name: "Button",
+        entity_id: "entity-1",
+      });
+
+      const result = (await projectManager.getRelations(
+        projectPath,
+        "sym-1",
+        undefined,
+        "import",
+        "outgoing",
+      )) as unknown as { totalIncoming: number };
+
+      expect(result.totalIncoming).toBe(0);
+      expect("incoming" in result).toBe(false);
+      expect(alls).toHaveLength(1);
+      expect(alls[0]!.sql).toContain("AND r.kind = ?");
+      expect(alls[0]!.args).toEqual(["entity-1", "import"]);
+    });
+
+    it("returns an error when the symbol is missing", async () => {
+      primeRelations(undefined);
+      const result = await projectManager.getRelations(projectPath, "nope");
+      expect(result).toEqual({ error: 'Symbol "nope" not found.' });
+    });
+  });
+
+  describe("searchWorkspaceSymbol", () => {
+    const projectPath = "/test/project";
+
+    beforeEach(async () => {
+      await projectManager.openProject(projectPath);
+    });
+
+    it("reports when no workspace database exists", async () => {
+      const result = await projectManager.searchWorkspaceSymbol(
+        projectPath,
+        "Button",
+      );
+      expect(result).toMatchObject({ found: false, matches: [] });
+      if ("note" in result) expect(result.note).toContain("No workspace database");
+    });
+
+    it("maps export-index matches and forwards the package filter", async () => {
+      vi.mocked(fs.existsSync).mockImplementation((p: string | fs.PathLike) =>
+        String(p).includes(".nexiq/workspace.sqlite"),
+      );
+      const allCalls: unknown[][] = [];
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("FROM package_export_index")) {
+          stmt.all = vi.fn((...args: unknown[]) => {
+            allCalls.push(args);
+            return [
+              {
+                export_name: "Button",
+                export_type: "function",
+                export_kind: "component",
+                package_name: "@nexiq/ui",
+                file_path: "packages/ui/src/Button.tsx",
+                is_default: 1,
+              },
+            ];
+          }) as unknown as typeof stmt.all;
+        } else if (sql.includes("COUNT(*) as cnt")) {
+          stmt.get.mockReturnValue({ cnt: 2 });
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      const result = (await projectManager.searchWorkspaceSymbol(
+        projectPath,
+        "Button",
+        undefined,
+        "@nexiq/ui",
+      )) as unknown as {
+        found: boolean;
+        totalPackagesSearched: { cnt: number };
+        matches: Array<Record<string, unknown>>;
+      };
+
+      expect(result.found).toBe(true);
+      expect(result.totalPackagesSearched).toEqual({ cnt: 2 });
+      expect(result.matches[0]).toMatchObject({
+        exportName: "Button",
+        packageName: "@nexiq/ui",
+        isDefault: true,
+      });
+      expect(allCalls[0]).toEqual(["Button", "%Button%", "@nexiq/ui"]);
+    });
+  });
+
+  describe("getPackageImports", () => {
+    const projectPath = "/test/project";
+
+    beforeEach(async () => {
+      await projectManager.openProject(projectPath);
+    });
+
+    it("maps local imports, including rows without metadata", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("e.kind = 'import'")) {
+          stmt.all.mockReturnValue([
+            {
+              name: "Button",
+              data_json: JSON.stringify({
+                importedName: "Button",
+                source: "./Button",
+                type: "named",
+              }),
+              line: 3,
+              column: 10,
+            },
+            { name: "React", data_json: null, line: 1, column: 1 },
+          ]);
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      const result = await projectManager.getPackageImports(
+        projectPath,
+        "/src/App.tsx",
+      );
+
+      expect(result.totalImports).toBe(2);
+      expect(result.imports[0]).toMatchObject({
+        localName: "Button",
+        importedName: "Button",
+        sourceModule: "./Button",
+        importType: "named",
+      });
+      expect(result.imports[1]).toMatchObject({
+        localName: "React",
+        importedName: null,
+        sourceModule: null,
+        importType: "named",
+      });
+    });
+
+    it("enriches imports from the workspace deferred-import table", async () => {
+      vi.mocked(fs.existsSync).mockImplementation((p: string | fs.PathLike) =>
+        String(p).includes(".nexiq/workspace.sqlite"),
+      );
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("e.kind = 'import'")) {
+          stmt.all.mockReturnValue([
+            { name: "Button", data_json: null, line: 3, column: 10 },
+          ]);
+        } else if (sql.includes("FROM deferred_external_imports")) {
+          stmt.all.mockReturnValue([
+            {
+              source_module: "@nexiq/ui",
+              source_package_name: "@nexiq/ui",
+              source_subpath: "src/Button",
+              imported_name: "Button",
+              import_type: "named",
+              local_name: "Button",
+            },
+          ]);
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      const result = await projectManager.getPackageImports(
+        projectPath,
+        "/src/App.tsx",
+      );
+      expect(result.imports[0]).toMatchObject({
+        resolvedToPackage: "@nexiq/ui",
+        sourceSubpath: "src/Button",
+      });
+    });
+  });
+
+  describe("checkProjectStatus", () => {
+    const noWorkspacePatterns = () => {
+      vi.mocked(getWorkspacePatterns).mockReturnValue([]);
+    };
+
+    it("returns defaults when no project markers exist", async () => {
+      noWorkspacePatterns();
+      expect(await projectManager.checkProjectStatus("/empty")).toEqual({
+        hasConfig: false,
+        isMonorepo: false,
+        projectType: "unknown",
+        config: null,
+        subProjects: [],
+      });
+    });
+
+    it("reads config, workspace globs and the vite marker", async () => {
+      noWorkspacePatterns();
+      vi.mocked(getWorkspacePatterns).mockReturnValue(["packages/*"]);
+      vi.mocked(discoverWorkspacePackages).mockResolvedValue([
+        {
+          name: "@nexiq/ui",
+          path: "/mono/packages/ui",
+          packageJsonPath: "/mono/packages/ui/package.json",
+        },
+      ]);
+      vi.mocked(fs.existsSync).mockImplementation((p: string | fs.PathLike) =>
+        ["/mono/nexiq.config.json", "/mono/vite.config.ts"].includes(String(p)),
+      );
+      vi.mocked(fs.readFileSync).mockReturnValue('{"ignorePatterns":["dist"]}');
+
+      const status = await projectManager.checkProjectStatus("/mono");
+
+      expect(status.hasConfig).toBe(true);
+      expect(status.config).toEqual({ ignorePatterns: ["dist"] });
+      expect(status.isMonorepo).toBe(true);
+      expect(status.projectType).toBe("vite");
+      expect(status.subProjects).toEqual([
+        { name: "@nexiq/ui", path: "/mono/packages/ui" },
+      ]);
+      expect(discoverWorkspacePackages).toHaveBeenCalledWith("/mono");
+    });
+
+    it("detects npm workspaces and the next marker", async () => {
+      noWorkspacePatterns();
+      vi.mocked(fs.existsSync).mockImplementation((p: string | fs.PathLike) =>
+        ["/mono/package.json", "/mono/next.config.js"].includes(String(p)),
+      );
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({ workspaces: ["packages/*"] }),
+      );
+
+      const status = await projectManager.checkProjectStatus("/mono");
+      expect(status.isMonorepo).toBe(true);
+      expect(status.projectType).toBe("next");
+      expect(discoverWorkspacePackages).not.toHaveBeenCalled();
+    });
+
+    it("keeps going when the config cannot be parsed", async () => {
+      noWorkspacePatterns();
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p) === "/mono/nexiq.config.json",
+      );
+      vi.mocked(fs.readFileSync).mockReturnValue("{not json");
+
+      const status = await projectManager.checkProjectStatus("/mono");
+      expect(status.hasConfig).toBe(true);
+      expect(status.config).toBeNull();
+      expect(console.error).toHaveBeenCalledWith(
+        "Error reading config",
+        expect.any(Error),
+      );
+    });
+  });
+
+  describe("saveProjectConfig", () => {
+    it("writes a new config file", async () => {
+      const saved = await projectManager.saveProjectConfig("/p", {
+        ignorePatterns: ["dist"],
+      });
+      expect(saved).toBe(true);
+      expect(fs.writeFileSync).toHaveBeenCalledWith(
+        "/p/nexiq.config.json",
+        JSON.stringify({ ignorePatterns: ["dist"] }, null, 2),
+      );
+    });
+
+    it("clears cached json when ignore patterns change", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({ ignorePatterns: ["dist"] }),
+      );
+      vi.mocked(fs.readdirSync).mockReturnValue([
+        "a.json",
+        "b.sqlite",
+      ] as unknown as ReturnType<typeof fs.readdirSync>);
+
+      await projectManager.saveProjectConfig("/p", {
+        ignorePatterns: ["build"],
+      });
+
+      expect(fs.unlinkSync).toHaveBeenCalledWith(
+        path.join("/p", ".nexiq", "cache", "a.json"),
+      );
+      expect(fs.unlinkSync).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns false when the cache directory cannot be read", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue("{}");
+      vi.mocked(fs.readdirSync).mockImplementation(() => {
+        throw new Error("EACCES");
+      });
+
+      expect(
+        await projectManager.saveProjectConfig("/p", { ignorePatterns: [] }),
+      ).toBe(false);
+      expect(console.error).toHaveBeenCalledWith(
+        "Error saving config:",
+        expect.any(Error),
+      );
+    });
+
+    it("tolerates an unreadable previous config", async () => {
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p) === "/p/nexiq.config.json",
+      );
+      vi.mocked(fs.readFileSync).mockReturnValue("{broken");
+
+      expect(
+        await projectManager.saveProjectConfig("/p", { ignorePatterns: [] }),
+      ).toBe(true);
+      expect(console.error).toHaveBeenCalledWith(
+        "Failed to read old config",
+        expect.any(Error),
+      );
+    });
+  });
+
+  describe("git tools", () => {
+    it("maps git status", async () => {
+      mockGit.status.mockResolvedValue({
+        current: "main",
+        tracking: "origin/main",
+        detached: false,
+        files: [{ path: "a.ts", index: "M", working_dir: " " }],
+        staged: ["a.ts"],
+      });
+
+      expect(await projectManager.gitStatus("/repo")).toEqual({
+        current: "main",
+        tracking: "origin/main",
+        detached: false,
+        files: [{ path: "a.ts", index: "M", working_dir: " " }],
+        staged: ["a.ts"],
+      });
+    });
+
+    it("maps git log with a numeric limit", async () => {
+      const commit = {
+        hash: "abc",
+        date: "2026-01-01",
+        message: "feat: x",
+        author_name: "Ada",
+        author_email: "ada@example.com",
+      };
+      mockGit.log.mockResolvedValue({ all: [commit] });
+
+      expect(await projectManager.gitLog("/repo", 5)).toEqual([commit]);
+      expect(mockGit.log).toHaveBeenCalledWith({ maxCount: 5 });
+    });
+
+    it("maps git log with a path filter and default limit", async () => {
+      mockGit.log.mockResolvedValue({ all: [] });
+      await projectManager.gitLog("/repo", { path: "src/a.ts" });
+      expect(mockGit.log).toHaveBeenCalledWith({
+        maxCount: 50,
+        file: "src/a.ts",
+      });
+    });
+
+    it("routes git diff variants to diff and show", async () => {
+      mockGit.diff.mockResolvedValue("");
+      mockGit.show.mockResolvedValue("");
+
+      await projectManager.gitDiff("/repo", {
+        baseCommit: "base",
+        commit: "head",
+        file: "/a.ts",
+      });
+      expect(mockGit.diff).toHaveBeenCalledWith(["base", "head", "--", "a.ts"]);
+
+      await projectManager.gitDiff("/repo", { commit: "head", file: "a.ts" });
+      expect(mockGit.show).toHaveBeenCalledWith(["head", "--", "a.ts"]);
+
+      await projectManager.gitDiff("/repo", { staged: true, file: "a.ts" });
+      expect(mockGit.diff).toHaveBeenCalledWith(["--staged", "--", "a.ts"]);
+
+      await projectManager.gitDiff("/repo", {});
+      expect(mockGit.diff).toHaveBeenCalledWith([]);
+    });
+
+    it("returns a cached commit analysis without re-analysing", async () => {
+      mockGit.revparse.mockResolvedValue("abc123");
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+
+      const result = await projectManager.gitAnalyzeCommit("/repo", "HEAD");
+      expect(result).toEqual({
+        sqlitePath: path.join(
+          "/repo",
+          ".nexiq",
+          "cache",
+          "commits",
+          "abc123.sqlite",
+        ),
+      });
+      expect(analyzeProject).not.toHaveBeenCalled();
+    });
+
+    it("analyses an uncached commit with config ignore patterns", async () => {
+      mockGit.revparse.mockResolvedValue("abc123");
+      const removeCallback = vi.fn();
+      tmpDirSync.mockReturnValue({ name: "/tmp/nexiq-commit", removeCallback });
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p) === "/repo/nexiq.config.json",
+      );
+      vi.mocked(fs.readFileSync).mockReturnValue(
+        JSON.stringify({ ignorePatterns: ["dist"] }),
+      );
+
+      const result = await projectManager.gitAnalyzeCommit("/repo", "HEAD");
+
+      expect(result.sqlitePath).toContain("abc123.sqlite");
+      expect(analyzeProject).toHaveBeenCalledWith(
+        "/tmp/nexiq-commit",
+        undefined,
+        ["dist"],
+        result.sqlitePath,
+      );
+      expect(removeCallback).toHaveBeenCalled();
+    });
+
+    it("scopes a subproject commit analysis to its subdirectory", async () => {
+      mockGit.revparse.mockResolvedValue("abc123");
+      const removeCallback = vi.fn();
+      tmpDirSync.mockReturnValue({ name: "/tmp/nexiq-commit", removeCallback });
+      vi.mocked(fs.existsSync).mockReturnValue(false);
+
+      const result = await projectManager.gitAnalyzeCommit(
+        "/repo",
+        "HEAD",
+        "packages/app",
+      );
+
+      expect(result.sqlitePath).toContain("abc123-packages_app.sqlite");
+      expect(analyzeProject).toHaveBeenCalledWith(
+        path.join("/tmp/nexiq-commit", "packages/app"),
+        undefined,
+        undefined,
+        result.sqlitePath,
+      );
+      expect(removeCallback).toHaveBeenCalled();
+    });
+  });
+
+  describe("getProjectIcon", () => {
+    it("inlines a local icon with the right mime type", async () => {
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p) === "/repo/logo.svg",
+      );
+      vi.mocked(fs.readFileSync).mockReturnValue(Buffer.from("svg"));
+
+      expect(await projectManager.getProjectIcon("/repo")).toBe(
+        `data:image/svg+xml;base64,${Buffer.from("svg").toString("base64")}`,
+      );
+    });
+
+    it("falls back to the GitHub owner avatar from the git remote", async () => {
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p) === "/repo/.git",
+      );
+      mockGit.getRemotes.mockResolvedValue([
+        { name: "origin", refs: { fetch: "https://github.com/acme/repo.git" } },
+      ]);
+
+      expect(await projectManager.getProjectIcon("/repo")).toBe(
+        "https://github.com/acme.png",
+      );
+    });
+
+    it("returns null without a local icon or remote", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(false);
+      expect(await projectManager.getProjectIcon("/repo")).toBeNull();
+    });
+
+    it("returns null when the icon cannot be read", async () => {
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p) === "/repo/favicon.ico",
+      );
+      vi.mocked(fs.readFileSync).mockImplementation(() => {
+        throw new Error("EACCES");
+      });
+
+      expect(await projectManager.getProjectIcon("/repo")).toBeNull();
+      expect(console.error).toHaveBeenCalledWith(
+        "Failed to get project icon",
+        expect.any(Error),
+      );
+    });
+  });
+
+  describe("file mutation tools", () => {
+    it("writes a file relative to the project root", async () => {
+      expect(
+        await projectManager.writeFile("/repo", "/src/a.ts", "content"),
+      ).toBe(true);
+      expect(fs.writeFileSync).toHaveBeenCalledWith(
+        "/repo/src/a.ts",
+        "content",
+        "utf-8",
+      );
+    });
+
+    it("rejects paths outside the project root", async () => {
+      await expect(
+        projectManager.writeFile("/repo", "../outside.ts", "x"),
+      ).rejects.toThrow("Path is outside of project root");
+      await expect(
+        projectManager.replaceFileContent("/repo", "../a.ts", "a", "b"),
+      ).rejects.toThrow("Path is outside of project root");
+      await expect(
+        projectManager.multiReplaceFileContent("/repo", "../a.ts", []),
+      ).rejects.toThrow("Path is outside of project root");
+    });
+
+    it("returns false when writing fails", async () => {
+      vi.mocked(fs.writeFileSync).mockImplementation(() => {
+        throw new Error("EACCES");
+      });
+      expect(await projectManager.writeFile("/repo", "a.ts", "x")).toBe(false);
+    });
+
+    it("replaces one occurrence in an existing file", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue("const a = 1;\nconst b = 1;");
+
+      expect(
+        await projectManager.replaceFileContent("/repo", "a.ts", "= 1", "= 2"),
+      ).toBe(true);
+      expect(fs.writeFileSync).toHaveBeenCalledWith(
+        "/repo/a.ts",
+        "const a = 2;\nconst b = 1;",
+        "utf-8",
+      );
+    });
+
+    it("fails replacement when the file or old string is missing", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(false);
+      await expect(
+        projectManager.replaceFileContent("/repo", "a.ts", "a", "b"),
+      ).rejects.toThrow("File not found");
+
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue("content");
+      await expect(
+        projectManager.replaceFileContent("/repo", "a.ts", "missing", "b"),
+      ).rejects.toThrow("Old string not found");
+    });
+
+    it("applies every multi-replacement", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue("a b c");
+
+      expect(
+        await projectManager.multiReplaceFileContent("/repo", "a.ts", [
+          { oldString: "a", newString: "A" },
+          { oldString: "c", newString: "C" },
+        ]),
+      ).toBe(true);
+      expect(fs.writeFileSync).toHaveBeenCalledWith(
+        "/repo/a.ts",
+        "A b C",
+        "utf-8",
+      );
+    });
+
+    it("aborts multi-replacement when a pattern is missing", async () => {
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue("a");
+
+      await expect(
+        projectManager.multiReplaceFileContent("/repo", "a.ts", [
+          { oldString: "a", newString: "A" },
+          { oldString: "missing", newString: "B" },
+        ]),
+      ).rejects.toThrow("Old string not found");
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("runShellCommand", () => {
+    it("rejects restricted commands", async () => {
+      await expect(
+        projectManager.runShellCommand("/repo", "rm -rf /"),
+      ).rejects.toThrow("restricted");
+    });
+
+    it("returns stdout and stderr on success", async () => {
+      execPromisifiedMock.mockResolvedValueOnce({ stdout: "hi", stderr: "" });
+      await expect(
+        projectManager.runShellCommand("/repo", "echo hi"),
+      ).resolves.toEqual({ stdout: "hi", stderr: "", exitCode: 0 });
+    });
+
+    it("captures the failure output and exit code", async () => {
+      execPromisifiedMock.mockRejectedValueOnce({
+        message: "command failed",
+        stdout: "out",
+        stderr: "err",
+        code: 2,
+      });
+      await expect(
+        projectManager.runShellCommand("/repo", "false"),
+      ).resolves.toEqual({
+        error: "command failed",
+        stdout: "out",
+        stderr: "err",
+        exitCode: 2,
+      });
+    });
+  });
+
+  it("kills active analysis children on closeAll", async () => {
+    const kill = vi.fn();
+    (
+      projectManager as unknown as {
+        activeChildren: Set<{ kill: (signal: string) => void }>;
+      }
+    ).activeChildren.add({ kill });
+    await projectManager.closeAll();
+    expect(kill).toHaveBeenCalledWith("SIGTERM");
   });
 });
 
