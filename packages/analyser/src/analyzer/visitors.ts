@@ -27,6 +27,7 @@ import MemberExpression from "./memberExpression.ts";
 import AssignmentExpression from "./assignmentExpression.ts";
 import BlockScope from "./blockScope.ts";
 import { createUsageCollector } from "./usageCollector.ts";
+import type { FileKind } from "./fileKind.ts";
 
 type UsageCollector = ReturnType<typeof createUsageCollector>;
 
@@ -38,8 +39,11 @@ type UsageCollector = ReturnType<typeof createUsageCollector>;
 export function buildVisitors(
   componentDB: ComponentDB,
   fileName: string,
+  kind: FileKind,
   usage: UsageCollector = createUsageCollector(componentDB, fileName),
 ): ReturnType<typeof mergeVisitors> {
+  const { mayReact } = kind;
+
   return mergeVisitors(
     {
       ImportDeclaration: ImportDeclaration(componentDB, fileName),
@@ -58,7 +62,7 @@ export function buildVisitors(
       ReturnStatement: ReturnStatement(componentDB, fileName),
       ArrowFunctionExpression: ArrowFunctionExpression(componentDB, fileName),
       FunctionExpression: FunctionExpression(componentDB, fileName),
-      ...JSXElement(componentDB, fileName),
+      ...(mayReact ? JSXElement(componentDB, fileName) : {}),
       TSTypeAliasDeclaration: TSTypeAliasDeclaration(componentDB, fileName),
       TSInterfaceDeclaration: TSInterfaceDeclaration(componentDB, fileName),
       TSEnumDeclaration: TSEnumDeclaration(componentDB, fileName),
@@ -71,8 +75,8 @@ export function buildVisitors(
       AssignmentExpression: AssignmentExpression(componentDB, fileName),
       ...BlockScope(componentDB, fileName),
     },
-    MemberExpression(componentDB, fileName),
-    { CallExpression: CallExpression(componentDB, fileName) },
+    mayReact ? MemberExpression(componentDB, fileName) : {},
+    mayReact ? { CallExpression: CallExpression(componentDB, fileName) } : {},
     usage.visitors,
     {
       Program: {

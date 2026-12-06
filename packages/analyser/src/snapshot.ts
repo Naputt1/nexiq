@@ -31,6 +31,7 @@ const samples = args._[0]
       "gaps",
       "props-dot-dependency",
       "class-components",
+      "file-kind-adversarial",
     ];
 
 export function normalize(data: SnapshotData): SnapshotData {

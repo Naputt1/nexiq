@@ -30,6 +30,7 @@ import { resolvePath } from "./utils/path.ts";
 import { TsConfigManager } from "./tsconfig.ts";
 import { maybeGc } from "./memory.ts";
 import { buildVisitors } from "./analyzer/visitors.ts";
+import { classifyFile } from "./analyzer/fileKind.ts";
 
 const sessionConfig = (workerData || {}) as WorkerSessionConfig;
 const gcState = { n: 0 };
@@ -72,6 +73,7 @@ function analyzeFileInBatch(
 
   const parseStart = performance.now();
   const ast = parseCode(code);
+  const kind = classifyFile(code);
   const parseMs = performance.now() - parseStart;
 
   const extractStart = performance.now();
@@ -88,7 +90,7 @@ function analyzeFileInBatch(
   const traverseMainStart = performance.now();
   traverseFn(
     ast,
-    buildVisitors(componentDB, fileName, {
+    buildVisitors(componentDB, fileName, kind, {
       visitors: usage.visitors,
       flush: collectUsage,
     }),

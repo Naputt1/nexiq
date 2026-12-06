@@ -21,6 +21,7 @@ import { File as AnalyserFile } from "./db/fileDB.ts";
 import type { File } from "@babel/types";
 import { traverseFn } from "./utils/babel.ts";
 import { buildVisitors } from "./analyzer/visitors.ts";
+import { classifyFile } from "./analyzer/fileKind.ts";
 import { createUsageCollector } from "./analyzer/usageCollector.ts";
 import type {
   DeferredResolveTask,
@@ -496,10 +497,11 @@ export class PackageMaster {
     this.componentDB.clearStack();
     const code = fs.readFileSync(resolvePath(this.srcDir, fileName), "utf-8");
     const ast: File = parseCode(code);
+    const kind = classifyFile(code);
 
     const usage = createUsageCollector(this.componentDB, fileName);
 
-    traverseFn(ast, buildVisitors(this.componentDB, fileName, usage));
+    traverseFn(ast, buildVisitors(this.componentDB, fileName, kind, usage));
 
     this.componentDB.clearStack();
 
