@@ -1687,6 +1687,23 @@ export class FileDB {
     return file?.getBlockedVars();
   }
 
+  /**
+   * True when the file on disk still hashes to `hash`. Used by warm discovery
+   * to keep a cached blob for a file whose stat fingerprint moved but whose
+   * content did not (touch, rebuild with identical bytes).
+   */
+  public hasMatchingContent(fileName: string, hash: string) {
+    try {
+      return (
+        getDeterministicId(
+          fs.readFileSync(resolvePath(this.src_dir, fileName)),
+        ) === hash
+      );
+    } catch {
+      return false;
+    }
+  }
+
   public loadBlockedVars(
     fileName: string,
     blockedVars: Record<string, Record<string, ComponentFileVar>>,

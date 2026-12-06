@@ -1041,6 +1041,10 @@ export class ComponentDB {
     this.files.replace(file, data);
   }
 
+  public hasMatchingContent(fileName: string, hash: string) {
+    return this.files.hasMatchingContent(fileName, hash);
+  }
+
   public getBlockedVars(fileName: string) {
     return this.files.getBlockedVars(fileName);
   }

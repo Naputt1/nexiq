@@ -214,6 +214,7 @@ export class SqliteDB extends BaseSqliteDB {
   private insertFileBlobStmt!: Database.Statement;
   private loadFileBlobStmt!: Database.Statement;
   private selectFilePathsStmt!: Database.Statement;
+  private selectFileFingerprintsStmt!: Database.Statement;
   private deleteFileBlobStmt!: Database.Statement;
   private insertFileBlockedVarsStmt!: Database.Statement;
   private loadFileBlockedVarsStmt!: Database.Statement;
@@ -299,6 +300,9 @@ export class SqliteDB extends BaseSqliteDB {
       "SELECT data_json FROM file_blobs WHERE path = ?",
     );
     this.selectFilePathsStmt = this.db.prepare("SELECT path FROM files");
+    this.selectFileFingerprintsStmt = this.db.prepare(
+      "SELECT path, fingerprint, hash FROM files",
+    );
     this.deleteFileBlobStmt = this.db.prepare(
       "DELETE FROM file_blobs WHERE path = ?",
     );
@@ -1305,6 +1309,30 @@ export class SqliteDB extends BaseSqliteDB {
     return (this.selectFilePathsStmt.all() as { path: string }[]).map(
       (row) => row.path,
     );
+  }
+
+  /**
+   * Persisted change stamps (`fingerprint`, content `hash`) per file path, in
+   * one query. The warm discover loop uses these to decide whether a blob
+   * parse is even worth doing: a file whose stat fingerprint moved is queued
+   * for re-analysis, so parsing its stale blob only to discard it wastes the
+   * most expensive step of discover. The hash lets a stat-only change (touch)
+   * keep the cached blob exactly as before.
+   */
+  public getFileCacheStamps(): Map<
+    string,
+    { fingerprint: string; hash: string }
+  > {
+    const rows = this.selectFileFingerprintsStmt.all() as {
+      path: string;
+      fingerprint: string;
+      hash: string;
+    }[];
+    const stamps = new Map<string, { fingerprint: string; hash: string }>();
+    for (const row of rows) {
+      stamps.set(row.path, { fingerprint: row.fingerprint, hash: row.hash });
+    }
+    return stamps;
   }
 
   private processBatch(fileId: number, batch: DBBatch) {

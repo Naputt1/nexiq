@@ -682,6 +682,10 @@ export class PackageMaster {
     let filesFailed = 0;
 
     withPhase(this.onPhase, "discover", () => {
+      // One query beats a blob parse per file: changed files are queued for
+      // re-analysis below, so parsing their stale blob only to discard it is
+      // pure waste. Unchanged files still take the blob fast path.
+      const cachedStamps = this.sqlite?.getFileCacheStamps();
       for (const fullfileName of this.files) {
         const fileNameWithSlash = `/${fullfileName}`;
         let fileCache: ComponentFile | undefined =
@@ -690,9 +694,30 @@ export class PackageMaster {
           // file_blobs/files rows are keyed by the slash-prefixed path that
           // File.path carries; looking up the bare relative name never matched
           // and forced a full re-analysis on every run.
-          fileCache = this.sqlite.getLatestSuccessfulFileResult(
-            fileNameWithSlash,
-          );
+          const stamp = cachedStamps?.get(fileNameWithSlash);
+          let unchanged = true;
+          if (stamp) {
+            const stat = fs.statSync(resolvePath(this.srcDir, fullfileName));
+            const fingerprint = `${stat.size}:${stat.mtimeMs}`;
+            // A moved fingerprint alone does not prove new content (touch,
+            // identical rebuild); keep the cached blob when the hash still
+            // matches, exactly as FileDB.isFileChanged would.
+            unchanged =
+              fingerprint === stamp.fingerprint ||
+              this.componentDB.hasMatchingContent(
+                fileNameWithSlash,
+                stamp.hash,
+              );
+          }
+          if (unchanged) {
+            fileCache = this.sqlite.getLatestSuccessfulFileResult(
+              fileNameWithSlash,
+              // The workspace merge re-reads every cached blob; keep this
+              // parse for that follow-up read. Fresh (cold) blobs are read
+              // once, so they are never remembered.
+              true,
+            );
+          }
         }
 
         const cached = !this.componentDB.addFile(fileNameWithSlash, fileCache);
