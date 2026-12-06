@@ -445,4 +445,169 @@ describe("SqliteDB Recovery", () => {
     expect(rehydrated?.relations).toEqual(relations);
     relDb.close();
   });
+
+  it("prunes analysis_runs older than the last 2 runs with their file rows", () => {
+    const db = new SqliteDB(path.join(tmpDir, "prune.sqlite"));
+    const packageRow = {
+      id: "prune@1.0.0",
+      name: "prune",
+      version: "1.0.0",
+      path: tmpDir,
+    };
+    db.insertPackage(packageRow);
+
+    for (let i = 0; i < 4; i++) {
+      const runId = `run-${i}`;
+      const startedAt = new Date(Date.UTC(2024, 0, 1, i)).toISOString();
+      db.beginRun({
+        id: runId,
+        package_id: packageRow.id,
+        src_dir: tmpDir,
+        status: "running",
+        started_at: startedAt,
+      });
+      db.markFileStatus({
+        id: `${runId}:file`,
+        run_id: runId,
+        package_id: packageRow.id,
+        file_path: "/file.ts",
+        status: "resolved",
+        started_at: startedAt,
+        finished_at: startedAt,
+      });
+      db.recordFileAnalysisError({
+        id: `${runId}:error`,
+        run_id: runId,
+        package_id: packageRow.id,
+        file_path: "/file.ts",
+        stage: "parse",
+        error_code: null,
+        message: "boom",
+        line: null,
+        column: null,
+        stack: null,
+        parser: null,
+        file_hash: null,
+        fingerprint: null,
+      });
+    }
+
+    const runIds = (
+      db.db
+        .prepare("SELECT id FROM analysis_runs ORDER BY started_at")
+        .all() as { id: string }[]
+    ).map((row) => row.id);
+    expect(runIds).toEqual(["run-2", "run-3"]);
+
+    const statusRunIds = (
+      db.db
+        .prepare("SELECT run_id FROM file_run_status ORDER BY run_id")
+        .all() as { run_id: string }[]
+    ).map((row) => row.run_id);
+    expect(statusRunIds).toEqual(["run-2", "run-3"]);
+
+    const errorRunIds = (
+      db.db
+        .prepare("SELECT run_id FROM file_analysis_errors ORDER BY run_id")
+        .all() as { run_id: string }[]
+    ).map((row) => row.run_id);
+    expect(errorRunIds).toEqual(["run-2", "run-3"]);
+
+    db.close();
+  });
+
+  it("keeps file results readable after older runs are pruned", () => {
+    const file = new AnalyserFile();
+    file.load(
+      {
+        path: "/survivor.ts",
+        fingerPrint: "1:1",
+        hash: "survivor-hash",
+        package_id: undefined,
+        import: {},
+        export: {},
+        starExports: [],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations: [
+          {
+            from_id: "a",
+            to_id: "b",
+            kind: "usage-read",
+            line: 1,
+            column: 1,
+            data_json: null,
+          },
+        ],
+      },
+      true,
+    );
+
+    const db = new SqliteDB(path.join(tmpDir, "prune-read.sqlite"));
+    for (let i = 0; i < 4; i++) {
+      db.beginRun({
+        id: `run-${i}`,
+        package_id: null,
+        src_dir: tmpDir,
+        status: "running",
+        started_at: new Date(Date.UTC(2024, 0, 1, i)).toISOString(),
+      });
+    }
+    db.saveFileResultsBatch([file], "run-3");
+
+    // Runs before run-2 are gone, but file data is keyed from files/blobs.
+    const loaded = db.loadFileResults("/survivor.ts");
+    expect(loaded?.path).toBe("/survivor.ts");
+    expect(loaded?.relations).toEqual([
+      {
+        from_id: "a",
+        to_id: "b",
+        kind: "usage-read",
+        line: 1,
+        column: 1,
+        data_json: null,
+      },
+    ]);
+    expect(db.getLatestSuccessfulFileResult("/survivor.ts")?.hash).toBe(
+      "survivor-hash",
+    );
+    db.close();
+  });
+
+  it("does not prune when fewer than 2 runs exist", () => {
+    const db = new SqliteDB(path.join(tmpDir, "prune-noop.sqlite"));
+    db.beginRun({
+      id: "run-0",
+      package_id: null,
+      src_dir: tmpDir,
+      status: "running",
+      started_at: new Date(Date.UTC(2024, 0, 1)).toISOString(),
+    });
+    db.markFileStatus({
+      id: "run-0:file",
+      run_id: "run-0",
+      package_id: null,
+      file_path: "/file.ts",
+      status: "resolved",
+      started_at: new Date().toISOString(),
+    });
+    db.beginRun({
+      id: "run-1",
+      package_id: null,
+      src_dir: tmpDir,
+      status: "running",
+      started_at: new Date(Date.UTC(2024, 0, 1, 1)).toISOString(),
+    });
+
+    expect(
+      db.db.prepare("SELECT COUNT(*) AS count FROM analysis_runs").get(),
+    ).toEqual({ count: 2 });
+    expect(
+      db.db
+        .prepare("SELECT COUNT(*) AS count FROM file_run_status WHERE run_id = ?")
+        .get("run-0"),
+    ).toEqual({ count: 1 });
+    db.close();
+  });
 });
