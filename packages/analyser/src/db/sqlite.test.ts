@@ -293,4 +293,82 @@ describe("SqliteDB Recovery", () => {
 
     db.close();
   });
+
+  it("persists and restores blocked variables alongside the file blob", async () => {
+    const srcDir = path.join(tmpDir, "src");
+    fs.mkdirSync(srcDir);
+    fs.writeFileSync(
+      path.join(srcDir, "App.tsx"),
+      [
+        "export const App = () => {",
+        "  if (true) {",
+        "    const renderLabel = () => <span>label</span>;",
+        "    return <div>{renderLabel()}</div>;",
+        "  }",
+        "  return null;",
+        "};",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ name: "blocked-roundtrip" }),
+    );
+
+    await analyzeProject(tmpDir, { sqlitePath: dbPath, fileWorkerThreads: 1 });
+
+    const sourceDb = new SqliteDB(dbPath, { readonly: true });
+    const fileData = sourceDb.loadFileResults("/src/App.tsx");
+    const blockedVars = sourceDb.loadBlockedVarsForFile("/src/App.tsx");
+    sourceDb.close();
+    expect(fileData).toBeDefined();
+    expect(Object.keys(blockedVars ?? {}).length).toBeGreaterThan(0);
+
+    // Rehydrate exactly like a warm cache hit, then persist through a second
+    // DB: the blocked-vars payload must survive the round trip unchanged.
+    const file = new AnalyserFile();
+    file.load(fileData!, true);
+    file.loadBlockedVars(blockedVars!);
+    // The package FK exists only in the source DB; drop it for the round trip.
+    file.package_id = undefined;
+
+    const roundTripDb = new SqliteDB(path.join(tmpDir, "roundtrip.sqlite"));
+    roundTripDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("run-roundtrip", tmpDir, "running", new Date().toISOString());
+    roundTripDb.saveFileResultsBatch([file], "run-roundtrip");
+    expect(roundTripDb.loadBlockedVarsForFile("/src/App.tsx")).toEqual(
+      blockedVars,
+    );
+    roundTripDb.close();
+
+    // A file without blocked variables must clear any stale row.
+    const plain = new AnalyserFile();
+    plain.load(
+      {
+        path: "/plain.ts",
+        fingerPrint: "1:1",
+        hash: "plain-hash",
+        package_id: undefined,
+        import: {},
+        export: {},
+        starExports: [],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations: [],
+      },
+      true,
+    );
+    const plainDb = new SqliteDB(path.join(tmpDir, "plain.sqlite"));
+    plainDb.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("run-plain", tmpDir, "running", new Date().toISOString());
+    plainDb.saveFileResultsBatch([plain], "run-plain");
+    expect(plainDb.loadBlockedVarsForFile("/plain.ts")).toBeUndefined();
+    plainDb.close();
+  });
 });

@@ -1037,6 +1037,10 @@ export class ComponentDB {
     return this.files.add(file, cache);
   }
 
+  public replaceFile(file: string, data: ComponentFile) {
+    this.files.replace(file, data);
+  }
+
   public getBlockedVars(fileName: string) {
     return this.files.getBlockedVars(fileName);
   }

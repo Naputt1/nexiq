@@ -130,6 +130,9 @@ export class SqliteDB extends BaseSqliteDB {
   private loadFileBlobStmt!: Database.Statement;
   private selectFilePathsStmt!: Database.Statement;
   private deleteFileBlobStmt!: Database.Statement;
+  private insertFileBlockedVarsStmt!: Database.Statement;
+  private loadFileBlockedVarsStmt!: Database.Statement;
+  private deleteFileBlockedVarsStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
 
   private initStatements() {
@@ -214,6 +217,15 @@ export class SqliteDB extends BaseSqliteDB {
     this.deleteFileBlobStmt = this.db.prepare(
       "DELETE FROM file_blobs WHERE path = ?",
     );
+    this.insertFileBlockedVarsStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO file_blocked_vars (path, data_json) VALUES (?, ?)",
+    );
+    this.loadFileBlockedVarsStmt = this.db.prepare(
+      "SELECT data_json FROM file_blocked_vars WHERE path = ?",
+    );
+    this.deleteFileBlockedVarsStmt = this.db.prepare(
+      "DELETE FROM file_blocked_vars WHERE path = ?",
+    );
 
     this.saveFileResultsTransaction = this.db.transaction(
       (data: FileResultWithPackage | File) => {
@@ -265,6 +277,20 @@ export class SqliteDB extends BaseSqliteDB {
     const dataJson =
       data instanceof File ? JSON.stringify(file.getData()) : JSON.stringify(data);
     this.insertFileBlobStmt.run(file.path, dataJson);
+
+    // Block-scoped variables are not part of getData()'s var tree (Scope
+    // serialization only covers root and function-nested variables). Persist
+    // them alongside the blob so warm-cache rehydration restores the live
+    // tree exactly; an empty payload clears any stale row for the file.
+    const blockedVars = file.getBlockedVars();
+    if (Object.keys(blockedVars).length > 0) {
+      this.insertFileBlockedVarsStmt.run(
+        file.path,
+        JSON.stringify(blockedVars),
+      );
+    } else {
+      this.deleteFileBlockedVarsStmt.run(file.path);
+    }
   }
 
   private initSchema() {
@@ -273,7 +299,7 @@ export class SqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 9;
+    const targetVersion = 10;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -286,6 +312,7 @@ export class SqliteDB extends BaseSqliteDB {
         DROP TABLE IF EXISTS entities;
         DROP TABLE IF EXISTS files;
         DROP TABLE IF EXISTS file_blobs;
+        DROP TABLE IF EXISTS file_blocked_vars;
         DROP TABLE IF EXISTS package_dependencies;
         DROP TABLE IF EXISTS packages;
         DROP TABLE IF EXISTS resolve_errors;
@@ -341,6 +368,16 @@ export class SqliteDB extends BaseSqliteDB {
       -- blob serves the workspace merge stream (Commit C of the memory
       -- architecture plan) and file-cache rehydration.
       CREATE TABLE IF NOT EXISTS file_blobs (
+        path TEXT PRIMARY KEY,
+        data_json TEXT NOT NULL
+      );
+
+      -- Block-scoped variables: Scope serialization only covers root and
+      -- function-nested variables, so the blob alone cannot restore them.
+      -- This table holds the exact getBlockedVars() payloads loadBlockedVars()
+      -- consumes, separate from the blob so rehydrated ComponentFile objects
+      -- (which flow into graph output) never carry traversal-internal state.
+      CREATE TABLE IF NOT EXISTS file_blocked_vars (
         path TEXT PRIMARY KEY,
         data_json TEXT NOT NULL
       );
@@ -612,6 +649,25 @@ export class SqliteDB extends BaseSqliteDB {
     return this.loadFileResults(filePath);
   }
 
+  /**
+   * Restores the persisted getBlockedVars() payload for a file, or undefined
+   * when the file has none. Warm cache hits feed this into
+   * ComponentDB.loadBlockedVars so the rehydrated live tree matches the
+   * traversal-built one (the blob's var tree excludes block-scoped variables).
+   */
+  public loadBlockedVarsForFile(
+    filePath: string,
+  ): Record<string, Record<string, ComponentFileVar>> | undefined {
+    const row = this.loadFileBlockedVarsStmt.get(filePath) as
+      | { data_json: string }
+      | undefined;
+    if (!row?.data_json) return undefined;
+    return JSON.parse(row.data_json) as Record<
+      string,
+      Record<string, ComponentFileVar>
+    >;
+  }
+
   public getFileErrorsForRun(runId: string, filePath?: string) {
     const sql = filePath
       ? "SELECT * FROM file_analysis_errors WHERE run_id = ? AND file_path = ?"
@@ -745,6 +801,7 @@ export class SqliteDB extends BaseSqliteDB {
       this.db.prepare("DELETE FROM files WHERE id = ?").run(file.id);
     }
     this.deleteFileBlobStmt.run(filePath);
+    this.deleteFileBlockedVarsStmt.run(filePath);
   }
 
   /**
@@ -768,6 +825,7 @@ export class SqliteDB extends BaseSqliteDB {
       purge(stale);
       for (const stalePath of stale) {
         this.deleteFileBlobStmt.run(stalePath);
+        this.deleteFileBlockedVarsStmt.run(stalePath);
       }
     }
   }

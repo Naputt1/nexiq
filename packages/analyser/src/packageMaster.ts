@@ -709,7 +709,7 @@ export class PackageMaster {
     if (message.type === "file_success") {
       const result = message.result;
       const reconstructStart = performance.now();
-      this.componentDB.addFile(filePath, result);
+      this.componentDB.replaceFile(filePath, result);
       if (message.blockedVars) {
         this.componentDB.loadBlockedVars(filePath, message.blockedVars);
       }
@@ -766,10 +766,26 @@ export class PackageMaster {
         let fileCache: ComponentFile | undefined =
           this.cacheData?.files?.[fileNameWithSlash];
         if (!fileCache && this.sqlite) {
-          fileCache = this.sqlite.getLatestSuccessfulFileResult(fullfileName);
+          // file_blobs/files rows are keyed by the slash-prefixed path that
+          // File.path carries; looking up the bare relative name never matched
+          // and forced a full re-analysis on every run.
+          fileCache = this.sqlite.getLatestSuccessfulFileResult(
+            fileNameWithSlash,
+          );
         }
 
-        if (!this.componentDB.addFile(fileNameWithSlash, fileCache)) {
+        const cached = !this.componentDB.addFile(fileNameWithSlash, fileCache);
+        if (cached && this.sqlite) {
+          // Block-scoped variables are not part of the serialized var tree;
+          // restore them so a warm run's live tree matches a cold traversal.
+          const blockedVars = this.sqlite.loadBlockedVarsForFile(
+            fileNameWithSlash,
+          );
+          if (blockedVars) {
+            this.componentDB.loadBlockedVars(fileNameWithSlash, blockedVars);
+          }
+        }
+        if (cached) {
           continue;
         }
 
@@ -929,7 +945,7 @@ export class PackageMaster {
           // output identical to the worker path, which already round-trips.
           const fileData = result.getData();
           const blockedVars = result.getBlockedVars();
-          this.componentDB.addFile(filePath, fileData);
+          this.componentDB.replaceFile(filePath, fileData);
           this.componentDB.loadBlockedVars(filePath, blockedVars);
 
           const file = this.componentDB.getFile(filePath);
