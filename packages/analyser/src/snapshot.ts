@@ -32,6 +32,7 @@ const samples = args._[0]
       "props-dot-dependency",
       "class-components",
       "file-kind-adversarial",
+      "dynamic-import",
     ];
 
 export function normalize(data: SnapshotData): SnapshotData {

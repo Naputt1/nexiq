@@ -1574,6 +1574,23 @@ export class ComponentDB {
     );
   }
 
+  /**
+   * Resolve a dynamic `import()` specifier to a project file. Only relative
+   * specifiers are considered: a bare or external package name is left alone
+   * rather than guessed into a bogus project path. The result must exist on
+   * disk (as an exact file, known extension, or directory index), which keeps
+   * the relation pointed at a module the analyser can actually see.
+   */
+  public resolveDynamicImportTarget(
+    name: string,
+    fileName: string,
+  ): string | undefined {
+    if (!name.startsWith(".")) return undefined;
+    const resolved = this.getImportFileName(name, fileName);
+    if (!resolved.startsWith("/") || resolved === name) return undefined;
+    return this.projectPathExists(resolved) ? resolved : undefined;
+  }
+
   public getImportFileName(name: string, fileName: string) {
     const cacheKey = `${name}\u0001${path.dirname(fileName)}\u0001${
       this.tsConfigManager?.getAllowImportingTsExtensions(fileName) ?? false

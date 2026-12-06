@@ -124,9 +124,12 @@ function seedFixture(
   }
 
   // An alias symbol on the same entity: name resolution must collapse it.
-  db.prepare(
-    "INSERT INTO symbols (id, entity_id, scope_id, name) VALUES (?, ?, ?, ?)",
-  ).run("sym-button-alt", "ent-button", scopeIds.get("/src/Button.tsx")!, "Button");
+  const buttonScope = scopeIds.get("/src/Button.tsx");
+  if (buttonScope) {
+    db.prepare(
+      "INSERT INTO symbols (id, entity_id, scope_id, name) VALUES (?, ?, ?, ?)",
+    ).run("sym-button-alt", "ent-button", buttonScope, "Button");
+  }
 
   for (const rel of relations) {
     const from = entityIds.get(rel.from);
@@ -189,6 +192,7 @@ const OPTIONS: ChangeImpactOptions = {
     "import",
     "dependency",
     "re-export",
+    "dynamic-import",
     "usage-read",
     "usage-call",
     "usage-write",
@@ -344,6 +348,73 @@ describe("changeImpact", () => {
       ["CycleB", "sym-cycle-b"],
     ]);
     expect(result.affected[0]!.distance).toBe(1);
+  });
+
+  it("follows dynamic-import relations into loaded files", () => {
+    const dynamicDbPath = path.join(tmpRoot, "dynamic.sqlite");
+    seedFixture(
+      dynamicDbPath,
+      [
+        { entityId: "ent-lazy", symbolId: "sym-lazy", name: "Lazy", kind: "component", file: "/src/Lazy.tsx" },
+        { entityId: "ent-app", symbolId: "sym-app", name: "App", kind: "component", file: "/src/App.tsx" },
+        { entityId: "ent-layout", symbolId: "sym-layout", name: "Layout", kind: "component", file: "/src/Layout.tsx" },
+      ],
+      [{ from: "Layout", to: "App", kind: "render" }],
+    );
+    const writer = new Database(dynamicDbPath);
+    const insert = writer.prepare(
+      `INSERT INTO relations (file_id, from_id, to_id, kind, line, "column")
+       VALUES (NULL, ?, ?, 'dynamic-import', 1, 1)`,
+    );
+    // Entity-owned import and a module-scope import of the same file.
+    insert.run("ent-app", "/src/Lazy.tsx");
+    insert.run("scope:module:/src/Loader.ts", "/src/Lazy.tsx");
+    writer.close();
+
+    const dynamicSource: ImpactSource = {
+      db: new Database(dynamicDbPath, { readonly: true }),
+      dbPath: dynamicDbPath,
+      mapFile: (file) => file,
+    };
+    const seed = resolveSeed([dynamicSource], "Lazy");
+    const result = computeChangeImpact([dynamicSource], seed, OPTIONS);
+    dynamicSource.db.close();
+
+    expect(result.affected).toEqual([
+      expect.objectContaining({
+        name: "App",
+        kind: "component",
+        file: "/src/App.tsx",
+        distance: 1,
+        via: "dynamic-import",
+      }),
+      expect.objectContaining({
+        name: "/src/Loader.ts",
+        kind: "module",
+        file: "/src/Loader.ts",
+        distance: 1,
+        via: "dynamic-import",
+      }),
+      expect.objectContaining({
+        name: "Layout",
+        distance: 2,
+        via: "dynamic-import<-render",
+      }),
+    ]);
+
+    const withoutDynamic = computeChangeImpact(
+      [
+        {
+          db: new Database(dynamicDbPath, { readonly: true }),
+          dbPath: dynamicDbPath,
+          mapFile: (file) => file,
+        },
+      ],
+      seed,
+      { ...OPTIONS, kinds: ["render"] },
+    );
+    expect(withoutDynamic.affected).toEqual([]);
+    expect(withoutDynamic.partialReason).toContain("No incoming relations");
   });
 
   it("groups affected files by max distance", () => {

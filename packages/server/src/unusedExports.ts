@@ -6,9 +6,10 @@ import { isTestFile } from "./testFile.js";
 
 /**
  * `find_unused_exports` core. Conservative, candidate-based: an export is only
- * reported when the graph holds no evidence of a consumer. The graph does not
- * model dynamic `import()` targets or aliased default imports, so every result
- * is `completeness: "partial"` by construction.
+ * reported when the graph holds no evidence of a consumer. Dynamic `import()`
+ * targets are read from `dynamic-import` relations and suppressed as
+ * candidates, but aliased default imports and runtime lookups are still
+ * invisible, so every result is `completeness: "partial"` by construction.
  */
 
 export type UnusedExportConfidence = "high" | "medium" | "low";
@@ -184,6 +185,23 @@ function buildEvidenceReader(source: UnusedExportSource) {
     statement.get(evidenceId, evidenceId) as EntityEvidence;
 }
 
+/**
+ * Files named by a dynamic `import()` anywhere in this DB. A dynamic import has
+ * no static binding, so every export of the target file is treated as possibly
+ * consumed rather than reported unused.
+ */
+function buildDynamicImportTargetReader(source: UnusedExportSource) {
+  const statement = source.db.prepare(
+    "SELECT DISTINCT to_id FROM relations WHERE kind = 'dynamic-import'",
+  );
+  return (): Set<string> => {
+    const rows = statement.all() as Array<{ to_id: string }>;
+    return new Set(
+      rows.map((row) => normalizePath(source.mapFile(row.to_id))),
+    );
+  };
+}
+
 function buildBarrelReader(source: UnusedExportSource) {
   const statement = source.db.prepare(
     `
@@ -296,6 +314,7 @@ export function findUnusedExportCandidates(
     UnusedExportSource,
     ReturnType<typeof buildBarrelReader>
   >();
+  const dynamicImportTargets = new Map<UnusedExportSource, Set<string>>();
   const fileStats = new Map<
     string,
     { file: string; packageName: string; total: number; unused: number; exports: string[] }
@@ -361,6 +380,18 @@ export function findUnusedExportCandidates(
 
     if (used) continue;
 
+    // A dynamic import resolves to a file, not a named export; suppress any
+    // candidate whose declaration file is one of those targets.
+    let dynamicTargets = dynamicImportTargets.get(group.source);
+    if (!dynamicTargets) {
+      dynamicTargets = buildDynamicImportTargetReader(group.source)();
+      dynamicImportTargets.set(group.source, dynamicTargets);
+    }
+    const dynamicallyImported = sortedRows.some((row) =>
+      dynamicTargets.has(rowFile(group.source, row)),
+    );
+    if (dynamicallyImported) continue;
+
     const excluded =
       isTestFile(repFile) ||
       (options.exclude ?? []).some((glob) => matchesGlob(repFile, glob));
@@ -423,7 +454,7 @@ export function findUnusedExportCandidates(
     ? ` Showing ${limit} of ${total} candidates; raise limit for the rest.`
     : "";
   const partialReason =
-    "Unused-export detection is candidate-based: dynamic import() targets and aliased default imports are not modelled, so verify each candidate with grep_search before deleting." +
+    "Unused-export detection is candidate-based: dynamic import() targets are read from graph relations and suppressed, but aliased default imports and runtime/string-based lookups are not modelled, so verify each candidate with grep_search before deleting." +
     truncatedNote;
 
   return {

@@ -182,6 +182,34 @@ describe("findUnusedExportCandidates", () => {
     });
   });
 
+  it("suppresses exports of a dynamically imported file", () => {
+    const result = run({
+      files: [
+        {
+          path: "/src/lazy.ts",
+          exports: [{ name: "Lazy", kind: "component" }],
+        },
+        {
+          path: "/src/plus.ts",
+          exports: [{ name: "Plus", kind: "component" }],
+        },
+      ],
+      relations: [
+        {
+          filePath: "/src/App.ts",
+          from: "scope:module:/src/App.ts",
+          to: "/src/lazy.ts",
+          kind: "dynamic-import",
+        },
+      ],
+    });
+
+    expect(result.candidates.map((candidate) => candidate.exportName)).toEqual([
+      "Plus",
+    ]);
+    expect(result.partialReason).toContain("dynamic import() targets");
+  });
+
   it("treats a usage displayLabel as evidence of a consumer", () => {
     const result = run({
       files: [{ path: "/src/used.ts", exports: [{ name: "UsedFn" }] }],

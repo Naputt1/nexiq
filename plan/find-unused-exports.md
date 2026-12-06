@@ -6,8 +6,9 @@ Status: implemented, verification pending.
 
 - **Candidate-based, never a verdict.** Every result is `completeness: "partial"`
   and the description tells the agent to cross-check with `grep_search` before
-  deleting. The DB does not model dynamic `import()` targets or aliased default
-  imports, so absence of evidence is not proof of no consumer.
+  deleting. The DB does not model aliased default imports, but dynamic
+  `import()` targets are read from `dynamic-import` relations and suppressed,
+  so absence of evidence is still not proof of no consumer.
 - **Usage means any graph evidence.** An export is treated as used when:
   1. a `usage-read` / `usage-call` / `usage-render-call` / `usage-write`
      relation carries the export name in `data_json.displayLabel` (the analyser
@@ -59,8 +60,5 @@ Status: implemented, verification pending.
 
 ## Known follow-ups (not in this slice)
 
-- Dynamic `import()` targets are not persisted, so candidates cannot be
-  suppressed from them; `low` confidence only covers defaults. Persisting
-  dynamic-import edges in the analyser would remove this caveat.
 - Aliased default imports (`import { default as X }`) are not tied back to the
   declaration name; default exports therefore never reach `high`.

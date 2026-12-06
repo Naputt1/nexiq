@@ -13,6 +13,7 @@ import ArrowFunctionExpression from "./arrowFunctionExpression.ts";
 import FunctionExpression from "./functionExpression.ts";
 import JSXElement from "./JSXElement.ts";
 import CallExpression from "./callExpression.ts";
+import DynamicImport from "./dynamicImport.ts";
 import ReturnStatement from "./returnStatement.ts";
 import TSInterfaceDeclaration from "./type/TSInterfaceDeclaration.ts";
 import TSTypeAliasDeclaration from "./type/TSTypeAliasDeclaration.ts";
@@ -76,6 +77,7 @@ export function buildVisitors(
       TSNamespaceExportDeclaration: TSNamespaceExportDeclaration(componentDB, fileName),
       TSDeclareMethod: TSDeclareMethod(componentDB, fileName),
       AssignmentExpression: AssignmentExpression(componentDB, fileName),
+      Import: DynamicImport(componentDB, fileName),
       ...BlockScope(componentDB, fileName),
     },
     mayReact ? MemberExpression(componentDB, fileName) : {},

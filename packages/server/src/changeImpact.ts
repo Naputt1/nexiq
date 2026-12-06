@@ -5,13 +5,15 @@ import { isTestFile as isTestFilePath } from "./testFile.js";
 /**
  * Relation kinds traversed by `get_change_impact` by default. `parent-child`
  * is structural (scope nesting), not a dependency, so it never reveals what a
- * change breaks.
+ * change breaks. `dynamic-import` points at a file rather than a symbol; the
+ * traversal matches it against the file each frontier entity lives in.
  */
 export const DEFAULT_IMPACT_KINDS = [
   "render",
   "import",
   "dependency",
   "re-export",
+  "dynamic-import",
   "usage-read",
   "usage-call",
   "usage-write",
@@ -47,7 +49,10 @@ export interface ChangeImpactSeed {
   symbolId: string;
   name: string;
   kind: string;
+  /** Workspace-relative path, for display and callers. */
   file: string;
+  /** Path as stored in the owning DB; used to match dynamic-import targets. */
+  sourceFile: string;
   line: number | null;
   column: number | null;
 }
@@ -116,12 +121,12 @@ interface RelationRow {
   kind: string;
   line: number | null;
   column: number | null;
-  entity_id: string;
-  entity_name: string;
-  entity_kind: string;
+  entity_id: string | null;
+  entity_name: string | null;
+  entity_kind: string | null;
   symbol_id: string | null;
   symbol_name: string | null;
-  file: string;
+  file: string | null;
 }
 
 const SYMBOL_SELECT = `
@@ -241,6 +246,7 @@ export function resolveChangeImpactSeed(
       name: only.row.name,
       kind: only.row.kind,
       file: sources[only.index]!.mapFile(only.row.file),
+      sourceFile: only.row.file,
       line: only.row.line,
       column: only.row.column,
     },
@@ -251,6 +257,14 @@ interface FrontierEntry {
   sourceIndex: number;
   entityId: string;
   via: string;
+  /** Raw DB file path of the entity; a dynamic-import target matches this. */
+  file?: string;
+}
+
+/** Fallback display metadata for a file-scope owner (`scope:module:<path>`). */
+function moduleScopeFile(fromId: string): string | null {
+  const prefix = "scope:module:";
+  return fromId.startsWith(prefix) ? fromId.slice(prefix.length) : null;
 }
 
 function collectIncoming(
@@ -260,56 +274,101 @@ function collectIncoming(
 ): Array<{ entry: FrontierEntry; row: RelationRow }> {
   const results: Array<{ entry: FrontierEntry; row: RelationRow }> = [];
   const kindPlaceholders = kinds.map(() => "?").join(",");
+  const followDynamicImports = kinds.includes("dynamic-import");
 
-  const bySource = new Map<number, string[]>();
+  const bySource = new Map<
+    number,
+    { ids: string[]; files: string[] }
+  >();
   for (const entry of frontier) {
-    const ids = bySource.get(entry.sourceIndex) ?? [];
-    ids.push(entry.entityId);
-    bySource.set(entry.sourceIndex, ids);
+    const bucket = bySource.get(entry.sourceIndex) ?? { ids: [], files: [] };
+    bucket.ids.push(entry.entityId);
+    if (followDynamicImports && entry.file) bucket.files.push(entry.file);
+    bySource.set(entry.sourceIndex, bucket);
   }
 
-  for (const [sourceIndex, rawIds] of bySource) {
+  for (const [sourceIndex, raw] of bySource) {
     const source = sources[sourceIndex]!;
-    const ids = Array.from(new Set(rawIds));
+    const ids = Array.from(new Set(raw.ids));
+    const files = Array.from(new Set(raw.files));
 
+    // `relations.file_id` is the importer's file, so a module-scope owner
+    // (`scope:module:<path>`) still gets a file even without an entity row.
+    const select = `
+      SELECT r.from_id, r.to_id, r.kind,
+             NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
+             e.id AS entity_id, e.name AS entity_name, e.kind AS entity_kind,
+             s.id AS symbol_id, s.name AS symbol_name,
+             COALESCE(f.path, rf.path) AS file
+      FROM relations r
+      LEFT JOIN entities e ON r.from_id = e.id
+      LEFT JOIN scopes sc ON e.scope_id = sc.id
+      LEFT JOIN files f ON sc.file_id = f.id
+      LEFT JOIN symbols s ON s.entity_id = e.id
+      LEFT JOIN files rf ON r.file_id = rf.id
+    `;
+
+    const rows: RelationRow[] = [];
     for (const idChunk of chunk(ids, ID_CHUNK)) {
       const placeholders = idChunk.map(() => "?").join(",");
-      const rows = source.db
-        .prepare(
-          `
-          SELECT r.from_id, r.to_id, r.kind,
-                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                 e.id AS entity_id, e.name AS entity_name, e.kind AS entity_kind,
-                 s.id AS symbol_id, s.name AS symbol_name,
-                 f.path AS file
-          FROM relations r
-          JOIN entities e ON r.from_id = e.id
-          JOIN scopes sc ON e.scope_id = sc.id
-          JOIN files f ON sc.file_id = f.id
-          LEFT JOIN symbols s ON s.entity_id = e.id
-          WHERE r.to_id IN (${placeholders})
-            AND r.kind IN (${kindPlaceholders})
-          ORDER BY r.kind, f.path, s.name
-        `,
-        )
-        .all(...idChunk, ...kinds) as RelationRow[];
-
-      const parents = new Map(
-        frontier
-          .filter((entry) => entry.sourceIndex === sourceIndex)
-          .map((entry) => [entry.entityId, entry] as const),
+      rows.push(
+        ...(source.db
+          .prepare(
+            `${select}
+             WHERE r.to_id IN (${placeholders})
+               AND r.kind IN (${kindPlaceholders})
+             ORDER BY r.kind, file, s.name`,
+          )
+          .all(...idChunk, ...kinds) as RelationRow[]),
       );
-      for (const row of rows) {
-        const parent = parents.get(row.to_id)!;
-        results.push({
-          entry: {
-            sourceIndex,
-            entityId: row.from_id,
-            via: parent.via ? `${parent.via}<-${row.kind}` : row.kind,
-          },
-          row,
-        });
+    }
+    for (const fileChunk of chunk(files, ID_CHUNK)) {
+      const placeholders = fileChunk.map(() => "?").join(",");
+      rows.push(
+        ...(source.db
+          .prepare(
+            `${select}
+             WHERE r.kind = 'dynamic-import'
+               AND r.to_id IN (${placeholders})
+             ORDER BY r.kind, file, s.name`,
+          )
+          .all(...fileChunk) as RelationRow[]),
+      );
+    }
+
+    const parentsById = new Map<string, FrontierEntry>();
+    const parentsByFile = new Map<string, FrontierEntry>();
+    for (const entry of frontier) {
+      if (entry.sourceIndex !== sourceIndex) continue;
+      parentsById.set(entry.entityId, entry);
+      if (entry.file && !parentsByFile.has(entry.file)) {
+        parentsByFile.set(entry.file, entry);
       }
+    }
+
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const key = `${row.from_id}\u0000${row.to_id}\u0000${row.kind}\u0000${
+        row.line ?? ""
+      }\u0000${row.column ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      const parent =
+        parentsById.get(row.to_id) ??
+        (row.kind === "dynamic-import"
+          ? parentsByFile.get(row.to_id)
+          : undefined);
+      if (!parent) continue;
+      results.push({
+        entry: {
+          sourceIndex,
+          entityId: row.from_id,
+          via: parent.via ? `${parent.via}<-${row.kind}` : row.kind,
+          ...(row.file ? { file: row.file } : {}),
+        },
+        row,
+      });
     }
   }
   return results;
@@ -410,7 +469,14 @@ export function computeChangeImpact(
 
   let frontier: FrontierEntry[] =
     options.kinds.length > 0
-      ? [{ sourceIndex: seed.sourceIndex, entityId: seed.entityId, via: "" }]
+      ? [
+          {
+            sourceIndex: seed.sourceIndex,
+            entityId: seed.entityId,
+            via: "",
+            file: seed.sourceFile,
+          },
+        ]
       : [];
   let depthReached = 0;
 
@@ -423,20 +489,22 @@ export function computeChangeImpact(
       if (visited.has(key)) continue;
       visited.add(key);
 
+      const moduleFile = moduleScopeFile(row.from_id);
+      const file = row.file ?? moduleFile;
+      if (file === null) continue;
+
       // Tests are pruned (not just hidden): their dependents are tests too, so
       // walking through them only burns the depth budget.
-      if (!options.includeTests && isTestFilePath(row.file)) continue;
+      if (!options.includeTests && isTestFilePath(file)) continue;
 
-      const entitySymbolId = row.symbol_id ?? row.entity_id;
-      const entryDistance = depth;
       affected.push({
-        symbolId: entitySymbolId,
-        name: row.symbol_name ?? row.entity_name,
-        kind: row.entity_kind,
-        file: sources[entry.sourceIndex]!.mapFile(row.file),
+        symbolId: row.symbol_id ?? row.entity_id ?? row.from_id,
+        name: row.symbol_name ?? row.entity_name ?? moduleFile ?? row.from_id,
+        kind: row.entity_kind ?? (moduleFile ? "module" : "unknown"),
+        file: sources[entry.sourceIndex]!.mapFile(file),
         line: row.line,
         column: row.column,
-        distance: entryDistance,
+        distance: depth,
         via: entry.via,
       });
       next.push(entry);
@@ -477,9 +545,10 @@ export function computeChangeImpact(
     ? `Result truncated at limit ${options.limit}; `
     : "";
   const partialReason =
-    `${truncation}${reach}, but dynamic imports, HOCs, and string-based ` +
-    `references cannot be ruled out, so this impact set may be incomplete. ` +
-    `Verify with grep_search when the answer looks insufficient.`;
+    `${truncation}${reach} (dynamic imports are followed through their target ` +
+    `files), but HOCs and string-based references cannot be ruled out, so this ` +
+    `impact set may be incomplete. Verify with grep_search when the answer ` +
+    `looks insufficient.`;
 
   return {
     seed: { ...seed, distance: 0, via: "" },

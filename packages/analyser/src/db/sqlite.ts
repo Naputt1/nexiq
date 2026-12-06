@@ -434,9 +434,10 @@ export class SqliteDB extends BaseSqliteDB {
     const currentVersion = versionRow.user_version;
     // v11 stores exports.export_kind so the row fallback no longer has to force
     // "value". v12 fixes relations file_id/data_json corruption and NULL-in-PK
-    // duplicate rows. Package DBs are rebuildable caches: an older DB is
-    // dropped and the package is re-analyzed once.
-    const targetVersion = 12;
+    // duplicate rows. v13 adds dynamic-import relations, so cached graphs must
+    // be rebuilt to persist them. Package DBs are rebuildable caches: an older
+    // DB is dropped and the package is re-analyzed once.
+    const targetVersion = 13;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes

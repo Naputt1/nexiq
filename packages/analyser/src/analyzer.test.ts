@@ -24,6 +24,7 @@ describe("analyser snapshots", () => {
     "class-components",
     "gaps",
     "file-kind-adversarial",
+    "dynamic-import",
   ];
 
   projects.forEach((projectName) => {
