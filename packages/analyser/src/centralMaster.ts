@@ -17,6 +17,7 @@ import { getFiles, getViteConfig } from "./analyzer/utils.ts";
 import { glob } from "glob";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
+import type { CrossPackageImportRelation } from "./db/sqlite.ts";
 import { planWorkers } from "./memory.ts";
 import { PackageMaster } from "./packageMaster.ts";
 import { writeGraphJson } from "./stream-output.ts";
@@ -385,6 +386,8 @@ function matchesSubpath(filePath: string, subpath?: string) {
   const normalizedFile = stripExtension(filePath.replace(/^\//, ""));
   const normalizedSubpath = stripExtension(subpath.replace(/^\//, ""));
   return (
+    normalizedFile === normalizedSubpath ||
+    normalizedFile === `${normalizedSubpath}/index` ||
     normalizedFile.endsWith(`/${normalizedSubpath}`) ||
     normalizedFile.endsWith(`/${normalizedSubpath}/index`) ||
     normalizedFile.endsWith(`/src/${normalizedSubpath}`) ||
@@ -392,16 +395,63 @@ function matchesSubpath(filePath: string, subpath?: string) {
   );
 }
 
+interface WorkspaceFileOwner {
+  packageId: string;
+  packageName: string;
+  relativePath: string;
+}
+
+/**
+ * Map an absolute import target back to the workspace package that owns it.
+ * The longest matching package directory wins, so a root package that contains
+ * every other package never shadows the real owner.
+ */
+function findWorkspaceFileOwner(
+  packagesByDir: ReadonlyArray<{
+    packageId: string;
+    packageName: string;
+    dir: string;
+  }>,
+  filePath: string,
+): WorkspaceFileOwner | undefined {
+  const normalized = path.resolve(filePath);
+  let best:
+    | { pkg: (typeof packagesByDir)[number]; dir: string }
+    | undefined;
+  for (const pkg of packagesByDir) {
+    const dir = path.resolve(pkg.dir);
+    if (normalized !== dir && !normalized.startsWith(`${dir}${path.sep}`)) {
+      continue;
+    }
+    if (!best || dir.length > best.dir.length) {
+      best = { pkg, dir };
+    }
+  }
+  if (!best) return undefined;
+  return {
+    packageId: best.pkg.packageId,
+    packageName: best.pkg.packageName,
+    relativePath: path
+      .relative(best.dir, normalized)
+      .split(path.sep)
+      .join("/"),
+  };
+}
+
 function resolveImportAgainstExports(
   externalImport: WorkspaceExternalImport,
   targetExports: WorkspacePackageExport[],
   entryCandidates: string[],
+  resolvedTargetPath?: string,
 ): {
   relation?: ResolvedCrossPackageRelation;
   error?: string;
 } {
+  // A resolved on-disk target (`@mattermost/client` -> packages/client/src)
+  // supersedes the bare-module subpath, which is empty for the package root.
+  const subpath = resolvedTargetPath ?? externalImport.sourceSubpath;
   const scopedExports = targetExports.filter((candidate) =>
-    matchesSubpath(candidate.filePath, externalImport.sourceSubpath),
+    matchesSubpath(candidate.filePath, subpath),
   );
 
   let candidates = scopedExports;
@@ -1912,6 +1962,32 @@ export class CentralMaster {
           }
         }
       });
+      const workspacePackageDirs = summaries.map((summary) => ({
+        packageId: summary.packageId,
+        packageName: summary.packageName,
+        summary,
+        dir: packageDirById.get(summary.packageId) || summary.srcDir,
+      }));
+      // Every file every package owns, keyed by its package-local path (the
+      // source path stored on imports) and by its canonical root-relative path
+      // (what `canonicalImportResolutions` uses).
+      const workspaceFiles = summaries.flatMap((summary) => {
+        const remapContext = packageByName.get(summary.packageName)?.remapContext;
+        if (!remapContext) return [];
+        return [...remapContext.canonicalPathByFile.keys()].map((filePath) => ({
+          packageId: summary.packageId,
+          filePath,
+          canonicalPath:
+            remapContext.canonicalPathByFile.get(filePath) ?? filePath,
+        }));
+      });
+      const workspaceFileByCanonicalPath = new Map(
+        workspaceFiles.map((file) => [file.canonicalPath, file]),
+      );
+      const crossPackageRelationsByPackage = new Map<
+        string,
+        Map<string, CrossPackageImportRelation>
+      >();
       const crossPackageResolveStart = performance.now();
       const crossPackageErrorsByPackage = new Map<string, number>();
       const canonicalImportResolutions = new Map<string, string>();
@@ -1924,10 +2000,28 @@ export class CentralMaster {
 
       for (const summary of summaries) {
         for (const externalImport of summary.workspaceHandoff.externalImports) {
-          const targetPackageName = getPackageNameFromModule(
+          let targetPackageName = getPackageNameFromModule(
             externalImport.sourceModule,
           );
-          const targetPackage = packageByName.get(targetPackageName);
+          let targetPackage = packageByName.get(targetPackageName);
+          let resolvedTargetPath: string | undefined;
+          if (externalImport.resolvedFilePath) {
+            // An alias or `../` import resolved to a file on disk. Only a file
+            // owned by another workspace package is a cross-package import.
+            const owner = findWorkspaceFileOwner(
+              workspacePackageDirs,
+              externalImport.resolvedFilePath,
+            );
+            if (!owner || owner.packageName === summary.packageName) {
+              continue;
+            }
+            targetPackageName = owner.packageName;
+            targetPackage = packageByName.get(owner.packageName);
+            resolvedTargetPath = owner.relativePath;
+            if (!targetPackage) {
+              continue;
+            }
+          }
           const sourceRemapContext = packageByName.get(
             summary.packageName,
           )?.remapContext;
@@ -1988,6 +2082,7 @@ export class CentralMaster {
             externalImport,
             targetPackage.handoff.exports,
             targetPackage.handoff.entryCandidates,
+            resolvedTargetPath,
           );
 
           if (!resolution.relation) {
@@ -2063,6 +2158,49 @@ export class CentralMaster {
             to: canonicalSourceImportId,
             label: "import",
           });
+
+          // Persist the same edge in the importing package's own DB. The ids
+          // are the package-local ones the per-package entity graph uses:
+          // `targetExportId` is the target's export entity id and
+          // `sourceImportId` is the analyzer's synthetic import symbol.
+          const sourceFile = workspaceFileByCanonicalPath.get(
+            canonicalSourceFilePath,
+          );
+          if (sourceFile) {
+            let rows = crossPackageRelationsByPackage.get(sourceFile.packageId);
+            if (!rows) {
+              rows = new Map<string, CrossPackageImportRelation>();
+              crossPackageRelationsByPackage.set(sourceFile.packageId, rows);
+            }
+            rows.set(relation.sourceImportId, {
+              sourceFilePath: sourceFile.filePath,
+              fromId: relation.targetExportId,
+              toId: relation.sourceImportId,
+            });
+          }
+        }
+      }
+
+      for (const summary of summaries) {
+        const binding = packageByName.get(summary.packageName);
+        if (
+          !binding ||
+          binding.artifactStream ||
+          !summary.dbPath ||
+          !fs.existsSync(summary.dbPath)
+        ) {
+          continue;
+        }
+        const rows = crossPackageRelationsByPackage.get(summary.packageId);
+        const db = new SqliteDB(summary.dbPath);
+        try {
+          // Always call, even with no rows: a fresh package analysis must clear
+          // the `import` relations of a previous run whose imports disappeared.
+          db.replaceCrossPackageImportRelations(
+            rows ? [...rows.values()] : [],
+          );
+        } finally {
+          db.close();
         }
       }
 

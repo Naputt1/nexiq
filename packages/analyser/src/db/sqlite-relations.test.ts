@@ -154,3 +154,106 @@ describe("relations persistence across runs", () => {
     expect(rehydrated?.relations).toEqual(relations);
   });
 });
+
+describe("cross-package import relations", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-cross-rel-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function openDb(): SqliteDB {
+    const db = new SqliteDB(path.join(tmpDir, "pkg.sqlite"));
+    db.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?,?,?,?)",
+      )
+      .run("run-1", tmpDir, "running", new Date().toISOString());
+    db.saveFileResultsBatch([makeFile()], "run-1");
+    return db;
+  }
+
+  function importRows(db: SqliteDB) {
+    return db.db
+      .prepare(
+        "SELECT from_id, to_id, kind, line, column, file_id FROM relations WHERE kind = 'import' ORDER BY to_id",
+      )
+      .all() as {
+      from_id: string;
+      to_id: string;
+      kind: string;
+      line: number;
+      column: number;
+      file_id: number | null;
+    }[];
+  }
+
+  it("replaces the whole import kind and ties rows to the importing file", () => {
+    const db = openDb();
+    const fileId = (
+      db.db.prepare("SELECT id FROM files WHERE path = ?").get("/rel.ts") as {
+        id: number;
+      }
+    ).id;
+
+    db.replaceCrossPackageImportRelations([
+      { sourceFilePath: "/rel.ts", fromId: "target:one", toId: "imp:one" },
+      { sourceFilePath: "/rel.ts", fromId: "target:two", toId: "imp:two" },
+    ]);
+    // Graph edges stay out of the file's in-memory relations so a warm run
+    // rehydrates exactly what a cold run produced.
+    expect(db.loadFileResults("/rel.ts")?.relations).toEqual(relations);
+    expect(importRows(db)).toEqual([
+      {
+        from_id: "target:one",
+        to_id: "imp:one",
+        kind: "import",
+        line: 0,
+        column: -1,
+        file_id: fileId,
+      },
+      {
+        from_id: "target:two",
+        to_id: "imp:two",
+        kind: "import",
+        line: 0,
+        column: -1,
+        file_id: fileId,
+      },
+    ]);
+
+    // A later run with a different target for the same import must not keep
+    // the old row, and an empty result must clear every import row.
+    db.replaceCrossPackageImportRelations([
+      { sourceFilePath: "/rel.ts", fromId: "target:three", toId: "imp:one" },
+    ]);
+    expect(importRows(db).map((row) => [row.from_id, row.to_id])).toEqual([
+      ["target:three", "imp:one"],
+    ]);
+
+    db.replaceCrossPackageImportRelations([]);
+    expect(importRows(db)).toEqual([]);
+  });
+
+  it("stores a null file_id when the source file is not in this database", () => {
+    const db = openDb();
+
+    db.replaceCrossPackageImportRelations([
+      { sourceFilePath: "/missing.ts", fromId: "target", toId: "imp" },
+    ]);
+    expect(importRows(db)).toEqual([
+      {
+        from_id: "target",
+        to_id: "imp",
+        kind: "import",
+        line: 0,
+        column: -1,
+        file_id: null,
+      },
+    ]);
+  });
+});

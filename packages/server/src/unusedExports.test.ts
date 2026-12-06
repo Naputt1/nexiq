@@ -667,6 +667,52 @@ describe("findUnusedExportCandidates", () => {
     expect(missing.partialReason).toContain("No analysed package named");
   });
 
+  it("counts a cross-package import stored in the importing package's DB", () => {
+    const targetId = "ent:/src/index.ts:WebSocketMessage";
+    const client = seedSource(
+      {
+        files: [
+          {
+            path: "/src/index.ts",
+            exports: [{ name: "WebSocketMessage", kind: "type" }],
+          },
+        ],
+      },
+      "@acme/client",
+    );
+    const app = seedSource(
+      {
+        files: [{ path: "/components/msg.tsx", exports: [] }],
+        relations: [
+          {
+            filePath: "/components/msg.tsx",
+            from: targetId,
+            to: "symbol:import:/components/msg.tsx:WebSocketMessage",
+            kind: "import",
+          },
+        ],
+      },
+      "@acme/app",
+    );
+
+    const used = findUnusedExportCandidates([client, app], {
+      packageName: "@acme/client",
+      includeTypes: true,
+    });
+    expect(used.candidates).toEqual([]);
+
+    // Without the importing DB the same export is (correctly) a candidate:
+    // the suppression comes from the cross-package relation, not from a
+    // broader rule change.
+    const control = findUnusedExportCandidates([client], {
+      packageName: "@acme/client",
+      includeTypes: true,
+    });
+    expect(control.candidates.map((candidate) => candidate.exportName)).toEqual([
+      "WebSocketMessage",
+    ]);
+  });
+
   it("maps the 0/-1 line sentinel to null and marks default exports low", () => {
     const result = run({
       files: [

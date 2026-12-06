@@ -548,8 +548,17 @@ export class PackageMaster {
   ): WorkspaceAnalysisHandoff {
     const exports: WorkspacePackageExport[] = [];
     const externalImports: WorkspaceExternalImport[] = [];
+    // Import specifiers that resolve through a tsconfig/vite alias to an
+    // absolute project path (e.g. `@mattermost/client` -> `/packages/client/
+    // src/index.ts`) or escape the package root (`../types/src/foo`). They are
+    // only local when the resolved file belongs to this package; otherwise the
+    // cross-package pass maps the path to the owning workspace package.
+    const files = Array.from(this.componentDB.getFiles());
+    const ownFiles = new Set(
+      files.map((file) => resolvePath(this.srcDir, file.path)),
+    );
 
-    for (const file of this.componentDB.getFiles()) {
+    for (const file of files) {
       for (const fileExport of Object.values(file.export)) {
         exports.push({
           packageId: this.packageRow?.id || this.srcDir,
@@ -564,21 +573,37 @@ export class PackageMaster {
       }
 
       for (const fileImport of file.import.values()) {
-        if (
-          fileImport.source.startsWith(".") ||
-          fileImport.source.startsWith("/") ||
-          fileImport.source.startsWith("node:")
-        ) {
+        const source = fileImport.source;
+        if (source.startsWith("node:")) {
           continue;
+        }
+
+        const isBare = !source.startsWith(".") && !source.startsWith("/");
+        let resolvedFilePath: string | undefined;
+        if (!isBare) {
+          const candidate = resolvePath(this.srcDir, source);
+          if (ownFiles.has(candidate)) {
+            continue;
+          }
+          // A path that does not exist cannot belong to another package; keep
+          // the old "skip local/absolute" behaviour instead of reporting a
+          // spurious unresolved workspace import.
+          if (!fs.existsSync(candidate)) {
+            continue;
+          }
+          resolvedFilePath = candidate;
         }
 
         externalImports.push({
           packageId: this.packageRow?.id || this.srcDir,
           packageName: this.packageName,
           filePath: file.path,
-          sourceModule: fileImport.source,
-          sourcePackageName: getPackageNameFromModule(fileImport.source),
-          sourceSubpath: getPackageSubpath(fileImport.source),
+          sourceModule: source,
+          sourcePackageName: isBare
+            ? getPackageNameFromModule(source)
+            : "",
+          sourceSubpath: isBare ? getPackageSubpath(source) : undefined,
+          resolvedFilePath,
           localName: fileImport.localName,
           importedName: fileImport.importedName,
           importType: fileImport.type,
