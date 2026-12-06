@@ -5,11 +5,13 @@ import os from "node:os";
 import path from "node:path";
 import { getHeapStatistics } from "node:v8";
 import type { CaseResult } from "./case.ts";
+import { ensureAnalyserBuild } from "./staleness";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, "../../..");
 const RESULTS_DIR = path.join(REPO_ROOT, "benchmarks/results/analysis");
+const ANALYSER_DIR = path.join(REPO_ROOT, "packages/analyser");
 
 interface Tier {
   name: string;
@@ -29,6 +31,7 @@ interface CliArgs {
   reps: number;
   noSqlite: boolean;
   reuseCache: boolean;
+  rebuild: boolean;
   out?: string;
   nodeArgs: string[];
 }
@@ -40,6 +43,7 @@ function parseArgs(argv: string[]): CliArgs {
     reps: 3,
     noSqlite: false,
     reuseCache: false,
+    rebuild: false,
     nodeArgs: ["--max-old-space-size=4096"],
   };
   for (let i = 0; i < argv.length; i++) {
@@ -83,6 +87,9 @@ function parseArgs(argv: string[]): CliArgs {
         break;
       case "--reuse-cache":
         args.reuseCache = true;
+        break;
+      case "--rebuild":
+        args.rebuild = true;
         break;
       case "--reps":
       case "-r":
@@ -275,6 +282,26 @@ async function main() {
     );
   }
 
+  // Recorded results import the built @nexiq/analyser dist. Refuse to run
+  // against a stale dist so conclusions cannot mix builds.
+  const analyserBuildFresh = ensureAnalyserBuild({
+    srcDir: path.join(ANALYSER_DIR, "src"),
+    distDir: path.join(ANALYSER_DIR, "dist"),
+    rebuild: args.rebuild,
+    runBuild: () => {
+      execSync("pnpm --filter @nexiq/analyser build", {
+        cwd: REPO_ROOT,
+        stdio: "inherit",
+      });
+    },
+    log: (message) => console.log(message),
+  });
+  if (!analyserBuildFresh) {
+    throw new Error(
+      "Analyser dist is stale; aborting. Re-run with --rebuild to build @nexiq/analyser first.",
+    );
+  }
+
   // Effective caps: env vars override the defaults the analyser/worker pool
   // use. The parent heap limit is what V8 actually granted this process, and
   // --expose-gc decides whether analyser code can call global.gc().
@@ -461,6 +488,7 @@ async function main() {
 
   const report = {
     timestamp,
+    analyserBuildFresh,
     metadata: {
       node: process.version,
       platform: process.platform,
