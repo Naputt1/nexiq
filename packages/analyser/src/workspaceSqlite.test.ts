@@ -188,4 +188,59 @@ describe("WorkspaceSqliteDB run pruning", () => {
 
     db.close();
   });
+
+  it("transaction batches writes atomically and rolls back on failure", () => {
+    const db = new WorkspaceSqliteDB(dbPath);
+    beginRun(db, "run-0", 0);
+
+    db.transaction(() => {
+      seedRunScopedRows(db, "run-0");
+      // Nested transaction: upsertWorkspacePackage opens its own one, which
+      // becomes a savepoint instead of a separate commit.
+      db.upsertWorkspacePackage({
+        package_id: "pkg@1.0.0",
+        name: "pkg",
+        version: "1.0.0",
+        path: path.join(tmpDir, "pkg"),
+        db_path: path.join(tmpDir, "pkg.sqlite"),
+      });
+    });
+
+    expect(
+      db.db.prepare("SELECT COUNT(*) AS count FROM package_export_index").get(),
+    ).toEqual({ count: 1 });
+    expect(
+      db.db.prepare("SELECT COUNT(*) AS count FROM workspace_packages").get(),
+    ).toEqual({ count: 1 });
+
+    expect(() =>
+      db.transaction(() => {
+        db.insertPackageExport({
+          id: "rollback-export",
+          run_id: "run-0",
+          package_id: "pkg@1.0.0",
+          package_name: "pkg",
+          file_path: "/pkg/rollback.ts",
+          export_name: "Rollback",
+          export_type: "value",
+          export_kind: "const",
+          export_id: "rollback-id",
+          is_default: false,
+        });
+        throw new Error("boom");
+      }),
+    ).toThrow("boom");
+
+    // Nothing from the failed batch survived, including the nested savepoint.
+    expect(
+      db.db.prepare("SELECT COUNT(*) AS count FROM package_export_index").get(),
+    ).toEqual({ count: 1 });
+    expect(
+      db.db
+        .prepare("SELECT export_name FROM package_export_index WHERE id = ?")
+        .get("rollback-export"),
+    ).toBeUndefined();
+
+    db.close();
+  });
 });

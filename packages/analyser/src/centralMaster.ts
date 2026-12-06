@@ -1206,6 +1206,17 @@ export class CentralMaster {
       .filter((pkg) => pkg.path !== rootDir)
       .map((pkg) => path.relative(rootDir, pkg.path) + "/**");
 
+    // Output mode. "memory" accumulates the full merged files Record and
+    // returns it (the pre-graphOutput contract). "file" streams the merged
+    // JSON document straight to disk from the fused pass; "sqlite" runs the
+    // same pass but only feeds the workspace DB rows written incrementally
+    // during it — the merged files Record is never materialized in either.
+    const graphOutput: GraphOutputMode =
+      this.options.graphOutput === "file" ||
+      this.options.graphOutput === "sqlite"
+        ? this.options.graphOutput
+        : "memory";
+
     workspaceDb?.beginWorkspaceRun({
       id: runId,
       root_dir: rootDir,
@@ -1259,7 +1270,13 @@ export class CentralMaster {
             // This lets the serialized file graph be dropped immediately after
             // persist instead of holding all packages' graphs until a
             // sequential workspaceDb phase ran (the previous order).
-            withPhase(this.onPhase, "workspaceDb", () => {
+            //
+            // One transaction per package: the whole workspace writes ~27k
+            // rows, and an implicit transaction per insert commits to the WAL
+            // each time. Batching them keeps the row order identical (the
+            // callback is synchronous) and cut this phase from ~0.55s to
+            // ~0.14s on the 3,931-file fixture.
+            const persistWorkspaceSummary = () => {
               const workspacePackage: WorkspacePackageRow = {
                 package_id: summary.packageId,
                 name: summary.packageName,
@@ -1272,25 +1289,15 @@ export class CentralMaster {
               }
 
               if (workspaceDb) {
-                try {
-                  workspaceDb.db.transaction(() => {
-                    workspaceDb.upsertWorkspacePackage(workspacePackage);
-                    workspaceDb.clearPackageDependencies(summary.packageId);
-                    for (const dep of summary.workspaceHandoff.dependencies) {
-                      workspaceDb.insertPackageDependency({
-                        package_id: summary.packageId,
-                        dependency_name: dep.name,
-                        dependency_version: dep.version,
-                        is_dev: dep.isDev,
-                      });
-                    }
-                  })();
-                } catch (err: unknown) {
-                  console.error(
-                    `Error updating workspace DB for package ${summary.packageId}:`,
-                    err,
-                  );
-                  throw err;
+                workspaceDb.upsertWorkspacePackage(workspacePackage);
+                workspaceDb.clearPackageDependencies(summary.packageId);
+                for (const dep of summary.workspaceHandoff.dependencies) {
+                  workspaceDb.insertPackageDependency({
+                    package_id: summary.packageId,
+                    dependency_name: dep.name,
+                    dependency_version: dep.version,
+                    is_dev: dep.isDev,
+                  });
                 }
               }
 
@@ -1340,6 +1347,13 @@ export class CentralMaster {
                   import_kind: externalImport.importKind,
                 });
               }
+            };
+            withPhase(this.onPhase, "workspaceDb", () => {
+              if (!workspaceDb) {
+                return;
+              }
+              // A failed statement aborts (and rolls back) the whole batch.
+              workspaceDb.transaction(persistWorkspaceSummary);
             });
 
             // Drop-as-consumed: the per-package sqlite (schema v9 file_blobs)
@@ -1347,7 +1361,13 @@ export class CentralMaster {
             // serialized copy is fully reconstructible and must not be
             // retained. With persist=false the graph copy IS the truth and
             // stays.
-            if (persist && summary.graph.files) {
+            //
+            // Memory output keeps the copy too: the merged files Record must
+            // hold every package's files at return anyway, so re-reading and
+            // re-parsing them from sqlite only to merge them costs the whole
+            // tail (measured 0.8-2.3s on the large fixture) without lowering
+            // peak RSS — it was in fact higher (1.27GB vs 1.10GB).
+            if (persist && summary.graph.files && graphOutput !== "memory") {
               (summary.graph as WorkspaceSummary["graph"]).files = undefined;
               binding.rehydrated = true;
             }
@@ -1370,16 +1390,7 @@ export class CentralMaster {
       };
       const isTest = process.env.MODE === "test";
 
-      // Output mode. "memory" accumulates the full merged files Record and
-      // returns it (the pre-graphOutput contract). "file" streams the merged
-      // JSON document straight to disk from the fused pass; "sqlite" runs the
-      // same pass but only feeds the workspace DB rows written incrementally
-      // during it — the merged files Record is never materialized in either.
-      const graphOutput: GraphOutputMode =
-        this.options.graphOutput === "file" ||
-        this.options.graphOutput === "sqlite"
-          ? this.options.graphOutput
-          : "memory";
+      // Output mode (resolved before the packages phase, see above).
       const outFile = this.options.outFile;
       let mergedFileCount = 0;
 
@@ -1415,6 +1426,11 @@ export class CentralMaster {
       // local-id inventory before remapping any of its files, so it parses
       // the package's blobs once here and holds exactly that one package's
       // file set (plan design rule 3) until the merge pass consumes it.
+      //
+      // Memory output keeps the graph copies, so it only needs the path column
+      // here — both for canonical paths and to iterate the retained files in
+      // the same order the blob stream would (the merged document's key order
+      // is part of the output contract).
       withPhase(this.onPhase, "remap", () => {
         for (const summary of summaries) {
           const pkg = packageByName.get(summary.packageName);
@@ -1424,11 +1440,9 @@ export class CentralMaster {
             continue;
           }
 
-          const canRehydrate =
-            Boolean(summary.dbPath) &&
-            pkg.rehydrated &&
-            fs.existsSync(summary.dbPath);
-          if (canRehydrate && summary.dbPath) {
+          const canReadPersisted =
+            persist && Boolean(summary.dbPath) && fs.existsSync(summary.dbPath);
+          if (canReadPersisted && summary.dbPath) {
             const readDb = new SqliteDB(summary.dbPath, { readonly: true });
             const filePaths = readDb.getPackageFilePaths();
             const remapContext = createPackageGraphRemapContext();
@@ -1461,9 +1475,10 @@ export class CentralMaster {
                   toRootRelativePath(rootDir, packageDir, filePath),
                 );
               }
-              // Path-only context: the handle is closed here and the blob
-              // stream below opens a fresh read-only one, so at most one
-              // package read handle (and its page cache) is alive at a time.
+              // Path-only context: the handle is closed here and, when the
+              // files were dropped, the blob stream below opens a fresh
+              // read-only one, so at most one package read handle (and its
+              // page cache) is alive at a time.
               pkg.filePaths = filePaths;
               readDb.close();
             }
@@ -1800,8 +1815,21 @@ export class CentralMaster {
           return;
         }
 
-        // In-memory fallback (persist=false): stream the retained copies.
-        for (const file of Object.values(summary.graph.files ?? {})) {
+        // In-memory fallback (persist=false, or memory output whose graph
+        // copies were retained). When the per-package DB gave us the persisted
+        // path order, follow it so the merged document keeps the exact key
+        // order the blob stream (file/sqlite modes) produces.
+        const retainedFiles = summary.graph.files ?? {};
+        if (pkg.filePaths) {
+          for (const filePath of pkg.filePaths) {
+            const file = retainedFiles[filePath];
+            if (file) {
+              yield processFile(file);
+            }
+          }
+          return;
+        }
+        for (const file of Object.values(retainedFiles)) {
           yield processFile(file);
         }
       };
