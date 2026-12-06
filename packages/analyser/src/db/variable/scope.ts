@@ -255,14 +255,42 @@ export class Scope {
     return data;
   }
 
+  /**
+   * The nearest variable that owns this scope, walking up the scope chain.
+   * Block scopes are created without an owner, so their variables belong to
+   * the enclosing function/class variable's scope.
+   */
+  private getOwnerVariable(): Variable | undefined {
+    let scope: Scope | undefined = this;
+    while (scope) {
+      if (scope.owner) return scope.owner;
+      scope = scope.parent;
+    }
+    return undefined;
+  }
+
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
     _parentScopeId: string | null,
   ): void {
-    // 1. Process variables in this scope
+    // 1. Process variables in this scope. Parent-child edges are emitted for
+    // relational consumers, but the canonical nesting source for rebuilding
+    // the var tree is the scope graph (`entities.scope_id` + `scopes.parent_id`):
+    // it also covers block-scoped variables, which have no parent entity.
+    const owner = this.getOwnerVariable();
     for (const v of this.variables.values()) {
       v.toDBRow(batch, scopeId);
+      if (owner) {
+        batch.relations.add({
+          from_id: owner.id,
+          to_id: v.id,
+          kind: "parent-child",
+          line: null,
+          column: null,
+          data_json: null,
+        });
+      }
     }
 
     // 2. Process symbol mappings in this scope
