@@ -3,6 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 
+/**
+ * Number of most-recent runs retained in the cache DBs. Run-scoped rows from
+ * older runs are pruned when a new run begins so caches do not grow by a full
+ * set of rows on every analysis.
+ */
+const KEEP_RUNS = 2;
+
 export class WorkspaceSqliteDB extends BaseSqliteDB {
   constructor(dbPath: string, options: { readonly?: boolean } = {}) {
     if (!options.readonly) {
@@ -173,11 +180,45 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     status: string;
     started_at: string;
   }) {
-    this.db
-      .prepare(
-        "INSERT OR REPLACE INTO workspace_runs (id, root_dir, status, started_at, finished_at) VALUES (?, ?, ?, ?, NULL)",
-      )
-      .run(data.id, data.root_dir, data.status, data.started_at);
+    const begin = this.db.transaction(() => {
+      this.db
+        .prepare(
+          "INSERT OR REPLACE INTO workspace_runs (id, root_dir, status, started_at, finished_at) VALUES (?, ?, ?, ?, NULL)",
+        )
+        .run(data.id, data.root_dir, data.status, data.started_at);
+
+      // Keep only the last KEEP_RUNS runs (the one just inserted included).
+      // `started_at` is an ISO timestamp; rowid breaks ties deterministically.
+      const staleRuns = this.db
+        .prepare(
+          "SELECT id FROM workspace_runs ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?",
+        )
+        .all(KEEP_RUNS) as { id: string }[];
+
+      // These tables are run-scoped by `run_id` but declare no foreign key to
+      // workspace_runs, so deleting the parent row cannot cascade to them.
+      // (package_run_summaries does declare ON DELETE CASCADE and is covered
+      // by the workspace_runs delete below.)
+      const deleteChildren = [
+        "package_export_index",
+        "deferred_external_imports",
+        "package_relations",
+        "cross_package_resolve_errors",
+      ].map((table) =>
+        this.db.prepare(`DELETE FROM ${table} WHERE run_id = ?`),
+      );
+      const deleteRun = this.db.prepare(
+        "DELETE FROM workspace_runs WHERE id = ?",
+      );
+
+      for (const { id } of staleRuns) {
+        for (const statement of deleteChildren) {
+          statement.run(id);
+        }
+        deleteRun.run(id);
+      }
+    });
+    begin();
   }
 
   public finishWorkspaceRun(id: string, status: string) {

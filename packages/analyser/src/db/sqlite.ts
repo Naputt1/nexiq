@@ -24,6 +24,13 @@ import { getVariableNameKey } from "../analyzer/pattern.ts";
 import type { FileRunStatus } from "../types.ts";
 import { File } from "./fileDB.ts";
 
+/**
+ * Number of most-recent analysis runs retained in the package DBs. Run-scoped
+ * rows from older runs (file_run_status, file_analysis_errors, resolve_errors)
+ * are pruned when a new run begins so caches do not grow on every analysis.
+ */
+const KEEP_RUNS = 2;
+
 export interface AnalyzedFileResult {
   file: ComponentFile;
 }
@@ -552,17 +559,35 @@ export class SqliteDB extends BaseSqliteDB {
   public beginRun(
     data: Omit<AnalysisRunRow, "finished_at"> & { finished_at?: string | null },
   ) {
-    this.db
-      .prepare(
-        `
+    const begin = this.db.transaction(() => {
+      this.db
+        .prepare(
+          `
         INSERT OR REPLACE INTO analysis_runs (id, package_id, src_dir, status, started_at, finished_at)
         VALUES (@id, @package_id, @src_dir, @status, @started_at, @finished_at)
       `,
-      )
-      .run({
-        ...data,
-        finished_at: data.finished_at ?? null,
-      });
+        )
+        .run({
+          ...data,
+          finished_at: data.finished_at ?? null,
+        });
+
+      // Keep only the last KEEP_RUNS runs (the one just inserted included).
+      // file_run_status, file_analysis_errors and resolve_errors declare
+      // ON DELETE CASCADE on run_id, so they are pruned with their run.
+      const staleRuns = this.db
+        .prepare(
+          "SELECT id FROM analysis_runs ORDER BY started_at DESC, rowid DESC LIMIT -1 OFFSET ?",
+        )
+        .all(KEEP_RUNS) as { id: string }[];
+      const deleteRun = this.db.prepare(
+        "DELETE FROM analysis_runs WHERE id = ?",
+      );
+      for (const { id } of staleRuns) {
+        deleteRun.run(id);
+      }
+    });
+    begin();
   }
 
   public finishRun(
