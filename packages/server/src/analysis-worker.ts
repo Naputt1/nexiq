@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { analyzeProject } from "@nexiq/analyser";
 
 interface WorkerInput {
@@ -56,7 +58,32 @@ export async function main() {
   process.exit(0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+/**
+ * Decide whether this module is the process entry point.
+ *
+ * `import.meta.url` is a percent-encoded, realpath-resolved URL, while
+ * `process.argv[1]` is the raw launch path. Comparing them as strings fails
+ * for paths with spaces and for paths reached through a symlink (macOS
+ * `/tmp` -> `/private/tmp`), which silently skips `main()`. Compare file URLs,
+ * then fall back to resolved real paths for symlinked launches.
+ */
+export function shouldRunAsWorker(
+  url: string,
+  argvPath: string | undefined,
+): boolean {
+  if (!argvPath) return false;
+  if (pathToFileURL(argvPath).href === url) return true;
+  try {
+    return (
+      pathToFileURL(fs.realpathSync(argvPath)).href ===
+      pathToFileURL(fs.realpathSync(fileURLToPath(url))).href
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (shouldRunAsWorker(import.meta.url, process.argv[1])) {
   main().catch((err) => {
     const msg = err instanceof Error ? err.stack || err.message : String(err);
     process.stderr.write("Analysis worker fatal error:\n" + msg + "\n");
