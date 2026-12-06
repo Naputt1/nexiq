@@ -148,6 +148,7 @@ graph.json
 **/out/
 react.map.config.json
 nexiq.config.json
+!packages/sample-project/**/nexiq.config.json
 git-demo
 benchmarks/projects/
 scripts/benchmarks/

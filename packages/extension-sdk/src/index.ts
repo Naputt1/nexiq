@@ -1023,4 +1023,38 @@ export function initOutputTables(db: Database) {
   `);
 }
 
+/**
+ * Initialize the standard route tables in a SQLite database for route-scanner
+ * extensions. Scanners write `RouteRow`s into `routes` and `RouteLinkRow`s into
+ * `route_links`; GraphViewTasks and MCP tools read them back.
+ */
+export function initRouteTables(db: Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS routes (
+      id TEXT PRIMARY KEY,
+      framework TEXT NOT NULL,
+      path_pattern TEXT NOT NULL,
+      route_type TEXT NOT NULL,
+      route_kind TEXT NOT NULL,
+      file_path TEXT,
+      component_symbol_id TEXT,
+      parent_route_id TEXT,
+      params TEXT,
+      priority INTEGER NOT NULL DEFAULT 0,
+      data_json TEXT
+    );
+    CREATE TABLE IF NOT EXISTS route_links (
+      id TEXT PRIMARY KEY,
+      from_entity_id TEXT,
+      to_route_id TEXT,
+      path_pattern TEXT,
+      link_type TEXT NOT NULL,
+      line INTEGER,
+      "column" INTEGER,
+      file_path TEXT,
+      data_json TEXT
+    );
+  `);
+}
+
 export type * from "./db.js";

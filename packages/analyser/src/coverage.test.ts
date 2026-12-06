@@ -6,8 +6,6 @@ import type { ComponentFileVar } from "@nexiq/shared";
 import path from "path";
 import fs from "fs";
 import os from "os";
-import { RouterParser } from "./routerParser/index.ts";
-import { ReactRouterParser } from "./routerParser/react-router.ts";
 import * as analyzerCli from "./analyzer.ts";
 import * as snapshotCli from "./snapshot.ts";
 
@@ -379,13 +377,6 @@ describe("analyser coverage expansion", () => {
     );
     expect(graph.files["/src/App.tsx"]).toBeDefined();
     fs.rmSync(tmpDir, { recursive: true });
-  });
-
-  it("should cover RouterParsers", () => {
-    const parser = new RouterParser();
-    expect(parser.based).toBeNull();
-    const rrParser = new ReactRouterParser();
-    expect(rrParser.routerType).toBe("react-router");
   });
 
   it("should cover cache loading types in fileDB", async () => {
