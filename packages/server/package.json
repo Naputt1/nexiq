@@ -24,6 +24,7 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@nexiq/analyser": "workspace:*",
     "@nexiq/extension-sdk": "workspace:*",
+    "@nexiq/nextjs-extension": "workspace:*",
     "@nexiq/react-router-extension": "workspace:*",
     "@nexiq/shared": "workspace:*",
     "@parcel/watcher": "^2.5.6",
