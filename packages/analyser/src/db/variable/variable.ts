@@ -14,6 +14,14 @@ import { getDeterministicId } from "../../utils/hash.ts";
 import { Scope } from "./scope.ts";
 import { getVariableNameKey } from "../../analyzer/pattern.ts";
 
+/**
+ * Serialized getData() skeletons keyed by variable id, built once per file
+ * write from the already-serialized file tree. A skeleton carries every
+ * non-recursive field verbatim (`var`/`children`/`render` are emptied) so the
+ * row fallback can rebuild the exact tree without re-traversing nested vars.
+ */
+export type PersistedVarSkeletons = Map<string, ComponentFileVar>;
+
 export abstract class Variable<
   TType extends VarType = VarType,
   TKind extends VarKind = VarKind,
@@ -110,7 +118,11 @@ export abstract class Variable<
 
   public abstract getData(): ComponentFileVar;
 
-  public abstract toDBRow(batch: DBBatch, scopeId: string): void;
+  public abstract toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void;
 
   protected getBaseRow(scopeId: string): EntityRow {
     return {

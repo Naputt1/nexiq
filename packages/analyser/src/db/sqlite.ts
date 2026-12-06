@@ -23,7 +23,37 @@ import type {
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import type { FileRunStatus } from "../types.ts";
+import type { PersistedVarSkeletons } from "./variable/variable.ts";
 import { File } from "./fileDB.ts";
+
+/** Recursively collect the serialized skeleton of every variable in a tree. */
+function collectVarSkeletons(
+  vars: Record<string, ComponentFileVar>,
+  out: PersistedVarSkeletons,
+): void {
+  for (const v of Object.values(vars)) {
+    out.set(v.id, createVarSkeleton(v));
+    const nested = (v as { var?: Record<string, ComponentFileVar> }).var;
+    if (nested) collectVarSkeletons(nested, out);
+  }
+}
+
+/**
+ * A variable's serialized getData() form with its recursive fields emptied:
+ * nested variables become `{}`, renders become `{}`/`null`, and the root render
+ * id is kept so render rows can be attached again on read.
+ */
+function createVarSkeleton(v: ComponentFileVar): ComponentFileVar {
+  const skeleton = { ...v } as Record<string, unknown>;
+  if ("var" in skeleton) skeleton.var = {};
+  if ("children" in skeleton) skeleton.children = {};
+  if ("render" in skeleton) {
+    skeleton.__renderId =
+      (v as { render?: { id: string } | null }).render?.id ?? null;
+    skeleton.render = null;
+  }
+  return skeleton as unknown as ComponentFileVar;
+}
 
 /**
  * Number of most-recent analysis runs retained in the package DBs. Run-scoped
@@ -277,6 +307,21 @@ export class SqliteDB extends BaseSqliteDB {
     // so relations removed from the current source aren't resurrected.
     this.deleteRelationsByFileStmt.run(fileId);
 
+    // Serialize the file once: the blob needs it anyway, and the per-variable
+    // skeletons written into entity rows are derived from the same tree so the
+    // row fallback can rebuild the var tree byte-identically.
+    const blockedVars = file.getBlockedVars();
+    let fileData: ComponentFile | undefined;
+    let skeletons: PersistedVarSkeletons | undefined;
+    if (data instanceof File) {
+      fileData = file.getData();
+      skeletons = new Map();
+      collectVarSkeletons(fileData.var, skeletons);
+      for (const scopeVars of Object.values(blockedVars)) {
+        collectVarSkeletons(scopeVars, skeletons);
+      }
+    }
+
     const batch: DBBatch = {
       entities: new Set(),
       scopes: new Set(),
@@ -285,7 +330,7 @@ export class SqliteDB extends BaseSqliteDB {
       exports: new Set(),
       relations: new Set(),
     };
-    file.toDBRow(batch);
+    file.toDBRow(batch, skeletons);
     this.processBatch(fileId, batch);
 
     // Slim blob: `relations` are a verbatim duplicate of the rows written
@@ -295,7 +340,7 @@ export class SqliteDB extends BaseSqliteDB {
     // backfills them, rebuilding the object in getData() key order. Pre-serialized
     // plain objects keep the complete payload in the blob itself.
     let dataJson: string;
-    if (data instanceof File) {
+    if (fileData) {
       const {
         relations: _relations,
         import: _import,
@@ -303,7 +348,7 @@ export class SqliteDB extends BaseSqliteDB {
         starExports: _starExports,
         defaultExport: _defaultExport,
         ...blobData
-      } = file.getData();
+      } = fileData;
       dataJson = JSON.stringify(blobData);
     } else {
       dataJson = JSON.stringify(data);
@@ -314,7 +359,6 @@ export class SqliteDB extends BaseSqliteDB {
     // serialization only covers root and function-nested variables). Persist
     // them alongside the blob so warm-cache rehydration restores the live
     // tree exactly; an empty payload clears any stale row for the file.
-    const blockedVars = file.getBlockedVars();
     if (Object.keys(blockedVars).length > 0) {
       this.insertFileBlockedVarsStmt.run(
         file.path,
@@ -795,6 +839,7 @@ export class SqliteDB extends BaseSqliteDB {
       typeof parsed.type === "string" &&
       "name" in parsed
     ) {
+      delete parsed.__renderId;
       return parsed as unknown as ComponentFileVar;
     }
 

@@ -6,6 +6,7 @@ import type {
   ClassMetadata,
 } from "@nexiq/shared";
 import type { File } from "../fileDB.ts";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { Variable } from "./variable.ts";
 import { Scope } from "./scope.ts";
 
@@ -64,11 +65,18 @@ export class ClassVariable extends Variable<"data", "class"> {
     return this.getBaseData();
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({
-      superClass: this.superClass,
-    } as ClassMetadata);
+    row.data_json = JSON.stringify(
+      skeletons?.get(this.id) ??
+        ({
+          superClass: this.superClass,
+        } as ClassMetadata),
+    );
     batch.entities.add(row);
 
     const innerScopeId = `scope:block:${this.id}`;
@@ -81,6 +89,6 @@ export class ClassVariable extends Variable<"data", "class"> {
       data_json: JSON.stringify(this.scope),
     });
 
-    this.var.toDBRow(batch, innerScopeId, scopeId);
+    this.var.toDBRow(batch, innerScopeId, scopeId, skeletons);
   }
 }

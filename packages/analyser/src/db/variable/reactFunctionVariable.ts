@@ -14,6 +14,7 @@ import type {
   DBBatch,
 } from "@nexiq/shared";
 import { BaseFunctionVariable } from "./baseFunctionVariable.ts";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import type { File } from "../fileDB.ts";
 import { StateVariable } from "./stateVariable.ts";
 import {
@@ -500,8 +501,12 @@ export abstract class ReactFunctionVariable<
     };
   }
 
-  public override toDBRow(batch: DBBatch, scopeId: string): void {
-    super.toDBRow(batch, scopeId);
+  public override toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
+    super.toDBRow(batch, scopeId, skeletons);
 
     const innerScopeId = `scope:block:${this.id}`;
 

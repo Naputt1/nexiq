@@ -4,6 +4,7 @@ import type {
   DBBatch,
   JSXMetadata,
 } from "@nexiq/shared";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { Variable } from "./variable.ts";
 import type { File } from "../fileDB.ts";
 import { isReactFunctionVariable, isScope } from "./type.ts";
@@ -61,11 +62,18 @@ export class JSXVariable extends Variable<"jsx", "normal"> {
     };
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({
-      srcId: this.srcId,
-    } as JSXMetadata);
+    row.data_json = JSON.stringify(
+      skeletons?.get(this.id) ??
+        ({
+          srcId: this.srcId,
+        } as JSXMetadata),
+    );
     batch.entities.add(row);
 
     if (this.render) {

@@ -6,7 +6,7 @@ import type {
   VarKind,
   DBBatch,
 } from "@nexiq/shared";
-import type { Variable } from "./variable.ts";
+import type { PersistedVarSkeletons, Variable } from "./variable.ts";
 import { isBaseFunctionVariable, isClassVariable } from "./type.ts";
 import {
   getVariableNameKey,
@@ -273,6 +273,7 @@ export class Scope {
     batch: DBBatch,
     scopeId: string,
     _parentScopeId: string | null,
+    skeletons?: PersistedVarSkeletons,
   ): void {
     // 1. Process variables in this scope. Parent-child edges are emitted for
     // relational consumers, but the canonical nesting source for rebuilding
@@ -280,7 +281,7 @@ export class Scope {
     // it also covers block-scoped variables, which have no parent entity.
     const owner = this.getOwnerVariable();
     for (const v of this.variables.values()) {
-      v.toDBRow(batch, scopeId);
+      v.toDBRow(batch, scopeId, skeletons);
       if (owner) {
         batch.relations.add({
           from_id: owner.id,
@@ -320,10 +321,10 @@ export class Scope {
           entity_id: null,
           data_json: JSON.stringify(childScope.loc),
         });
-        childScope.toDBRow(batch, childScope.blockId, scopeId);
+        childScope.toDBRow(batch, childScope.blockId, scopeId, skeletons);
       } else {
         // Nested scope without blockId (shouldn't happen often but let's be safe)
-        childScope.toDBRow(batch, scopeId, _parentScopeId);
+        childScope.toDBRow(batch, scopeId, _parentScopeId, skeletons);
       }
     }
   }

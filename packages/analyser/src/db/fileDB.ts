@@ -58,7 +58,7 @@ import type {
   VariableScope,
   DBBatch,
 } from "@nexiq/shared";
-import type { Variable } from "./variable/variable.ts";
+import type { PersistedVarSkeletons, Variable } from "./variable/variable.ts";
 import {
   ComponentVariable,
   ClassComponentVariable,
@@ -202,7 +202,10 @@ export class File {
     this.relations = [];
   }
 
-  public toDBRow(batch: DBBatch): void {
+  public toDBRow(
+    batch: DBBatch,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const moduleScopeId = `scope:module:${this.path}`;
 
     // 1. Module scope
@@ -216,7 +219,7 @@ export class File {
     });
 
     // 2. Variables and child scopes
-    this.var.toDBRow(batch, moduleScopeId, null);
+    this.var.toDBRow(batch, moduleScopeId, null, skeletons);
 
     // 3. Exports
     for (const ex of Object.values(this.export)) {

@@ -5,6 +5,7 @@ import type {
   VarKind,
   DBBatch,
 } from "@nexiq/shared";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { Variable } from "./variable.ts";
 import type { File } from "../fileDB.ts";
 
@@ -54,11 +55,17 @@ export class DataVariable extends Variable<"data"> {
     };
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({
-      children: this.children,
-    });
+    row.data_json = JSON.stringify(
+      skeletons?.get(this.id) ?? {
+        children: this.children,
+      },
+    );
     batch.entities.add(row);
   }
 }
