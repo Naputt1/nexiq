@@ -10,7 +10,9 @@ import {
   listTables,
   refreshRouteTables,
   resolveComponentSymbol,
+  resolveEnclosingEntity,
   toProjectPath,
+  type PersistLinkRow,
   type PersistRouteRow,
 } from "@nexiq/extension-sdk";
 import {
@@ -20,8 +22,10 @@ import {
   findDefaultExportName,
   parseSegment,
   pickRouteFiles,
+  ROUTE_FILE_EXTENSIONS,
   type ParsedSegment,
 } from "./paths.js";
+import { extractLinks } from "./links.js";
 
 /** Unique scanner id persisted in route rows' framework column. */
 export const SCANNER_ID = "nextjs";
@@ -29,11 +33,13 @@ export const FRAMEWORK = "nextjs";
 /** Deterministic route id prefix: `nx:/app/blog/[slug]/page.tsx`. */
 export const ROUTE_ID_PREFIX = "nx:";
 /**
- * Route link id prefix. This slice does not detect links (next/link requires
- * JSX parsing), but the prefix scopes the link delete step of
- * refreshRouteTables so concurrent scanners never clobber each other.
+ * Route link id prefix, scoping the link delete step of refreshRouteTables so
+ * concurrent scanners never clobber each other.
  */
 export const LINK_ID_PREFIX = "nxl:";
+
+/** Source modules a link-bearing file must mention before it gets parsed. */
+const LINK_MODULE_PATTERN = ["next/link", "next/navigation"] as const;
 
 const DEPENDENCY_FIELDS = [
   "dependencies",
@@ -149,6 +155,7 @@ export class NextjsScanner implements RouteScanner {
         ? context.analysisPaths
         : [projectRoot];
     const routes: PersistRouteRow[] = [];
+    const links: PersistLinkRow[] = [];
 
     for (const root of roots) {
       const appDir = findAppDir(root);
@@ -160,13 +167,14 @@ export class NextjsScanner implements RouteScanner {
         appDir,
         { segments: [], groups: [], slots: [], parentRouteId: null },
         routes,
+        links,
       );
     }
 
     refreshRouteTables(
       db,
       routes,
-      [],
+      links,
       { routeFramework: FRAMEWORK, routeLinkIdPrefix: LINK_ID_PREFIX },
     );
   }
@@ -176,6 +184,7 @@ export class NextjsScanner implements RouteScanner {
     dir: string,
     state: DirectoryState,
     routes: PersistRouteRow[],
+    links: PersistLinkRow[],
   ): void {
     let entries: fs.Dirent[];
     try {
@@ -184,6 +193,8 @@ export class NextjsScanner implements RouteScanner {
       return;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
+
+    this.scanDirectoryLinks(scope, dir, entries, links);
 
     const fileNames = entries
       .filter((entry) => entry.isFile())
@@ -271,7 +282,77 @@ export class NextjsScanner implements RouteScanner {
           parentRouteId: layoutRouteId,
         },
         routes,
+        links,
       );
+    }
+  }
+
+  /**
+   * Parse the source files of one walked directory for navigation links and
+   * append resolved rows. The directory walk already covers every file, so no
+   * additional filesystem traversal happens; only files that mention a
+   * next/link or next/navigation import are parsed.
+   */
+  private scanDirectoryLinks(
+    scope: ScanScope,
+    dir: string,
+    entries: readonly fs.Dirent[],
+    links: PersistLinkRow[],
+  ): void {
+    for (const entry of entries) {
+      if (!entry.isFile()) {
+        continue;
+      }
+      const extension = path.extname(entry.name);
+      if (!(ROUTE_FILE_EXTENSIONS as readonly string[]).includes(extension)) {
+        continue;
+      }
+      const absoluteFile = path.join(dir, entry.name);
+      let source: string;
+      try {
+        source = fs.readFileSync(absoluteFile, "utf8");
+      } catch {
+        continue;
+      }
+      if (!LINK_MODULE_PATTERN.some((module) => source.includes(module))) {
+        continue;
+      }
+      const extracted = extractLinks(source);
+      if (extracted === null || extracted.links.length === 0) {
+        continue;
+      }
+
+      const primaryPath = toProjectPath(scope.projectRoot, absoluteFile);
+      const candidates = [
+        ...new Set([
+          primaryPath,
+          ...scope.roots.map((root) => toProjectPath(root, absoluteFile)),
+        ]),
+      ];
+      const fileRow = findFileRow(scope.db, scope.tables, candidates);
+      const filePath = fileRow?.path ?? primaryPath;
+      const fileId = fileRow?.id ?? null;
+
+      extracted.links.forEach((link, index) => {
+        links.push({
+          id: `${LINK_ID_PREFIX}${filePath}#${index}`,
+          fromEntityId:
+            fileId !== null && link.entityName !== null
+              ? resolveEnclosingEntity(
+                  scope.db,
+                  scope.tables,
+                  fileId,
+                  link.entityName,
+                  link.line,
+                )
+              : null,
+          pathPattern: link.pathPattern,
+          linkType: link.linkType,
+          line: link.line,
+          column: link.column,
+          filePath,
+        });
+      });
     }
   }
 
