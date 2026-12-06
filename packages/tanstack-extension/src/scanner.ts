@@ -64,6 +64,10 @@ const DEPENDENCY_FIELDS = [
 
 const ROUTER_DEPENDENCIES = ["@tanstack/react-router"] as const;
 
+/** Cheap text gate for the project-wide link scan: only files importing the
+ * router module are parsed for navigation links. */
+const ROUTER_MODULE = "@tanstack/react-router";
+
 /**
  * Call names that mark code-based TanStack Router routes, for the cheap
  * textual detection gate. `createRoute(`/`createRouter(` never matches the
@@ -149,6 +153,25 @@ function hasCodeRouteCalls(root: string): boolean {
     }
   }
   return false;
+}
+
+/** File row (or fallback path) resolved for an absolute source file. */
+function resolveFileRow(
+  scope: ScanScope,
+  absoluteFile: string,
+): { filePath: string; fileId: number | null } {
+  const primaryPath = toProjectPath(scope.projectRoot, absoluteFile);
+  const candidates = [
+    ...new Set([
+      primaryPath,
+      ...scope.roots.map((root) => toProjectPath(root, absoluteFile)),
+    ]),
+  ];
+  const fileRow = findFileRow(scope.db, scope.tables, candidates);
+  return {
+    filePath: fileRow?.path ?? primaryPath,
+    fileId: fileRow?.id ?? null,
+  };
 }
 
 /** Build the `route_links` rows extracted from a single source file. */
@@ -259,6 +282,8 @@ export class TanstackScanner implements RouteScanner {
     const roots = scanRoots(context);
     const routes: PersistRouteRow[] = [];
     const links: PersistLinkRow[] = [];
+    /** Absolute source files whose links a scan pass already emitted. */
+    const linkScanned = new Set<string>();
 
     for (const root of roots) {
       const scope: ScanScope = { db, tables, projectRoot, roots };
@@ -270,9 +295,11 @@ export class TanstackScanner implements RouteScanner {
           { urlSegments: [], parentRouteId: null },
           routes,
           links,
+          linkScanned,
         );
       }
-      this.scanCodeRoutes(scope, root, routes, links);
+      this.scanCodeRoutes(scope, root, routes, links, linkScanned);
+      this.scanProjectLinks(scope, root, links, linkScanned);
     }
 
     refreshRouteTables(
@@ -294,6 +321,7 @@ export class TanstackScanner implements RouteScanner {
     root: string,
     routes: PersistRouteRow[],
     links: PersistLinkRow[],
+    linkScanned: Set<string>,
   ): void {
     for (const file of collectSourceFiles(root)) {
       if (!CODE_ROUTE_EXTENSIONS.has(path.extname(file))) {
@@ -312,7 +340,45 @@ export class TanstackScanner implements RouteScanner {
       if (extracted === null || extracted.codeRoutes.length === 0) {
         continue;
       }
+      linkScanned.add(file);
       this.emitCodeRoutes(scope, file, extracted, routes, links);
+    }
+  }
+
+  /**
+   * Collect navigation links from every walked source file, not only the
+   * route files and code-route factories: feature components commonly hold
+   * `<Link to>`/`useNavigate` calls that belong to no route definition.
+   * Gated by a cheap text probe for the router module name so only files
+   * importing `@tanstack/react-router` are parsed; files whose links a route
+   * or code-route pass already emitted are skipped.
+   */
+  private scanProjectLinks(
+    scope: ScanScope,
+    root: string,
+    links: PersistLinkRow[],
+    linkScanned: Set<string>,
+  ): void {
+    for (const file of collectSourceFiles(root)) {
+      if (linkScanned.has(file)) {
+        continue;
+      }
+      let source: string;
+      try {
+        source = fs.readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
+      if (!source.includes(ROUTER_MODULE)) {
+        continue;
+      }
+      linkScanned.add(file);
+      const extracted = extractSource(source);
+      if (extracted === null || extracted.links.length === 0) {
+        continue;
+      }
+      const { filePath, fileId } = resolveFileRow(scope, file);
+      links.push(...buildFileLinks(scope, filePath, fileId, extracted.links));
     }
   }
 
@@ -331,16 +397,7 @@ export class TanstackScanner implements RouteScanner {
     routes: PersistRouteRow[],
     links: PersistLinkRow[],
   ): void {
-    const primaryPath = toProjectPath(scope.projectRoot, absoluteFile);
-    const candidates = [
-      ...new Set([
-        primaryPath,
-        ...scope.roots.map((root) => toProjectPath(root, absoluteFile)),
-      ]),
-    ];
-    const fileRow = findFileRow(scope.db, scope.tables, candidates);
-    const filePath = fileRow?.path ?? primaryPath;
-    const fileId = fileRow?.id ?? null;
+    const { filePath, fileId } = resolveFileRow(scope, absoluteFile);
 
     const defs = extracted.codeRoutes;
     const byName = new Map<string, ExtractedCodeRoute>();
@@ -440,6 +497,7 @@ export class TanstackScanner implements RouteScanner {
     state: DirectoryState,
     routes: PersistRouteRow[],
     links: PersistLinkRow[],
+    linkScanned: Set<string>,
   ): void {
     let entries: fs.Dirent[];
     try {
@@ -469,7 +527,7 @@ export class TanstackScanner implements RouteScanner {
         isRoot: true,
         parentRouteId: state.parentRouteId,
         flags: [],
-      });
+      }, linkScanned);
       routes.push(built.row);
       links.push(...built.links);
       rootRouteId = built.row.id;
@@ -495,7 +553,7 @@ export class TanstackScanner implements RouteScanner {
           isRoot: false,
           parentRouteId: rootRouteId,
           flags: file.lazy ? ["lazy"] : [],
-        });
+        }, linkScanned);
         routes.push(built.row);
         links.push(...built.links);
         dirRouteId = built.row.id;
@@ -509,7 +567,7 @@ export class TanstackScanner implements RouteScanner {
           isRoot: false,
           parentRouteId: dirRouteId ?? rootRouteId,
           flags: file.lazy ? ["pathless", "lazy"] : ["pathless"],
-        });
+        }, linkScanned);
         routes.push(built.row);
         links.push(...built.links);
         pathlessIds.set(file.layoutName ?? "", built.row.id);
@@ -523,7 +581,7 @@ export class TanstackScanner implements RouteScanner {
         isRoot: false,
         parentRouteId: dirRouteId ?? rootRouteId,
         flags: file.lazy ? ["lazy"] : [],
-      });
+      }, linkScanned);
       routes.push(built.row);
       links.push(...built.links);
     }
@@ -534,33 +592,35 @@ export class TanstackScanner implements RouteScanner {
       }
       if (entry.name.startsWith("_") && entry.name.length > 1) {
         const layoutName = entry.name.slice(1);
+          this.walkDirectory(
+            scope,
+            path.join(dir, entry.name),
+            {
+              urlSegments: state.urlSegments,
+              parentRouteId:
+                pathlessIds.get(layoutName) ?? dirRouteId ?? rootRouteId,
+            },
+            routes,
+            links,
+            linkScanned,
+          );
+          continue;
+        }
+        const segment = dirUrlSegment(entry.name);
+        if (segment === null) {
+          continue;
+        }
         this.walkDirectory(
           scope,
           path.join(dir, entry.name),
           {
-            urlSegments: state.urlSegments,
-            parentRouteId:
-              pathlessIds.get(layoutName) ?? dirRouteId ?? rootRouteId,
+            urlSegments: [...state.urlSegments, segment],
+            parentRouteId: dirRouteId ?? rootRouteId,
           },
           routes,
           links,
+          linkScanned,
         );
-        continue;
-      }
-      const segment = dirUrlSegment(entry.name);
-      if (segment === null) {
-        continue;
-      }
-      this.walkDirectory(
-        scope,
-        path.join(dir, entry.name),
-        {
-          urlSegments: [...state.urlSegments, segment],
-          parentRouteId: dirRouteId ?? rootRouteId,
-        },
-        routes,
-        links,
-      );
     }
   }
 
@@ -568,17 +628,10 @@ export class TanstackScanner implements RouteScanner {
     scope: ScanScope,
     absoluteFile: string,
     args: RowArgs,
+    linkScanned: Set<string>,
   ): { row: PersistRouteRow; links: PersistLinkRow[] } {
-    const primaryPath = toProjectPath(scope.projectRoot, absoluteFile);
-    const candidates = [
-      ...new Set([
-        primaryPath,
-        ...scope.roots.map((root) => toProjectPath(root, absoluteFile)),
-      ]),
-    ];
-    const fileRow = findFileRow(scope.db, scope.tables, candidates);
-    const filePath = fileRow?.path ?? primaryPath;
-    const fileId = fileRow?.id ?? null;
+    linkScanned.add(absoluteFile);
+    const { filePath, fileId } = resolveFileRow(scope, absoluteFile);
 
     let source: string | null;
     try {
