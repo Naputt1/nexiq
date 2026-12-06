@@ -266,6 +266,77 @@ function extractJsxRoutes(
   }
 }
 
+/**
+ * Add one React Router v5 route. v5 `<Route>` paths are full paths (no
+ * nesting), so every route is top-level with type "page" — including "/" and
+ * pathless catch-alls, which v5 normalizes to "/*".
+ */
+function addRouteV5(
+  routes: ExtractedRoute[],
+  rawPath: string,
+  componentName: string | null,
+): void {
+  const fullPath = joinRoutePath("/", rawPath);
+  const analyzed = analyzePath(fullPath);
+  const depth = analyzed.segmentNames.length + analyzed.dynamicParams.length;
+  const data: RouteData = {
+    fullPath,
+    segmentNames: analyzed.segmentNames,
+    dynamicParams: analyzed.dynamicParams,
+    hasParams: analyzed.dynamicParams.length > 0,
+  };
+  routes.push({
+    pathPattern: fullPath,
+    routeType: "page",
+    routeKind: analyzed.routeKind,
+    componentName,
+    parentIndex: null,
+    data,
+    priority: computePriority(analyzed.routeKind, depth, false, false),
+  });
+}
+
+/**
+ * Walk the children of a v5 `<Switch>`, emitting one flat route per v5
+ * `<Route>`. v5 routes use `component`/`render`/`children` instead of
+ * `element`, never nest, and a missing `path` is a catch-all. `exact` and
+ * `strict` only affect matching, not the pattern, so they are ignored.
+ */
+function extractJsxRoutesV5(
+  children: readonly t.Node[],
+  routes: ExtractedRoute[],
+): void {
+  for (const child of children) {
+    if (t.isJSXFragment(child)) {
+      extractJsxRoutesV5(child.children, routes);
+      continue;
+    }
+    if (!t.isJSXElement(child)) {
+      continue;
+    }
+    const tag = jsxTagName(child.openingElement.name);
+    if (tag === "Fragment" || tag === "React.Fragment") {
+      extractJsxRoutesV5(child.children, routes);
+      continue;
+    }
+    if (tag !== "Route") {
+      continue;
+    }
+    const pathAttribute = findJsxAttribute(child.openingElement, "path");
+    const rawPath = pathAttribute
+      ? (literalString(pathAttribute.value ?? null) ?? "*")
+      : "*";
+    const componentAttribute = findJsxAttribute(
+      child.openingElement,
+      "component",
+    );
+    const componentName = componentAttribute
+      ? componentNameFromValue(componentAttribute.value ?? null)
+      : null;
+    addRouteV5(routes, rawPath, componentName);
+  }
+}
+
 function extractRouteObjects(
   nodes: readonly t.Node[],
   parent: RouteParent,
@@ -439,6 +510,10 @@ export function extractSource(code: string): ExtractedSource | null {
       const tag = jsxTagName(node.openingElement.name);
       if (tag === "Routes") {
         extractJsxRoutes(node.children, { index: null, path: "/" }, routes);
+        return;
+      }
+      if (tag === "Switch") {
+        extractJsxRoutesV5(node.children, routes);
         return;
       }
       if (tag !== "Link" && tag !== "Navigate") {
