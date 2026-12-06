@@ -409,6 +409,106 @@ describe("ProjectManager", () => {
     // Should hit line 94
   });
 
+  it("should load an extension from the project's node_modules", async () => {
+    const fsActual =
+      await vi.importActual<typeof import("node:fs")>("node:fs");
+    const osActual = await vi.importActual<typeof import("node:os")>("node:os");
+    const tmpDir = fsActual.mkdtempSync(
+      path.join(osActual.tmpdir(), "nexiq-ext-"),
+    );
+    const extDir = path.join(
+      tmpDir,
+      "node_modules",
+      "@nexiq",
+      "local-ext",
+    );
+    fsActual.mkdirSync(extDir, { recursive: true });
+    fsActual.writeFileSync(
+      path.join(tmpDir, "nexiq.config.json"),
+      JSON.stringify({ extensions: ["@nexiq/local-ext"] }),
+    );
+    fsActual.writeFileSync(
+      path.join(extDir, "package.json"),
+      JSON.stringify({
+        name: "@nexiq/local-ext",
+        version: "0.0.0",
+        type: "module",
+        main: "index.js",
+      }),
+    );
+    fsActual.writeFileSync(
+      path.join(extDir, "index.js"),
+      'export default { id: "local-ext" };\n',
+    );
+
+    // Delegate to the real fs so the fixture files are actually read.
+    vi.mocked(fs.existsSync).mockImplementation(
+      (p: string | fs.PathLike) => fsActual.existsSync(p),
+    );
+    vi.mocked(fs.readFileSync).mockImplementation(
+      ((p: fs.PathOrFileDescriptor, options?: never) =>
+        fsActual.readFileSync(p, options)) as typeof fs.readFileSync,
+    );
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await projectManager.openProject(tmpDir);
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Loaded extension: local-ext"),
+      );
+    } finally {
+      consoleSpy.mockRestore();
+      fsActual.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("should resolve the extension entry via exports", async () => {
+    const fsActual =
+      await vi.importActual<typeof import("node:fs")>("node:fs");
+    const osActual = await vi.importActual<typeof import("node:os")>("node:os");
+    const tmpDir = fsActual.mkdtempSync(
+      path.join(osActual.tmpdir(), "nexiq-ext-"),
+    );
+    const extDir = path.join(tmpDir, "node_modules", "@nexiq", "exports-ext");
+    fsActual.mkdirSync(extDir, { recursive: true });
+    fsActual.writeFileSync(
+      path.join(tmpDir, "nexiq.config.json"),
+      JSON.stringify({ extensions: ["@nexiq/exports-ext"] }),
+    );
+    fsActual.writeFileSync(
+      path.join(extDir, "package.json"),
+      JSON.stringify({
+        name: "@nexiq/exports-ext",
+        version: "0.0.0",
+        type: "module",
+        exports: { ".": { import: "./esm.js" } },
+      }),
+    );
+    fsActual.writeFileSync(
+      path.join(extDir, "esm.js"),
+      'export default { id: "exports-ext" };\n',
+    );
+
+    vi.mocked(fs.existsSync).mockImplementation(
+      (p: string | fs.PathLike) => fsActual.existsSync(p),
+    );
+    vi.mocked(fs.readFileSync).mockImplementation(
+      ((p: fs.PathOrFileDescriptor, options?: never) =>
+        fsActual.readFileSync(p, options)) as typeof fs.readFileSync,
+    );
+
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await projectManager.openProject(tmpDir);
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Loaded extension: exports-ext"),
+      );
+    } finally {
+      consoleSpy.mockRestore();
+      fsActual.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("should close all projects and unsubscribe from watchers", async () => {
     const mockSubscription = { unsubscribe: vi.fn() };
     vi.mocked(watcher.subscribe).mockResolvedValue(

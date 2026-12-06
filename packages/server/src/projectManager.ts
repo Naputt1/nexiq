@@ -85,9 +85,70 @@ import tmp from "tmp";
 
 const execAsync = promisify(exec);
 
-/** Resolve and load an extension module from server's node_modules or global npm roots. */
+/**
+ * Import an extension module from a directory that contains the extension's
+ * package.json. Returns null when the directory does not exist or the module
+ * cannot be imported.
+ */
+async function importExtensionFromDir(
+  candidate: string,
+): Promise<Record<string, unknown> | null> {
+  const candidatePkgJson = path.join(candidate, "package.json");
+  if (!fs.existsSync(candidatePkgJson)) {
+    return null;
+  }
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(candidatePkgJson, "utf-8"),
+    ) as PackageExports;
+    const entry = resolvePackageEntry(pkg);
+    return (await import(
+      pathToFileURL(path.join(candidate, entry)).href
+    )) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+interface PackageExports {
+  exports?: string | Record<string, unknown>;
+  module?: string;
+  main?: string;
+}
+
+/**
+ * Resolve a package's ESM entry: "." in exports (string, import or default
+ * variant) wins, then module, then main, then index.js.
+ */
+function resolvePackageEntry(pkg: PackageExports): string {
+  const dot = typeof pkg.exports === "object" ? pkg.exports?.["."] : undefined;
+  if (typeof dot === "string") {
+    return dot;
+  }
+  if (dot && typeof dot === "object") {
+    const variants = dot as Record<string, unknown>;
+    const imp = variants["import"] ?? variants["default"];
+    if (typeof imp === "string") {
+      return imp;
+    }
+    if (imp && typeof imp === "object") {
+      const defaulted = (imp as Record<string, unknown>)["default"];
+      if (typeof defaulted === "string") {
+        return defaulted;
+      }
+    }
+  }
+  return pkg.module || pkg.main || "index.js";
+}
+
+/**
+ * Resolve and load an extension module: first from the server's own
+ * node_modules (bare import), then from the analyzed project's node_modules,
+ * then from global npm/pnpm roots.
+ */
 async function loadExtensionModule(
   name: string,
+  projectRoot?: string,
 ): Promise<Record<string, unknown> | null> {
   // 1. Try bare import (resolves from server's own node_modules)
   try {
@@ -96,7 +157,17 @@ async function loadExtensionModule(
     // fall through
   }
 
-  // 2. Try global npm/pnpm roots
+  // 2. Try the analyzed project's node_modules
+  if (projectRoot) {
+    const fromProject = await importExtensionFromDir(
+      path.join(projectRoot, "node_modules", name),
+    );
+    if (fromProject) {
+      return fromProject;
+    }
+  }
+
+  // 3. Try global npm/pnpm roots
   const globalPaths: string[] = [
     "/usr/local/lib/node_modules",
     "/opt/homebrew/lib/node_modules",
@@ -130,18 +201,11 @@ async function loadExtensionModule(
   }
 
   for (const globalPath of globalPaths) {
-    const candidate = path.join(globalPath, name);
-    const candidatePkgJson = path.join(candidate, "package.json");
-    if (fs.existsSync(candidatePkgJson)) {
-      try {
-        const pkg = JSON.parse(fs.readFileSync(candidatePkgJson, "utf-8"));
-        const entry = pkg.module || pkg.main || "index.js";
-        return (await import(
-          pathToFileURL(path.join(candidate, entry)).href
-        )) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
+    const fromGlobal = await importExtensionFromDir(
+      path.join(globalPath, name),
+    );
+    if (fromGlobal) {
+      return fromGlobal;
     }
   }
 
@@ -772,7 +836,7 @@ export class ProjectManager {
     const extensions: Extension[] = [];
     for (const name of extensionNames) {
       try {
-        const loaded = await loadExtensionModule(name);
+        const loaded = await loadExtensionModule(name, cacheRoot);
         if (!loaded) {
           console.error(
             `Failed to load extension ${name}: not found in any resolve path`,
