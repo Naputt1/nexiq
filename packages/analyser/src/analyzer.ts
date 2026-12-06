@@ -1,5 +1,4 @@
 import fs from "node:fs";
-import path from "node:path";
 import os from "node:os";
 import { PackageJson } from "./db/packageJson.ts";
 import analyzeFiles from "./analyzer/index.ts";
@@ -7,6 +6,7 @@ import { getFiles, getViteConfig } from "./analyzer/utils.ts";
 import minimist from "minimist";
 import { SqliteDB } from "./db/sqlite.ts";
 import { ensureAnalysisRuntime } from "./runtime.ts";
+import { writeGraphJson } from "./stream-output.ts";
 
 const args = minimist(process.argv.slice(2));
 
@@ -60,8 +60,7 @@ export async function main() {
     console.log(`SQLite written to ${SQLITE_FILE}`);
   }
 
-  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-  fs.writeFileSync(OUT_FILE, JSON.stringify(graph, null, 2));
+  writeGraphJson(OUT_FILE, graph, { pretty: true });
   console.log(`Graph written to ${OUT_FILE}`);
 }
 

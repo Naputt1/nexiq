@@ -1,10 +1,9 @@
-import fs from "node:fs";
-import path from "node:path";
 import os from "node:os";
 import { analyzeProject } from "./lib.ts";
 import { getViteConfig } from "./analyzer/utils.ts";
 import minimist from "minimist";
 import { ensureAnalysisRuntime } from "./runtime.ts";
+import { writeGraphJson } from "./stream-output.ts";
 
 const args = minimist(process.argv.slice(2));
 
@@ -32,11 +31,7 @@ export async function main() {
     fileWorkerThreads: useThreads,
   });
 
-  fs.mkdirSync(path.dirname(OUT_FILE), { recursive: true });
-  fs.writeFileSync(
-    OUT_FILE,
-    PRETTY ? JSON.stringify(graph, null, 2) : JSON.stringify(graph),
-  );
+  writeGraphJson(OUT_FILE, graph, { pretty: PRETTY });
   console.log(`Graph written to ${OUT_FILE}`);
 }
 

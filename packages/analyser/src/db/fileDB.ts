@@ -1712,6 +1712,17 @@ export class FileDB {
     );
   }
 
+  // Per-file serialization: stringifies one file at a time so the whole files
+  // Record never materializes. Companion to getData() (kept unchanged for
+  // compatibility), used by the streaming JSON output path.
+  public forEachFileJson(
+    callback: (entry: { path: string; json: string }) => void,
+  ): void {
+    for (const [path, file] of this.files.entries()) {
+      callback({ path, json: JSON.stringify(file.getData()) });
+    }
+  }
+
   public addExport(
     fileName: string,
     exportData: Omit<ComponentFileExport, "id">,
