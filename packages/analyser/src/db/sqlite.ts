@@ -23,6 +23,7 @@ import type {
 } from "@nexiq/shared";
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
+import { getDeterministicId } from "../utils/hash.ts";
 import type { FileRunStatus } from "../types.ts";
 import {
   PersistedVarSkeletons,
@@ -83,6 +84,26 @@ const varBackfillCache = new Map<
   string,
   { value: CachedVarBackfill; uses: number }
 >();
+
+/**
+ * The warm flow reads every cached file twice: packageMaster hydrates the live
+ * component DB from the blob, then centralMaster reads the same blob again for
+ * the merged graph (test mode's remap pass or production's merge stream). The
+ * second read re-parsed the blob and repeated the row backfill to rebuild an
+ * object identical to the first. Keep the finished result until that follow-up
+ * read consumes it, and validate it against the current blob so an out-of-band
+ * rewrite (another process, or a raw UPDATE) still rehydrates fresh data.
+ * One use is expected: the follow-up read is the last consumer, so any further
+ * read re-parses from the DB. Only the discover pass opts in (`remember`) —
+ * cold blobs are written and then read once, and caching them would retain a
+ * whole graph's file objects through the merge for no reuse. Writes invalidate
+ * the entry.
+ */
+const fileResultCache = new Map<
+  string,
+  { value: ComponentFile; digest: string; uses: number }
+>();
+const FILE_RESULT_CACHE_LIMIT = 5000;
 
 export class SqliteDB extends BaseSqliteDB {
   /**
@@ -765,8 +786,9 @@ export class SqliteDB extends BaseSqliteDB {
 
   public getLatestSuccessfulFileResult(
     filePath: string,
+    remember = false,
   ): ComponentFile | undefined {
-    return this.loadFileResults(filePath);
+    return this.loadFileResults(filePath, remember);
   }
 
   /**
@@ -811,6 +833,24 @@ export class SqliteDB extends BaseSqliteDB {
 
   private invalidateVarBackfill(filePath: string): void {
     varBackfillCache.delete(this.varCacheKey(filePath));
+    fileResultCache.delete(this.varCacheKey(filePath));
+  }
+
+  private rememberFileResult(
+    filePath: string,
+    value: ComponentFile,
+    digest: string,
+  ): ComponentFile {
+    fileResultCache.set(this.varCacheKey(filePath), {
+      value,
+      digest,
+      uses: 1,
+    });
+    if (fileResultCache.size > FILE_RESULT_CACHE_LIMIT) {
+      const oldest = fileResultCache.keys().next().value;
+      if (oldest !== undefined) fileResultCache.delete(oldest);
+    }
+    return value;
   }
 
   private getVarRowsForFile(fileId: number): FileVarRows {
@@ -1354,7 +1394,10 @@ export class SqliteDB extends BaseSqliteDB {
     batch();
   }
 
-  public loadFileResults(filePath: string): ComponentFile | undefined {
+  public loadFileResults(
+    filePath: string,
+    remember = false,
+  ): ComponentFile | undefined {
     // Fast path: the blob written alongside the rows. File blobs omit
     // `relations` (the rows are the source of truth), `import`/`tsTypes`
     // (entities rows), and `starExports`/`defaultExport` (files columns), so
@@ -1368,6 +1411,18 @@ export class SqliteDB extends BaseSqliteDB {
       | { data_json: string }
       | undefined;
     if (blob?.data_json) {
+      const cacheKey = this.varCacheKey(filePath);
+      const memo = fileResultCache.get(cacheKey);
+      // Hashing 18KB of JSON per file only pays off when it either validates a
+      // memo entry or feeds one; a cold blob is written and read once, so it
+      // skips the hash entirely.
+      const digest =
+        memo || remember ? getDeterministicId(blob.data_json) : undefined;
+      if (memo && memo.digest === digest) {
+        memo.uses -= 1;
+        if (memo.uses <= 0) fileResultCache.delete(cacheKey);
+        return memo.value;
+      }
       const cached = JSON.parse(blob.data_json) as ComponentFile;
       const backfillRelations = cached.relations === undefined;
       const backfillImport = cached.import === undefined;
@@ -1461,9 +1516,13 @@ export class SqliteDB extends BaseSqliteDB {
           relations,
           ...(cached.entryPoint ? { entryPoint: cached.entryPoint } : {}),
         };
-        return rebuilt;
+        return remember && digest
+          ? this.rememberFileResult(filePath, rebuilt, digest)
+          : rebuilt;
       }
-      return cached;
+      return remember && digest
+        ? this.rememberFileResult(filePath, cached, digest)
+        : cached;
     }
 
     const fileRow = this.getFileByPath(filePath);
