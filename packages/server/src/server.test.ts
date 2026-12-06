@@ -551,6 +551,7 @@ describe("BackendServer", () => {
           name: "Button",
           kind: "component",
           file: "/src/Button.tsx",
+          sourceFile: "/src/Button.tsx",
           line: 1,
           column: 1,
           distance: 0 as const,

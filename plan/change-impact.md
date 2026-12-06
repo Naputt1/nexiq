@@ -19,10 +19,11 @@ Status: implemented, tests green, awaiting PR.
 - Default kinds are every relation kind except `parent-child` (scope nesting is
   not a dependency edge). `includeTests` defaults to false and prunes test-file
   consumers, including their dependents.
-- `completeness` is always `partial`: dynamic imports, HOCs, and string-based
-  references are invisible to the relation graph. The answer says so and points
-  at `grep_search` rather than inviting another graph retry. Truncation by
-  `limit` adds its own reason text and `truncated: true`.
+- `completeness` is always `partial`: dynamic imports are followed through
+  their target files, but HOCs and string-based references are invisible to the
+  relation graph. The answer says so and points at `grep_search` rather than
+  inviting another graph retry. Truncation by `limit` adds its own reason text
+  and `truncated: true`.
 - `includeRoutes` appends `routes` rows for the seed and affected components
   (`component_symbol_id`, `via: "route"`) when the router extension's tables
   exist; affected routes are grouped into the same `files` list.

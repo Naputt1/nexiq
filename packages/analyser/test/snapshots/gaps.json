@@ -3425,6 +3425,16 @@
       },
       "relations": [
         {
+          "from_id": "c6257ed9266c4c0e",
+          "to_id": "/src/Other.tsx",
+          "kind": "dynamic-import",
+          "line": 11,
+          "column": 29,
+          "data_json": {
+            "source": "./Other"
+          }
+        },
+        {
           "from_id": "4853d90a649b72f4",
           "to_id": "aedf4afc1daad3ba",
           "kind": "usage-read",

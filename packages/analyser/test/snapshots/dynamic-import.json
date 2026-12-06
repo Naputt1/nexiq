@@ -1,0 +1,1269 @@
+{
+  "files": {
+    "/src/mod.ts": {
+      "path": "/src/mod.ts",
+      "hash": "bf6ad035e12ab847",
+      "package_id": "sample-dynamic-import@0.0.0",
+      "import": {},
+      "export": {
+        "value": {
+          "id": "646c19ec7dbf455d",
+          "name": "value",
+          "type": "named",
+          "exportKind": "value"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "646c19ec7dbf455d": {
+          "id": "646c19ec7dbf455d",
+          "name": {
+            "type": "identifier",
+            "name": "value",
+            "loc": {
+              "line": 1,
+              "column": 13
+            },
+            "id": "87d57e269b9df0f0"
+          },
+          "kind": "normal",
+          "type": "data",
+          "file": "/src/mod.ts",
+          "hash": "84755e951cf89ad4",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 13
+          },
+          "children": {}
+        }
+      },
+      "relations": []
+    },
+    "/src/loader.ts": {
+      "path": "/src/loader.ts",
+      "hash": "5d3280fc42c48274",
+      "package_id": "sample-dynamic-import@0.0.0",
+      "import": {},
+      "export": {
+        "loadLazy": {
+          "id": "7ea873bf4e95dbe6",
+          "name": "loadLazy",
+          "type": "named",
+          "exportKind": "function"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "7ea873bf4e95dbe6": {
+          "id": "7ea873bf4e95dbe6",
+          "name": {
+            "type": "identifier",
+            "name": "loadLazy",
+            "loc": {
+              "line": 2,
+              "column": 22
+            },
+            "id": "23fed86cad0eb638"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/loader.ts",
+          "hash": "2f75efe8f6c673b1",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 2,
+            "column": 22
+          },
+          "var": {
+            "f9dd0f63ef670a27": {
+              "id": "f9dd0f63ef670a27",
+              "name": {
+                "type": "identifier",
+                "name": "m",
+                "loc": {
+                  "line": 3,
+                  "column": 8
+                },
+                "id": "f0904807418c57fc"
+              },
+              "kind": "normal",
+              "type": "data",
+              "file": "/src/loader.ts",
+              "hash": "c548760306f2be0d",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 3,
+                "column": 8
+              },
+              "children": {}
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 2,
+              "column": 7
+            },
+            "end": {
+              "line": 5,
+              "column": 1
+            }
+          },
+          "async": true,
+          "return": {
+            "type": "ref",
+            "refType": "qualified",
+            "names": [
+              "m",
+              "lazyValue"
+            ]
+          }
+        }
+      },
+      "relations": [
+        {
+          "from_id": "7ea873bf4e95dbe6",
+          "to_id": "/src/lazy-module.ts",
+          "kind": "dynamic-import",
+          "line": 3,
+          "column": 18,
+          "data_json": {
+            "source": "./lazy-module"
+          }
+        },
+        {
+          "from_id": "f9dd0f63ef670a27",
+          "to_id": "7ea873bf4e95dbe6",
+          "kind": "usage-read",
+          "line": 4,
+          "column": 9,
+          "data_json": {
+            "usageId": "2af8530b761f2ff4",
+            "filePath": "/src/loader.ts",
+            "line": 4,
+            "column": 9,
+            "ownerId": "7ea873bf4e95dbe6",
+            "ownerKind": "normal",
+            "accessPath": [
+              "lazyValue"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "m.lazyValue"
+          }
+        }
+      ]
+    },
+    "/src/lazy-module.ts": {
+      "path": "/src/lazy-module.ts",
+      "hash": "c4d50816ce00cf95",
+      "package_id": "sample-dynamic-import@0.0.0",
+      "import": {},
+      "export": {
+        "lazyValue": {
+          "id": "bd6c20d463cc97eb",
+          "name": "lazyValue",
+          "type": "named",
+          "exportKind": "value"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "bd6c20d463cc97eb": {
+          "id": "bd6c20d463cc97eb",
+          "name": {
+            "type": "identifier",
+            "name": "lazyValue",
+            "loc": {
+              "line": 1,
+              "column": 13
+            },
+            "id": "2232653669be6ae8"
+          },
+          "kind": "normal",
+          "type": "data",
+          "file": "/src/lazy-module.ts",
+          "hash": "fee518108d70c974",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 13
+          },
+          "children": {}
+        }
+      },
+      "relations": []
+    },
+    "/src/Lazy.tsx": {
+      "path": "/src/Lazy.tsx",
+      "hash": "b513aa90e8ebe5fd",
+      "package_id": "sample-dynamic-import@0.0.0",
+      "import": {},
+      "export": {
+        "LazyThing": {
+          "id": "b238b8a768cd81b1",
+          "name": "LazyThing",
+          "type": "default",
+          "exportKind": "value"
+        }
+      },
+      "starExports": [],
+      "defaultExport": "LazyThing",
+      "tsTypes": {},
+      "var": {
+        "b238b8a768cd81b1": {
+          "id": "b238b8a768cd81b1",
+          "name": {
+            "type": "identifier",
+            "name": "LazyThing",
+            "loc": {
+              "line": 1,
+              "column": 16
+            },
+            "id": "bd0cd7f3f4ce64f7"
+          },
+          "kind": "component",
+          "type": "function",
+          "file": "/src/Lazy.tsx",
+          "hash": "4939263be70aa00b",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 16
+          },
+          "var": {
+            "77053adaaa371fb0": {
+              "id": "77053adaaa371fb0",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@2:9",
+                "loc": {
+                  "line": 2,
+                  "column": 9
+                },
+                "id": "869121b4aba3af5c"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/Lazy.tsx",
+              "hash": "4b72b684b32a0731",
+              "dependencies": {},
+              "loc": {
+                "line": 2,
+                "column": 9
+              },
+              "render": {
+                "id": "cde6ce46de756e52",
+                "srcId": "cde6ce46de756e52",
+                "instanceId": "cde6ce46de756e52",
+                "tag": "div",
+                "dependencies": [],
+                "isDependency": false,
+                "loc": {
+                  "line": 2,
+                  "column": 9
+                },
+                "renderIndex": 0,
+                "kind": "jsx",
+                "children": {}
+              },
+              "srcId": "/src/Lazy.tsx:div:2:9"
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 7
+            },
+            "end": {
+              "line": 3,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": "77053adaaa371fb0",
+          "children": {
+            "cde6ce46de756e52": {
+              "id": "cde6ce46de756e52",
+              "srcId": "cde6ce46de756e52",
+              "instanceId": "cde6ce46de756e52",
+              "tag": "div",
+              "dependencies": [],
+              "isDependency": false,
+              "loc": {
+                "line": 2,
+                "column": 9
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {}
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [],
+          "hooks": [],
+          "effects": {},
+          "componentType": "Function",
+          "contexts": []
+        }
+      },
+      "relations": []
+    },
+    "/src/App.tsx": {
+      "path": "/src/App.tsx",
+      "hash": "5d4608f7b6f53543",
+      "package_id": "sample-dynamic-import@0.0.0",
+      "import": {
+        "lazy": {
+          "localName": "lazy",
+          "importedName": "lazy",
+          "source": "react",
+          "type": "named",
+          "importKind": "value"
+        },
+        "Suspense": {
+          "localName": "Suspense",
+          "importedName": "Suspense",
+          "source": "react",
+          "type": "named",
+          "importKind": "value"
+        }
+      },
+      "export": {
+        "App": {
+          "id": "311c554b828f67a5",
+          "name": "App",
+          "type": "named",
+          "exportKind": "component"
+        },
+        "loadModule": {
+          "id": "64266f67709f8e6a",
+          "name": "loadModule",
+          "type": "named",
+          "exportKind": "function"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "1a1279602a472ee": {
+          "id": "1a1279602a472ee",
+          "name": {
+            "type": "identifier",
+            "name": "LazyThing",
+            "loc": {
+              "line": 3,
+              "column": 6
+            },
+            "id": "bd0cd7f3f4ce64f7"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/App.tsx",
+          "hash": "c98c2366d68b085d",
+          "declarationKind": "const",
+          "dependencies": {
+            "fed6a0905a629067": {
+              "id": "fed6a0905a629067",
+              "name": "lazy"
+            }
+          },
+          "loc": {
+            "line": 3,
+            "column": 6
+          },
+          "var": {
+            "60f2566dc268a277": {
+              "id": "60f2566dc268a277",
+              "name": {
+                "type": "identifier",
+                "name": "anonymous@3:23",
+                "loc": {
+                  "line": 3,
+                  "column": 23
+                },
+                "id": "fe3cac5d2f1ab674"
+              },
+              "kind": "normal",
+              "type": "function",
+              "file": "/src/App.tsx",
+              "hash": "4d25a43a2d9e3dfc",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 3,
+                "column": 23
+              },
+              "var": {},
+              "scope": {
+                "start": {
+                  "line": 3,
+                  "column": 23
+                },
+                "end": {
+                  "line": 3,
+                  "column": 45
+                }
+              },
+              "return": {
+                "type": "literal-type",
+                "literal": {
+                  "type": "string",
+                  "value": "import(\"./Lazy\")"
+                }
+              }
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 3,
+              "column": 23
+            },
+            "end": {
+              "line": 3,
+              "column": 45
+            }
+          },
+          "async": false
+        },
+        "311c554b828f67a5": {
+          "id": "311c554b828f67a5",
+          "name": {
+            "type": "identifier",
+            "name": "App",
+            "loc": {
+              "line": 5,
+              "column": 16
+            },
+            "id": "ce7286aa30b0e33b"
+          },
+          "kind": "component",
+          "type": "function",
+          "file": "/src/App.tsx",
+          "hash": "d118ac316ed43253",
+          "dependencies": {},
+          "loc": {
+            "line": 5,
+            "column": 16
+          },
+          "var": {
+            "459ac2f29f7a521a": {
+              "id": "459ac2f29f7a521a",
+              "name": {
+                "type": "identifier",
+                "name": "loadNamed",
+                "loc": {
+                  "line": 6,
+                  "column": 8
+                },
+                "id": "8ef8d75beb8925f3"
+              },
+              "kind": "normal",
+              "type": "function",
+              "file": "/src/App.tsx",
+              "hash": "4eb6c68fa4383c1d",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 6,
+                "column": 8
+              },
+              "var": {
+                "91b86a2c3990168e": {
+                  "id": "91b86a2c3990168e",
+                  "name": {
+                    "type": "identifier",
+                    "name": "anonymous@6:48",
+                    "loc": {
+                      "line": 6,
+                      "column": 48
+                    },
+                    "id": "7b7305df06245937"
+                  },
+                  "kind": "normal",
+                  "type": "function",
+                  "file": "/src/App.tsx",
+                  "hash": "eaddd25a3b3a821",
+                  "declarationKind": "const",
+                  "dependencies": {},
+                  "loc": {
+                    "line": 6,
+                    "column": 48
+                  },
+                  "var": {},
+                  "scope": {
+                    "start": {
+                      "line": 6,
+                      "column": 48
+                    },
+                    "end": {
+                      "line": 6,
+                      "column": 66
+                    }
+                  },
+                  "return": {
+                    "type": "ref",
+                    "refType": "qualified",
+                    "names": [
+                      "m",
+                      "LazyThing"
+                    ]
+                  }
+                }
+              },
+              "scope": {
+                "start": {
+                  "line": 6,
+                  "column": 20
+                },
+                "end": {
+                  "line": 6,
+                  "column": 67
+                }
+              },
+              "async": false,
+              "return": {
+                "type": "literal-type",
+                "literal": {
+                  "type": "string",
+                  "value": "import(\"./Lazy\").then(m => m.LazyThing)"
+                }
+              }
+            },
+            "535e5e35ce46224b": {
+              "id": "535e5e35ce46224b",
+              "name": {
+                "type": "identifier",
+                "name": "loadExternal",
+                "loc": {
+                  "line": 7,
+                  "column": 8
+                },
+                "id": "cc4dd7c1f5cbe2da"
+              },
+              "kind": "normal",
+              "type": "function",
+              "file": "/src/App.tsx",
+              "hash": "d125b82e6850c43a",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 7,
+                "column": 8
+              },
+              "var": {},
+              "scope": {
+                "start": {
+                  "line": 7,
+                  "column": 23
+                },
+                "end": {
+                  "line": 7,
+                  "column": 47
+                }
+              },
+              "async": false,
+              "return": {
+                "type": "literal-type",
+                "literal": {
+                  "type": "string",
+                  "value": "import(\"some-pkg\")"
+                }
+              }
+            },
+            "bcd0046bb8d1f6a1": {
+              "id": "bcd0046bb8d1f6a1",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@10:4",
+                "loc": {
+                  "line": 10,
+                  "column": 4
+                },
+                "id": "d3118c1360866c4e"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/App.tsx",
+              "hash": "6aec7de9219b2397",
+              "dependencies": {
+                "3b827add855566d8": {
+                  "id": "3b827add855566d8",
+                  "name": "jsx@10:24"
+                },
+                "97cf3327e298b004": {
+                  "id": "97cf3327e298b004",
+                  "name": "jsx@11:6"
+                },
+                "e154d6be45200aa9": {
+                  "id": "e154d6be45200aa9",
+                  "name": "jsx@12:6"
+                },
+                "e5ae403b1dc7ed60": {
+                  "id": "e5ae403b1dc7ed60",
+                  "name": "jsx@13:6"
+                }
+              },
+              "loc": {
+                "line": 10,
+                "column": 4
+              },
+              "render": {
+                "id": "8af9cae30e540330",
+                "srcId": "Suspense",
+                "instanceId": "8af9cae30e540330",
+                "tag": "Suspense",
+                "dependencies": [
+                  {
+                    "id": "eb65fd72e14cb67a",
+                    "name": "fallback",
+                    "value": {
+                      "type": "literal-type",
+                      "literal": {
+                        "type": "string",
+                        "value": "<div>Loading...</div>"
+                      }
+                    }
+                  }
+                ],
+                "isDependency": true,
+                "loc": {
+                  "line": 10,
+                  "column": 4
+                },
+                "renderIndex": 0,
+                "kind": "jsx",
+                "children": {
+                  "67095e2fab43d7c1": {
+                    "id": "67095e2fab43d7c1",
+                    "srcId": "67095e2fab43d7c1",
+                    "instanceId": "67095e2fab43d7c1",
+                    "tag": "div",
+                    "dependencies": [],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 10,
+                      "column": 24
+                    },
+                    "parentId": "8af9cae30e540330",
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {}
+                  },
+                  "bf9bc8c66add09e1": {
+                    "id": "bf9bc8c66add09e1",
+                    "srcId": "1a1279602a472ee",
+                    "instanceId": "bf9bc8c66add09e1",
+                    "tag": "LazyThing",
+                    "dependencies": [],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 11,
+                      "column": 6
+                    },
+                    "parentId": "8af9cae30e540330",
+                    "renderIndex": 1,
+                    "kind": "jsx",
+                    "children": {}
+                  },
+                  "11ee5a693dc35c5e": {
+                    "id": "11ee5a693dc35c5e",
+                    "srcId": "11ee5a693dc35c5e",
+                    "instanceId": "11ee5a693dc35c5e",
+                    "tag": "button",
+                    "dependencies": [
+                      {
+                        "id": "e67a7184a83a3fcb",
+                        "name": "onClick",
+                        "value": {
+                          "type": "ref",
+                          "refType": "named",
+                          "name": "loadNamed"
+                        },
+                        "valueId": "459ac2f29f7a521a"
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 12,
+                      "column": 6
+                    },
+                    "parentId": "8af9cae30e540330",
+                    "renderIndex": 2,
+                    "kind": "jsx",
+                    "children": {}
+                  },
+                  "83970d359cf6f96c": {
+                    "id": "83970d359cf6f96c",
+                    "srcId": "83970d359cf6f96c",
+                    "instanceId": "83970d359cf6f96c",
+                    "tag": "button",
+                    "dependencies": [
+                      {
+                        "id": "e67a7184a83a3fcb",
+                        "name": "onClick",
+                        "value": {
+                          "type": "ref",
+                          "refType": "named",
+                          "name": "loadExternal"
+                        },
+                        "valueId": "535e5e35ce46224b"
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 13,
+                      "column": 6
+                    },
+                    "parentId": "8af9cae30e540330",
+                    "renderIndex": 3,
+                    "kind": "jsx",
+                    "children": {}
+                  }
+                }
+              },
+              "srcId": "Suspense"
+            },
+            "3b827add855566d8": {
+              "id": "3b827add855566d8",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@10:24",
+                "loc": {
+                  "line": 10,
+                  "column": 24
+                },
+                "id": "5f28b4e7b652f154"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/App.tsx",
+              "hash": "a093994d3212e807",
+              "dependencies": {},
+              "loc": {
+                "line": 10,
+                "column": 24
+              },
+              "render": null,
+              "srcId": "/src/App.tsx:div:10:24"
+            },
+            "97cf3327e298b004": {
+              "id": "97cf3327e298b004",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@11:6",
+                "loc": {
+                  "line": 11,
+                  "column": 6
+                },
+                "id": "18a141393b9b5263"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/App.tsx",
+              "hash": "5783465fb001b0f2",
+              "dependencies": {},
+              "loc": {
+                "line": 11,
+                "column": 6
+              },
+              "render": null,
+              "srcId": "1a1279602a472ee"
+            },
+            "e154d6be45200aa9": {
+              "id": "e154d6be45200aa9",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@12:6",
+                "loc": {
+                  "line": 12,
+                  "column": 6
+                },
+                "id": "1cb36bef813ac66a"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/App.tsx",
+              "hash": "555e0507089ca3af",
+              "dependencies": {
+                "8ef8d75beb8925f3": {
+                  "id": "8ef8d75beb8925f3",
+                  "name": "loadNamed"
+                }
+              },
+              "loc": {
+                "line": 12,
+                "column": 6
+              },
+              "render": null,
+              "srcId": "/src/App.tsx:button:12:6"
+            },
+            "e5ae403b1dc7ed60": {
+              "id": "e5ae403b1dc7ed60",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@13:6",
+                "loc": {
+                  "line": 13,
+                  "column": 6
+                },
+                "id": "38a6425d327ab480"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/App.tsx",
+              "hash": "fdf9674fbbed9164",
+              "dependencies": {
+                "cc4dd7c1f5cbe2da": {
+                  "id": "cc4dd7c1f5cbe2da",
+                  "name": "loadExternal"
+                }
+              },
+              "loc": {
+                "line": 13,
+                "column": 6
+              },
+              "render": null,
+              "srcId": "/src/App.tsx:button:13:6"
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 5,
+              "column": 7
+            },
+            "end": {
+              "line": 16,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": "bcd0046bb8d1f6a1",
+          "children": {
+            "8af9cae30e540330": {
+              "id": "8af9cae30e540330",
+              "srcId": "Suspense",
+              "instanceId": "8af9cae30e540330",
+              "tag": "Suspense",
+              "dependencies": [
+                {
+                  "id": "eb65fd72e14cb67a",
+                  "name": "fallback",
+                  "value": {
+                    "type": "literal-type",
+                    "literal": {
+                      "type": "string",
+                      "value": "<div>Loading...</div>"
+                    }
+                  }
+                }
+              ],
+              "isDependency": true,
+              "loc": {
+                "line": 10,
+                "column": 4
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {
+                "67095e2fab43d7c1": {
+                  "id": "67095e2fab43d7c1",
+                  "srcId": "67095e2fab43d7c1",
+                  "instanceId": "67095e2fab43d7c1",
+                  "tag": "div",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 10,
+                    "column": 24
+                  },
+                  "parentId": "8af9cae30e540330",
+                  "renderIndex": 0,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "bf9bc8c66add09e1": {
+                  "id": "bf9bc8c66add09e1",
+                  "srcId": "1a1279602a472ee",
+                  "instanceId": "bf9bc8c66add09e1",
+                  "tag": "LazyThing",
+                  "dependencies": [],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 11,
+                    "column": 6
+                  },
+                  "parentId": "8af9cae30e540330",
+                  "renderIndex": 1,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "11ee5a693dc35c5e": {
+                  "id": "11ee5a693dc35c5e",
+                  "srcId": "11ee5a693dc35c5e",
+                  "instanceId": "11ee5a693dc35c5e",
+                  "tag": "button",
+                  "dependencies": [
+                    {
+                      "id": "e67a7184a83a3fcb",
+                      "name": "onClick",
+                      "value": {
+                        "type": "ref",
+                        "refType": "named",
+                        "name": "loadNamed"
+                      },
+                      "valueId": "459ac2f29f7a521a"
+                    }
+                  ],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 12,
+                    "column": 6
+                  },
+                  "parentId": "8af9cae30e540330",
+                  "renderIndex": 2,
+                  "kind": "jsx",
+                  "children": {}
+                },
+                "83970d359cf6f96c": {
+                  "id": "83970d359cf6f96c",
+                  "srcId": "83970d359cf6f96c",
+                  "instanceId": "83970d359cf6f96c",
+                  "tag": "button",
+                  "dependencies": [
+                    {
+                      "id": "e67a7184a83a3fcb",
+                      "name": "onClick",
+                      "value": {
+                        "type": "ref",
+                        "refType": "named",
+                        "name": "loadExternal"
+                      },
+                      "valueId": "535e5e35ce46224b"
+                    }
+                  ],
+                  "isDependency": false,
+                  "loc": {
+                    "line": 13,
+                    "column": 6
+                  },
+                  "parentId": "8af9cae30e540330",
+                  "renderIndex": 3,
+                  "kind": "jsx",
+                  "children": {}
+                }
+              }
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [],
+          "hooks": [],
+          "effects": {},
+          "componentType": "Function",
+          "contexts": []
+        },
+        "64266f67709f8e6a": {
+          "id": "64266f67709f8e6a",
+          "name": {
+            "type": "identifier",
+            "name": "loadModule",
+            "loc": {
+              "line": 18,
+              "column": 22
+            },
+            "id": "1c2ec8c6be1cc5e0"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/App.tsx",
+          "hash": "b28b804d14cfeec3",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 18,
+            "column": 22
+          },
+          "var": {
+            "7b510c42c9b569f0": {
+              "id": "7b510c42c9b569f0",
+              "name": {
+                "type": "identifier",
+                "name": "m",
+                "loc": {
+                  "line": 19,
+                  "column": 8
+                },
+                "id": "f0904807418c57fc"
+              },
+              "kind": "normal",
+              "type": "data",
+              "file": "/src/App.tsx",
+              "hash": "99d9bf8c30a1c77e",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 19,
+                "column": 8
+              },
+              "children": {}
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 18,
+              "column": 7
+            },
+            "end": {
+              "line": 21,
+              "column": 1
+            }
+          },
+          "async": true,
+          "return": {
+            "type": "ref",
+            "refType": "qualified",
+            "names": [
+              "m",
+              "value"
+            ]
+          }
+        }
+      },
+      "relations": [
+        {
+          "from_id": "60f2566dc268a277",
+          "to_id": "/src/Lazy.tsx",
+          "kind": "dynamic-import",
+          "line": 3,
+          "column": 29,
+          "data_json": {
+            "source": "./Lazy"
+          }
+        },
+        {
+          "from_id": "459ac2f29f7a521a",
+          "to_id": "/src/Lazy.tsx",
+          "kind": "dynamic-import",
+          "line": 6,
+          "column": 26,
+          "data_json": {
+            "source": "./Lazy"
+          }
+        },
+        {
+          "from_id": "64266f67709f8e6a",
+          "to_id": "/src/mod.ts",
+          "kind": "dynamic-import",
+          "line": 19,
+          "column": 18,
+          "data_json": {
+            "source": "./mod"
+          }
+        },
+        {
+          "from_id": "1a1279602a472ee",
+          "to_id": "symbol:import:/src/App.tsx:lazy",
+          "kind": "usage-call",
+          "line": 3,
+          "column": 18,
+          "data_json": {
+            "usageId": "d20e9051cc8e70ef",
+            "filePath": "/src/App.tsx",
+            "line": 3,
+            "column": 18,
+            "ownerId": "1a1279602a472ee",
+            "ownerKind": "normal",
+            "displayLabel": "lazy"
+          }
+        },
+        {
+          "from_id": "bcd0046bb8d1f6a1",
+          "to_id": "symbol:import:/src/App.tsx:Suspense",
+          "kind": "usage-render-call",
+          "line": 10,
+          "column": 5,
+          "data_json": {
+            "usageId": "b8d6665deb7c9848",
+            "filePath": "/src/App.tsx",
+            "line": 10,
+            "column": 5,
+            "ownerId": "bcd0046bb8d1f6a1",
+            "ownerKind": "normal",
+            "displayLabel": "Suspense"
+          }
+        },
+        {
+          "from_id": "97cf3327e298b004",
+          "to_id": "1a1279602a472ee",
+          "kind": "usage-render-call",
+          "line": 11,
+          "column": 7,
+          "data_json": {
+            "usageId": "39b33436a02ca84b",
+            "filePath": "/src/App.tsx",
+            "line": 11,
+            "column": 7,
+            "ownerId": "97cf3327e298b004",
+            "ownerKind": "normal",
+            "displayLabel": "LazyThing"
+          }
+        },
+        {
+          "from_id": "459ac2f29f7a521a",
+          "to_id": "/src/App.tsx:button:12:6",
+          "kind": "usage-read",
+          "line": 12,
+          "column": 23,
+          "data_json": {
+            "usageId": "32b1cdccfe570fce",
+            "filePath": "/src/App.tsx",
+            "line": 12,
+            "column": 23,
+            "ownerId": "e154d6be45200aa9",
+            "ownerKind": "normal",
+            "displayLabel": "loadNamed"
+          }
+        },
+        {
+          "from_id": "535e5e35ce46224b",
+          "to_id": "/src/App.tsx:button:13:6",
+          "kind": "usage-read",
+          "line": 13,
+          "column": 23,
+          "data_json": {
+            "usageId": "37c5aa1e7b5a6a06",
+            "filePath": "/src/App.tsx",
+            "line": 13,
+            "column": 23,
+            "ownerId": "e5ae403b1dc7ed60",
+            "ownerKind": "normal",
+            "displayLabel": "loadExternal"
+          }
+        },
+        {
+          "from_id": "7b510c42c9b569f0",
+          "to_id": "64266f67709f8e6a",
+          "kind": "usage-read",
+          "line": 20,
+          "column": 9,
+          "data_json": {
+            "usageId": "68c44f8b90b62d5d",
+            "filePath": "/src/App.tsx",
+            "line": 20,
+            "column": 9,
+            "ownerId": "64266f67709f8e6a",
+            "ownerKind": "normal",
+            "accessPath": [
+              "value"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "m.value"
+          }
+        }
+      ]
+    }
+  },
+  "edges": [
+    {
+      "from": "b238b8a768cd81b1",
+      "to": "77053adaaa371fb0",
+      "label": "render",
+      "line": 2,
+      "column": 9
+    },
+    {
+      "from": "Suspense",
+      "to": "311c554b828f67a5",
+      "label": "render",
+      "line": 10,
+      "column": 4
+    },
+    {
+      "from": "1a1279602a472ee",
+      "to": "311c554b828f67a5",
+      "label": "render",
+      "line": 11,
+      "column": 6
+    },
+    {
+      "from": "311c554b828f67a5",
+      "to": "bcd0046bb8d1f6a1",
+      "label": "render",
+      "line": 10,
+      "column": 4
+    },
+    {
+      "from": "311c554b828f67a5",
+      "to": "3b827add855566d8",
+      "label": "render",
+      "line": 10,
+      "column": 24
+    },
+    {
+      "from": "311c554b828f67a5",
+      "to": "97cf3327e298b004",
+      "label": "render",
+      "line": 11,
+      "column": 6
+    },
+    {
+      "from": "311c554b828f67a5",
+      "to": "e154d6be45200aa9",
+      "label": "render",
+      "line": 12,
+      "column": 6
+    },
+    {
+      "from": "311c554b828f67a5",
+      "to": "e5ae403b1dc7ed60",
+      "label": "render",
+      "line": 13,
+      "column": 6
+    },
+    {
+      "from": "bcd0046bb8d1f6a1",
+      "to": "3b827add855566d8",
+      "label": "hook"
+    },
+    {
+      "from": "bcd0046bb8d1f6a1",
+      "to": "97cf3327e298b004",
+      "label": "hook"
+    },
+    {
+      "from": "bcd0046bb8d1f6a1",
+      "to": "e154d6be45200aa9",
+      "label": "hook"
+    },
+    {
+      "from": "bcd0046bb8d1f6a1",
+      "to": "e5ae403b1dc7ed60",
+      "label": "hook"
+    },
+    {
+      "from": "e154d6be45200aa9",
+      "to": "8ef8d75beb8925f3",
+      "label": "hook"
+    },
+    {
+      "from": "e5ae403b1dc7ed60",
+      "to": "cc4dd7c1f5cbe2da",
+      "label": "hook"
+    }
+  ],
+  "resolve": []
+}
