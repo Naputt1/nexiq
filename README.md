@@ -153,8 +153,12 @@ Flags: `--projects` (comma-separated tier names), `--reps` (default 3),
 `--threads` (parallel file worker threads, default CPU count),
 `--package-concurrency` (parallel workspace packages for monorepos; default auto),
 `--no-sqlite` (skip SQLite persistence — SQLite writes are ~2/3 of monorepo analysis
-time; see the `persist` option on `analyzeProject`), `--out` (results path).
-Results land in `benchmarks/results/analysis/`.
+time; see the `persist` option on `analyzeProject`), `--out` (results path),
+`--rebuild` (rebuild `@nexiq/analyser` when its `dist` is older than `src`
+instead of aborting). Startup compares the newest `packages/analyser/src/**/*.ts`
+mtime with the newest `packages/analyser/dist/**/*.js` mtime; a stale dist aborts
+the run so recorded results cannot mix builds. Results land in
+`benchmarks/results/analysis/` and include `analyserBuildFresh`.
 
 ### Package-Level Entry Commands
 
