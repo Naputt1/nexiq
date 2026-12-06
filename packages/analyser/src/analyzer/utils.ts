@@ -16,8 +16,17 @@ export function getViteConfig(dir: string): string | null {
 }
 
 export function getFiles(dir: string, customIgnore: string[] = []): string[] {
+  // fast-glob does not expand a symlinked `cwd`: opening a project through a
+  // symlink (common for benchmarks and shared checkouts) silently yields zero
+  // files. Scan the resolved directory; the returned paths stay relative.
+  let scanDir = dir;
+  try {
+    scanDir = fs.realpathSync(dir);
+  } catch {
+    // Missing path: let glob return an empty list as before.
+  }
   const allFiles = glob.sync("**/*.{js,jsx,ts,tsx}", {
-    cwd: dir,
+    cwd: scanDir,
     absolute: false,
     ignore: [
       "**/node_modules/**",
@@ -35,7 +44,7 @@ export function getFiles(dir: string, customIgnore: string[] = []): string[] {
 
   // Safety filter: only return actual files, not directories that matched by name
   return allFiles.filter((f) => {
-    const fullPath = path.join(dir, f);
+    const fullPath = path.join(scanDir, f);
     try {
       return fs.statSync(fullPath).isFile();
     } catch {

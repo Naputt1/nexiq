@@ -1,3 +1,4 @@
+import path from "node:path";
 import type Database from "better-sqlite3";
 
 import { isTestFile as isTestFilePath } from "./testFile.js";
@@ -25,18 +26,20 @@ export type ImpactRelationKind = (typeof DEFAULT_IMPACT_KINDS)[number];
 /**
  * Relation kinds whose edges point from the consumer to the thing consumed:
  * `usage-call`/`usage-render-call`/`usage-write` go from the owning symbol to
- * the callee/rendered component/state it touches, `re-export` goes from the
- * barrel symbol to the original export, and `dynamic-import` goes from the
- * importing owner to the loaded file.
+ * the callee/rendered component/state it touches, and `dynamic-import` goes
+ * from the importing owner to the loaded file.
  *
  * Every other impact kind points the other way: `render`, `import`,
  * `dependency` and `usage-read` edges go from the consumed symbol to its
  * consumer (the analyzer's child-to-parent convention). The traversal follows
  * both shapes toward the consumer, so seeding on X answers "who uses X" rather
  * than "what does X use".
+ *
+ * `re-export` is handled separately as a transparent alias: a barrel does not
+ * break when its target changes, and the files that import through the barrel
+ * are the real consumers.
  */
 const CONSUMER_TO_TARGET_KINDS = new Set<string>([
-  "re-export",
   "usage-call",
   "usage-render-call",
   "usage-write",
@@ -282,8 +285,16 @@ interface FrontierEntry {
   sourceIndex: number;
   entityId: string;
   via: string;
+  /** Display name, used to find import bindings that point at this node. */
+  name?: string;
   /** Raw DB file path of the entity; a dynamic-import target matches this. */
   file?: string;
+  /**
+   * A same-distance alias (import binding or transparent re-export). Its file
+   * is where the seed is consumed, not the seed's own location, so dynamic
+   * importers of that file are a further hop and not matched here.
+   */
+  isAlias?: boolean;
 }
 
 /** Fallback display metadata for a file-scope owner (`scope:module:<path>`). */
@@ -297,12 +308,467 @@ function moduleScopeFile(fromId: string): string | null {
  * entity row, so the consumer of an `import` edge needs its display fields
  * reconstructed from the id.
  */
-function importSymbol(id: string): { file: string; name: string } | null {
-  const prefix = "symbol:import:";
+const IMPORT_SYMBOL_PREFIX = "symbol:import:";
+const RE_EXPORT_SYMBOL_PREFIX = "symbol:re-export:";
+const IMPORT_PROBE = "__nexiq_impact_probe__.ts";
+const FILE_EXTENSIONS = [".tsx", ".ts", ".jsx", ".js"] as const;
+const ALIAS_ROUNDS = 12;
+
+function prefixedSymbol(
+  id: string,
+  prefix: string,
+): { file: string; name: string } | null {
   if (!id.startsWith(prefix)) return null;
   const rest = id.slice(prefix.length);
   const separator = rest.lastIndexOf(":");
+  if (separator <= 0 || separator === rest.length - 1) return null;
   return { file: rest.slice(0, separator), name: rest.slice(separator + 1) };
+}
+
+function importSymbol(id: string): { file: string; name: string } | null {
+  return prefixedSymbol(id, IMPORT_SYMBOL_PREFIX);
+}
+
+function frontierKey(entry: { sourceIndex: number; entityId: string }): string {
+  return `${entry.sourceIndex}:${entry.entityId}`;
+}
+
+interface ImportBinding {
+  localName: string;
+  importedName: string | null;
+  source: string;
+  type: string;
+  importKind: string;
+}
+
+interface SourcePrefix {
+  sourceIndex: number;
+  source: ImpactSource;
+  prefix: string;
+}
+
+interface ResolvedImportFile {
+  sourceIndex: number;
+  source: ImpactSource;
+  rawPath: string;
+  mappedPath: string;
+}
+
+interface AliasResolver {
+  expand(
+    frontier: readonly FrontierEntry[],
+    kinds: readonly string[],
+  ): FrontierEntry[];
+}
+
+function sourcePrefixes(sources: ImpactSource[]): SourcePrefix[] {
+  return sources
+    .map((source, sourceIndex) => {
+      const mappedProbe = source.mapFile(IMPORT_PROBE);
+      const prefix = mappedProbe.endsWith(IMPORT_PROBE)
+        ? mappedProbe.slice(0, -IMPORT_PROBE.length).replace(/\/$/, "")
+        : "";
+      return { sourceIndex, source, prefix };
+    })
+    .sort((a, b) => b.prefix.length - a.prefix.length);
+}
+
+/**
+ * Import metadata stores the module specifier after the analyzer resolved path
+ * aliases, so most bindings point at a workspace path (`/components/x.tsx` or
+ * `/packages/components/src/index.tsx`) instead of the original package name.
+ * The per-source `mapFile` prefix is the inverse mapping needed to find the DB
+ * that owns the target file.
+ */
+function createAliasResolver(sources: ImpactSource[]): AliasResolver {
+  const prefixes = sourcePrefixes(sources);
+  const bindingCache = new Map<string, ImportBinding | null>();
+  const exportCache = new Map<string, string | null>();
+
+  /** True when the binding is used only to re-export it at module scope. */
+  const usedAsModuleReExport = (
+    source: ImpactSource,
+    importId: string,
+    rawPath: string,
+  ): boolean => {
+    const row = source.db
+      .prepare(
+        `SELECT 1 AS hit FROM relations
+         WHERE kind = 'usage-read' AND from_id = ? AND to_id = ? LIMIT 1`,
+      )
+      .get(importId, `scope:module:${rawPath}`) as { hit: number } | undefined;
+    return row !== undefined;
+  };
+
+  const toRawPath = (prefix: string, mappedPath: string): string | null => {
+    const outsidePrefix =
+      prefix.length > 0
+        ? mappedPath !== prefix && !mappedPath.startsWith(`${prefix}/`)
+        : !mappedPath.startsWith("/");
+    if (outsidePrefix) return null;
+    const raw = mappedPath.slice(prefix.length);
+    return path.posix.normalize(raw.startsWith("/") ? raw : `/${raw}`);
+  };
+
+  const findFile = (
+    source: ImpactSource,
+    rawPath: string,
+  ): string | null => {
+    const candidates = [rawPath];
+    for (const extension of FILE_EXTENSIONS) {
+      candidates.push(`${rawPath}${extension}`);
+      candidates.push(path.posix.join(rawPath, `index${extension}`));
+    }
+    const statement = source.db.prepare(
+      "SELECT path FROM files WHERE path = ? LIMIT 1",
+    );
+    for (const candidate of new Set(candidates)) {
+      const row = statement.get(candidate) as { path: string } | undefined;
+      if (row) return row.path;
+    }
+    return null;
+  };
+
+  const resolveImportFile = (mappedPath: string): ResolvedImportFile | null => {
+    for (const { sourceIndex, source, prefix } of prefixes) {
+      const rawPath = toRawPath(prefix, mappedPath);
+      if (rawPath === null) continue;
+      const found = findFile(source, rawPath);
+      if (found !== null) {
+        return { sourceIndex, source, rawPath: found, mappedPath };
+      }
+    }
+    return null;
+  };
+
+  const readBinding = (
+    sourceIndex: number,
+    source: ImpactSource,
+    file: string,
+    localName: string,
+  ): ImportBinding | null => {
+    const key = `${sourceIndex}\u0000${file}\u0000${localName}`;
+    if (bindingCache.has(key)) return bindingCache.get(key)!;
+    const row = source.db
+      .prepare(
+        `SELECT e.data_json AS data
+         FROM entities e
+         JOIN scopes sc ON e.scope_id = sc.id
+         JOIN files f ON sc.file_id = f.id
+         WHERE e.kind = 'import' AND f.path = ? AND e.name = ?
+         LIMIT 1`,
+      )
+      .get(file, localName) as { data: string | null } | undefined;
+    if (!row?.data) {
+      bindingCache.set(key, null);
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.data);
+    } catch {
+      bindingCache.set(key, null);
+      return null;
+    }
+    if (typeof parsed !== "object" || parsed === null) {
+      bindingCache.set(key, null);
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    const binding: ImportBinding = {
+      localName:
+        typeof record.localName === "string" ? record.localName : localName,
+      importedName:
+        typeof record.importedName === "string" ? record.importedName : null,
+      source: typeof record.source === "string" ? record.source : "",
+      type: typeof record.type === "string" ? record.type : "named",
+      importKind:
+        typeof record.importKind === "string" ? record.importKind : "value",
+    };
+    bindingCache.set(key, binding);
+    return binding;
+  };
+
+  const readBlobExport = (
+    source: ImpactSource,
+    rawPath: string,
+    exportName: string,
+    isDefault: boolean,
+  ): string | null => {
+    const row = source.db
+      .prepare("SELECT data_json AS data FROM file_blobs WHERE path = ?")
+      .get(rawPath) as { data: string | null } | undefined;
+    if (!row?.data) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(row.data);
+    } catch {
+      return null;
+    }
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const exports = (parsed as Record<string, unknown>).export;
+    if (typeof exports !== "object" || exports === null) return null;
+    for (const value of Object.values(exports)) {
+      if (typeof value !== "object" || value === null) continue;
+      const entry = value as Record<string, unknown>;
+      if (
+        entry.name === exportName ||
+        (isDefault && entry.type === "default")
+      ) {
+        return typeof entry.id === "string" ? entry.id : null;
+      }
+    }
+    return null;
+  };
+
+  const resolveExport = (
+    source: ImpactSource,
+    rawPath: string,
+    exportName: string,
+    isDefault: boolean,
+  ): string | null => {
+    const key = `${source.dbPath}\u0000${rawPath}\u0000${exportName}\u0000${isDefault}`;
+    if (exportCache.has(key)) return exportCache.get(key)!;
+
+    const reExport = source.db
+      .prepare(
+        `SELECT r.to_id AS id
+         FROM relations r
+         JOIN files f ON r.file_id = f.id
+         WHERE r.kind = 're-export'
+           AND f.path = ?
+           AND json_extract(r.data_json, '$.name') = ?
+         LIMIT 1`,
+      )
+      .get(rawPath, exportName) as { id: string } | undefined;
+
+    const named =
+      reExport?.id ??
+      (
+        source.db
+          .prepare(
+            `SELECT x.entity_id AS id
+             FROM exports x
+             JOIN scopes sc ON x.scope_id = sc.id
+             JOIN files f ON sc.file_id = f.id
+             WHERE f.path = ? AND x.name = ?
+             LIMIT 1`,
+          )
+          .get(rawPath, exportName) as { id: string | null } | undefined
+      )?.id;
+
+    const fallback =
+      named ??
+      (isDefault
+        ? (
+            source.db
+              .prepare(
+                `SELECT x.entity_id AS id
+                 FROM exports x
+                 JOIN scopes sc ON x.scope_id = sc.id
+                 JOIN files f ON sc.file_id = f.id
+                 WHERE f.path = ? AND x.is_default = 1
+                 LIMIT 1`,
+              )
+              .get(rawPath) as { id: string | null } | undefined
+          )?.id
+        : undefined) ??
+      readBlobExport(source, rawPath, exportName, isDefault);
+
+    exportCache.set(key, fallback ?? null);
+    return fallback ?? null;
+  };
+
+  const resolveTarget = (
+    importingSourceIndex: number,
+    importingSource: ImpactSource,
+    importingFile: string,
+    binding: ImportBinding,
+  ): { sourceIndex: number; targetId: string } | null => {
+    if (
+      binding.importKind === "type" ||
+      binding.type === "type" ||
+      binding.type === "namespace"
+    ) {
+      return null;
+    }
+
+    let mappedPath: string;
+    if (binding.source.startsWith(".")) {
+      const joined = path.posix.normalize(
+        path.posix.join(path.posix.dirname(importingFile), binding.source),
+      );
+      mappedPath = importingSource.mapFile(joined);
+    } else if (binding.source.startsWith("/")) {
+      mappedPath = binding.source;
+    } else {
+      return null;
+    }
+
+    const targetFile = resolveImportFile(mappedPath);
+    if (targetFile === null) return null;
+
+    const exportName = binding.importedName ?? binding.localName;
+    const targetId = resolveExport(
+      targetFile.source,
+      targetFile.rawPath,
+      exportName,
+      binding.type === "default",
+    );
+    if (targetId === null) return null;
+    return { sourceIndex: targetFile.sourceIndex, targetId };
+  };
+
+  const findAliasesForFrontier = (
+    frontier: readonly FrontierEntry[],
+    kinds: readonly string[],
+  ): FrontierEntry[] => {
+    const entriesById = new Map<string, FrontierEntry>();
+    for (const entry of frontier) entriesById.set(frontierKey(entry), entry);
+    const ids = Array.from(new Set(frontier.map((entry) => entry.entityId)));
+    const names = Array.from(
+      new Set(
+        frontier
+          .map((entry) => entry.name)
+          .filter((name): name is string => typeof name === "string"),
+      ),
+    );
+    const aliases: FrontierEntry[] = [];
+
+    if (kinds.includes("re-export")) {
+      for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
+        const source = sources[sourceIndex]!;
+        for (const idChunk of chunk(ids, ID_CHUNK)) {
+          const placeholders = idChunk.map(() => "?").join(",");
+          const rows = source.db
+            .prepare(
+              `SELECT r.from_id AS from_id, r.to_id AS to_id
+               FROM relations r
+               WHERE r.kind = 're-export' AND r.to_id IN (${placeholders})`,
+            )
+            .all(...idChunk) as Array<{ from_id: string; to_id: string }>;
+          for (const row of rows) {
+            // `to_id IN (frontier)` guarantees the parent exists.
+            const parent = entriesById.get(
+              `${sourceIndex}:${row.to_id}`,
+            )!;
+            const barrel = prefixedSymbol(row.from_id, RE_EXPORT_SYMBOL_PREFIX);
+            aliases.push({
+              sourceIndex,
+              entityId: row.from_id,
+              via: parent.via
+                ? `${parent.via}<-re-export`
+                : "re-export",
+              ...(barrel ? { name: barrel.name, file: barrel.file } : {}),
+              isAlias: true,
+            });
+          }
+        }
+      }
+    }
+
+    if (names.length > 0) {
+      for (let sourceIndex = 0; sourceIndex < sources.length; sourceIndex++) {
+        const source = sources[sourceIndex]!;
+        for (const nameChunk of chunk(names, ID_CHUNK)) {
+          const placeholders = nameChunk.map(() => "?").join(",");
+          const rows = source.db
+            .prepare(
+              `SELECT r.from_id AS from_id, r.to_id AS to_id
+               FROM relations r
+               WHERE json_extract(r.data_json, '$.displayLabel') IN (${placeholders})
+                 AND (r.from_id LIKE '${IMPORT_SYMBOL_PREFIX}%'
+                      OR r.to_id LIKE '${IMPORT_SYMBOL_PREFIX}%')`,
+            )
+            .all(...nameChunk) as Array<{ from_id: string; to_id: string }>;
+          const seenImports = new Set<string>();
+          for (const row of rows) {
+            // The SQL filter guarantees one endpoint is an import symbol.
+            const importId = row.from_id.startsWith(IMPORT_SYMBOL_PREFIX)
+              ? row.from_id
+              : row.to_id;
+            if (seenImports.has(importId)) continue;
+            seenImports.add(importId);
+            const bindingSymbol = importSymbol(importId);
+            if (bindingSymbol === null) continue;
+            const binding = readBinding(
+              sourceIndex,
+              source,
+              bindingSymbol.file,
+              bindingSymbol.name,
+            );
+            if (binding === null) continue;
+            const target = resolveTarget(
+              sourceIndex,
+              source,
+              bindingSymbol.file,
+              binding,
+            );
+            if (target === null) continue;
+            const parent = entriesById.get(
+              `${target.sourceIndex}:${target.targetId}`,
+            );
+            if (!parent) continue;
+
+            const via = parent.via ? `${parent.via}<-import` : "import";
+            // A file that re-exports the import (`export default X`,
+            // `export { X }`) is an alias, not a consumer: follow its export
+            // id so its downstream users stay the reported consumers.
+            const reExportId = resolveExport(
+              source,
+              bindingSymbol.file,
+              binding.localName,
+              false,
+            );
+            if (
+              reExportId !== null &&
+              usedAsModuleReExport(source, importId, bindingSymbol.file)
+            ) {
+              if (`${sourceIndex}:${reExportId}` !== `${target.sourceIndex}:${target.targetId}`) {
+                aliases.push({
+                  sourceIndex,
+                  entityId: reExportId,
+                  name: binding.localName,
+                  file: bindingSymbol.file,
+                  via: parent.via ? `${parent.via}<-re-export` : "re-export",
+                  isAlias: true,
+                });
+              }
+              continue;
+            }
+            aliases.push({
+              sourceIndex,
+              entityId: importId,
+              name: binding.localName,
+              file: bindingSymbol.file,
+              via,
+              isAlias: true,
+            });
+          }
+        }
+      }
+    }
+
+    return aliases;
+  };
+
+  return {
+    expand(frontier, kinds) {
+      const all = [...frontier];
+      const known = new Set(frontier.map(frontierKey));
+      let pending = [...frontier];
+      for (let round = 0; round < ALIAS_ROUNDS && pending.length > 0; round++) {
+        const fresh = findAliasesForFrontier(pending, kinds).filter(
+          (entry) => !known.has(frontierKey(entry)),
+        );
+        if (fresh.length === 0) break;
+        for (const entry of fresh) known.add(frontierKey(entry));
+        all.push(...fresh);
+        pending = fresh;
+      }
+      return all;
+    },
+  };
 }
 
 /**
@@ -337,11 +803,15 @@ function collectConsumers(
   const results: Array<{ entry: FrontierEntry; row: RelationRow }> = [];
   const followDynamicImports = kinds.includes("dynamic-import");
   // `dynamic-import` is addressed by target file, so it runs separately.
+  // `re-export` barrels are transparent aliases resolved before the walk.
   const backwardKinds = kinds.filter(
-    (kind) => kind !== "dynamic-import" && CONSUMER_TO_TARGET_KINDS.has(kind),
+    (kind) =>
+      kind !== "dynamic-import" &&
+      kind !== "re-export" &&
+      CONSUMER_TO_TARGET_KINDS.has(kind),
   );
   const forwardKinds = kinds.filter(
-    (kind) => !CONSUMER_TO_TARGET_KINDS.has(kind),
+    (kind) => kind !== "re-export" && !CONSUMER_TO_TARGET_KINDS.has(kind),
   );
 
   const bySource = new Map<
@@ -356,7 +826,9 @@ function collectConsumers(
     };
     bucket.ids.push(entry.entityId);
     bucket.entries.push(entry);
-    if (followDynamicImports && entry.file) bucket.files.push(entry.file);
+    if (followDynamicImports && entry.file && !entry.isAlias) {
+      bucket.files.push(entry.file);
+    }
     bySource.set(entry.sourceIndex, bucket);
   }
 
@@ -435,10 +907,18 @@ function collectConsumers(
       const parent = (row.kind === "dynamic-import"
         ? parentsByFile.get(row.parent_id)
         : parentsById.get(row.parent_id))!;
+      const binding = importSymbol(row.consumer_id);
+      const moduleFile = moduleScopeFile(row.consumer_id);
       results.push({
         entry: {
           sourceIndex,
           entityId: row.consumer_id,
+          name:
+            row.symbol_name ??
+            row.entity_name ??
+            binding?.name ??
+            moduleFile ??
+            row.consumer_id,
           via: parent.via ? `${parent.via}<-${row.kind}` : row.kind,
           ...(row.file ? { file: row.file } : {}),
         },
@@ -544,6 +1024,7 @@ export function computeChangeImpact(
 ): ChangeImpactResult {
   const affected: ChangeImpactAffected[] = [];
   const visited = new Set<string>([`${seed.sourceIndex}:${seed.entityId}`]);
+  const aliasResolver = createAliasResolver(sources);
 
   let frontier: FrontierEntry[] =
     options.kinds.length > 0
@@ -551,6 +1032,7 @@ export function computeChangeImpact(
           {
             sourceIndex: seed.sourceIndex,
             entityId: seed.entityId,
+            name: seed.name,
             via: "",
             file: seed.sourceFile,
           },
@@ -559,7 +1041,8 @@ export function computeChangeImpact(
   let depthReached = 0;
 
   for (let depth = 1; depth <= options.maxDepth && frontier.length > 0; depth++) {
-    const incoming = collectConsumers(sources, frontier, options.kinds);
+    const expanded = aliasResolver.expand(frontier, options.kinds);
+    const incoming = collectConsumers(sources, expanded, options.kinds);
     const next: FrontierEntry[] = [];
 
     for (const { entry, row } of incoming) {
@@ -578,12 +1061,7 @@ export function computeChangeImpact(
 
       affected.push({
         symbolId: row.symbol_id ?? row.entity_id ?? row.consumer_id,
-        name:
-          row.symbol_name ??
-          row.entity_name ??
-          importBinding?.name ??
-          moduleFile ??
-          row.consumer_id,
+        name: entry.name ?? row.consumer_id,
         kind:
           row.entity_kind ??
           (importBinding ? "import" : moduleFile ? "module" : "unknown"),
