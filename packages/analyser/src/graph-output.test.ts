@@ -139,6 +139,126 @@ describe("analyzeProject graphOutput modes", () => {
     expect(Object.keys(onDisk.files)).toHaveLength(fileResult.filesOnDisk!);
   });
 
+  const extraFiles: Array<[string, string]> = [
+    ["pkg-b", "zeta.tsx"],
+    ["pkg-b", "alpha.ts"],
+    ["pkg-b", "mid.tsx"],
+    ["pkg-a", "zzz.ts"],
+    ["pkg-a", "mid.ts"],
+  ];
+
+  /** Adds several files per package so per-package file order is observable. */
+  function addMultiFilePackages(run: {
+    rootDir: string;
+  }): void {
+    for (const [pkg, name] of extraFiles) {
+      const identifier = `${pkg}_${name}`.replace(/[^a-zA-Z0-9]/g, "_");
+      fs.writeFileSync(
+        path.join(run.rootDir, "packages", pkg, "src", name),
+        `export const ${identifier} = 1;`,
+      );
+    }
+  }
+
+  /** Runs `fn` with MODE unset, i.e. the non-test (production) remap path. */
+  async function withoutTestMode<T>(fn: () => Promise<T>): Promise<T> {
+    const prevMode = process.env.MODE;
+    process.env.MODE = "production";
+    try {
+      return await fn();
+    } finally {
+      if (prevMode === undefined) {
+        delete process.env.MODE;
+      } else {
+        process.env.MODE = prevMode;
+      }
+    }
+  }
+
+  it("memory mode with persist keeps the file-mode key order for multi-file packages", async () => {
+    const memoryRun = createMonorepoFixture("nexiq-graphoutput-mem3-");
+    const fileRun = createMonorepoFixture("nexiq-graphoutput-file3-");
+    addMultiFilePackages(memoryRun);
+    addMultiFilePackages(fileRun);
+
+    const outFile = path.join(fileRun.rootDir, "out", "graph.json");
+    const memoryGraph = await analyzeProject(memoryRun.rootDir, {
+      monorepo: true,
+      packageDbDir: memoryRun.packageDbDir,
+      centralSqlitePath: memoryRun.centralDbPath,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+    });
+    await analyzeProject(fileRun.rootDir, {
+      monorepo: true,
+      packageDbDir: fileRun.packageDbDir,
+      centralSqlitePath: fileRun.centralDbPath,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+      graphOutput: "file",
+      outFile,
+    });
+
+    const normalize = (s: string) =>
+      s
+        .replace(/"fingerPrint":\s*"[^"]*"/g, '"fingerPrint":"x"')
+        .replace(
+          JSON.stringify(fileRun.rootDir),
+          JSON.stringify(memoryRun.rootDir),
+        );
+    expect(Object.keys(memoryGraph.files ?? {})).toHaveLength(
+      2 + extraFiles.length,
+    );
+    expect(normalize(fs.readFileSync(outFile, "utf-8"))).toBe(
+      normalize(JSON.stringify(memoryGraph)),
+    );
+  });
+
+  it("production memory mode keeps files without a sqlite round-trip", async () => {
+    // Outside MODE=test centralMaster drops nothing for memory output: it
+    // keeps each package's graph copy, reads only the persisted path order,
+    // and still produces the exact document file mode streams from blobs.
+    const memoryRun = createMonorepoFixture("nexiq-graphoutput-prodmem-");
+    const fileRun = createMonorepoFixture("nexiq-graphoutput-prodfile-");
+    addMultiFilePackages(memoryRun);
+    addMultiFilePackages(fileRun);
+    const outFile = path.join(fileRun.rootDir, "out", "graph.json");
+
+    const [memoryGraph] = await withoutTestMode(async () => {
+      const graph = await analyzeProject(memoryRun.rootDir, {
+        monorepo: true,
+        packageDbDir: memoryRun.packageDbDir,
+        centralSqlitePath: memoryRun.centralDbPath,
+        fileWorkerThreads: 1,
+        packageConcurrency: 1,
+      });
+      await analyzeProject(fileRun.rootDir, {
+        monorepo: true,
+        packageDbDir: fileRun.packageDbDir,
+        centralSqlitePath: fileRun.centralDbPath,
+        fileWorkerThreads: 1,
+        packageConcurrency: 1,
+        graphOutput: "file",
+        outFile,
+      });
+      return [graph] as const;
+    });
+
+    expect(Object.keys(memoryGraph.files ?? {})).toHaveLength(
+      2 + extraFiles.length,
+    );
+    const normalize = (s: string) =>
+      s
+        .replace(/"fingerPrint":\s*"[^"]*"/g, '"fingerPrint":"x"')
+        .replace(
+          JSON.stringify(fileRun.rootDir),
+          JSON.stringify(memoryRun.rootDir),
+        );
+    expect(normalize(fs.readFileSync(outFile, "utf-8"))).toBe(
+      normalize(JSON.stringify(memoryGraph)),
+    );
+  });
+
   it("file mode pretty output deep-equals the memory-mode graph", async () => {
     const memoryRun = createMonorepoFixture("nexiq-graphoutput-mem2-");
     const fileRun = createMonorepoFixture("nexiq-graphoutput-file2-");
