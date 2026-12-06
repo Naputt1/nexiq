@@ -9,16 +9,20 @@ import {
   collectSourceFiles,
   computePriority,
   createGetRoutesTool,
+  enclosingEntityName,
   findFileRow,
   initRouteTables,
   joinRoutePath,
   listTables,
   normalizeRoutePath,
+  parseSource,
   refreshRouteTables,
   resolveComponentSymbol,
   resolveEnclosingEntity,
   toProjectPath,
+  walkAst,
 } from "../src/index.js";
+import * as t from "@babel/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const databases: DatabaseType[] = [];
@@ -420,6 +424,45 @@ describe("refreshRouteTables", () => {
 
     expect(readRoutes(db).map((row) => row.id)).toEqual(["r1"]);
     expect(readLinks(db)).toEqual([]);
+  });
+
+  it("resolves TanStack `$param` link targets against `:param` route patterns", () => {
+    const db = createDb();
+    initRouteTables(db);
+    refreshRouteTables(
+      db,
+      [route("r1", "/branch/:branchId/salon-desk")],
+      [
+        link("l1", "/branch/$branchId/salon-desk"),
+        link("l2", "/branch/$branchId"),
+        link("l3", "/static/$literal"),
+      ],
+    );
+
+    const byId = new Map(readLinks(db).map((row) => [row.id, row]));
+    expect(byId.get("l1")?.to_route_id).toBe("r1");
+    expect(byId.get("l2")?.to_route_id).toBeNull();
+    expect(byId.get("l3")?.to_route_id).toBeNull();
+  });
+});
+
+describe("enclosingEntityName", () => {
+  it("names anonymous functions assigned to class property fields", () => {
+    const source = `class SecurityTab {
+      createSignInSection = () => {
+        return 1;
+      };
+    }`;
+    const file = parseSource(source);
+    expect(file).not.toBeNull();
+    let chain: t.Node[] = [];
+    walkAst(file as unknown as t.Node, [], (node, ancestors) => {
+      if (t.isNumericLiteral(node)) {
+        chain = [...ancestors];
+      }
+    });
+    expect(chain.length).toBeGreaterThan(0);
+    expect(enclosingEntityName(chain)).toBe("createSignInSection");
   });
 });
 

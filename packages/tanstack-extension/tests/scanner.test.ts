@@ -664,3 +664,159 @@ describe("TanstackScanner scan", () => {
     }
   });
 });
+
+const SALON_DESK_FILE = `import { createFileRoute } from "@tanstack/react-router";
+
+export default function SalonDeskPage() {
+  return null;
+}
+`;
+
+const DASHBOARD_FILE = `import { Link } from "@tanstack/react-router";
+import { Button } from "../ui/button";
+
+export function Dashboard({ branchId }: { branchId: string }) {
+  return (
+    <Button render={<Link to="/branch/$branchId/salon-desk" params={{ branchId }} />}>
+      Salon desk
+    </Button>
+  );
+}
+
+export function DashboardHome() {
+  return <Link to="/branch/$branchId/salon-desk">Open</Link>;
+}
+`;
+
+describe("TanstackScanner project-wide links", () => {
+  it("collects links from feature files outside src/routes with enclosing entities", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-tsr-feature-"));
+    try {
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({
+          dependencies: {
+            "@tanstack/react-router": "^1.0.0",
+            react: "^19.0.0",
+            "react-dom": "^19.0.0",
+          },
+        }),
+      );
+      for (const [relative, content] of Object.entries({
+        "src/routes/__root.tsx": ROOT_FILE,
+        "src/routes/branch/$branchId/salon-desk.tsx": SALON_DESK_FILE,
+        "src/features/branch/dashboard/Dashboard.tsx": DASHBOARD_FILE,
+      })) {
+        const file = path.join(root, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content);
+      }
+
+      const db = new Database(":memory:");
+      db.exec(`
+        CREATE TABLE files (
+          id INTEGER PRIMARY KEY,
+          path TEXT UNIQUE NOT NULL,
+          package_id TEXT,
+          hash TEXT NOT NULL DEFAULT '',
+          fingerprint TEXT NOT NULL DEFAULT '',
+          default_export TEXT,
+          star_exports_json TEXT,
+          entry_point TEXT
+        );
+        CREATE TABLE scopes (
+          id TEXT PRIMARY KEY,
+          file_id INTEGER NOT NULL,
+          parent_id TEXT,
+          kind TEXT NOT NULL,
+          entity_id TEXT,
+          data_json TEXT
+        );
+        CREATE TABLE entities (
+          id TEXT PRIMARY KEY,
+          scope_id TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          name TEXT,
+          type TEXT,
+          line INTEGER,
+          "column" INTEGER,
+          end_line INTEGER,
+          end_column INTEGER,
+          declaration_kind TEXT,
+          data_json TEXT
+        );
+        CREATE TABLE symbols (
+          id TEXT PRIMARY KEY,
+          entity_id TEXT NOT NULL,
+          scope_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          path TEXT,
+          is_alias BOOLEAN DEFAULT 0,
+          has_default BOOLEAN DEFAULT 0,
+          data_json TEXT
+        );
+        CREATE TABLE exports (
+          id TEXT PRIMARY KEY,
+          scope_id TEXT NOT NULL,
+          symbol_id TEXT,
+          entity_id TEXT,
+          name TEXT,
+          is_default BOOLEAN DEFAULT 0
+        );
+      `);
+      db.prepare("INSERT INTO files (id, path) VALUES (1, ?)").run(
+        "/src/features/branch/dashboard/Dashboard.tsx",
+      );
+      db.prepare(
+        "INSERT INTO scopes (id, file_id, kind) VALUES ('scope:Dashboard', 1, 'module')",
+      ).run();
+      db.prepare(
+        `INSERT INTO entities (id, scope_id, kind, name, type, line, "column")
+         VALUES ('entity:Dashboard', 'scope:Dashboard', 'component', 'Dashboard', 'function', 1, 0)`,
+      ).run();
+      db.prepare(
+        `INSERT INTO entities (id, scope_id, kind, name, type, line, "column")
+         VALUES ('entity:DashboardHome', 'scope:Dashboard', 'component', 'DashboardHome', 'function', 12, 0)`,
+      ).run();
+
+      const scanner = new TanstackScanner();
+      scanner.scan(context(db, root));
+
+      // The root route and the $branchId salon-desk route, nothing else.
+      const routes = readRoutes(db);
+      expect(routes.map((route) => route.path_pattern).sort()).toEqual([
+        "/",
+        "/branch/:branchId/salon-desk",
+      ]);
+
+      // Links live in a feature file that is no route file and holds no
+      // route factory, so only the project-wide link pass can find them.
+      const links = readLinks(db);
+      expect(links.map((link) => link.id)).toEqual([
+        "tsrl:/src/features/branch/dashboard/Dashboard.tsx#0",
+        "tsrl:/src/features/branch/dashboard/Dashboard.tsx#1",
+      ]);
+      for (const link of links) {
+        expect(link.file_path).toBe(
+          "/src/features/branch/dashboard/Dashboard.tsx",
+        );
+        expect(link.from_entity_id).toBe(
+          link.id.endsWith("#0") ? "entity:Dashboard" : "entity:DashboardHome",
+        );
+        expect(link.link_type).toBe("Link");
+        expect(link.path_pattern).toBe("/branch/$branchId/salon-desk");
+        // `$branchId` resolves against the `:branchId` route pattern.
+        expect(link.to_route_id).toBe(
+          "tsr:/src/routes/branch/$branchId/salon-desk.tsx",
+        );
+      }
+      expect(links[0]?.line).toBe(lineOf(DASHBOARD_FILE, "<Link to="));
+      expect(links[1]?.line).toBe(
+        lineOf(DASHBOARD_FILE, '<Link to="/branch/$branchId/salon-desk">'),
+      );
+      db.close();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

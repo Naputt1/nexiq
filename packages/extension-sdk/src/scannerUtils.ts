@@ -360,7 +360,22 @@ function resolveRouteId(
     return exact;
   }
   if (pathPattern.startsWith("/")) {
-    return routeIds.get(normalizeRoutePath(pathPattern)) ?? null;
+    const normalized = normalizeRoutePath(pathPattern);
+    const normalizedHit = routeIds.get(normalized);
+    if (normalizedHit) {
+      return normalizedHit;
+    }
+    // TanStack links address dynamic segments in their `$param` syntax while
+    // route rows store them as `:param`, so convert before the last lookup.
+    const converted = normalized
+      .split("/")
+      .map((segment) =>
+        segment.startsWith("$") ? `:${segment.slice(1)}` : segment,
+      )
+      .join("/");
+    if (converted !== normalized) {
+      return routeIds.get(converted) ?? null;
+    }
   }
   return null;
 }
@@ -676,8 +691,9 @@ export function componentNameFromValue(value: t.Node | null): string | null {
 
 /**
  * Name of the nearest enclosing named function (declaration, or a variable or
- * property the function is assigned to), so links inside anonymous callbacks
- * still attribute to their component. Returns null when no such ancestor
+ * property — including a class field — the function is assigned to), so links
+ * inside anonymous callbacks still attribute to their component. Returns null
+ * when no such ancestor
  * exists. By default the walk continues past anonymous functions to the
  * enclosing named entity; with `walkPastAnonymous: false` it stops there and
  * returns null instead.
@@ -701,7 +717,10 @@ export function enclosingEntityName(
     if (parent && t.isVariableDeclarator(parent) && t.isIdentifier(parent.id)) {
       return parent.id.name;
     }
-    if (parent && t.isObjectProperty(parent)) {
+    if (
+      parent &&
+      (t.isObjectProperty(parent) || t.isClassProperty(parent))
+    ) {
       return propertyName(parent.key);
     }
     if (t.isFunctionExpression(node)) {
