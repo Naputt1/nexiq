@@ -32,6 +32,7 @@ import { generateFn } from "../utils/babel.ts";
 export default function VariableDeclarator(
   componentDB: ComponentDB,
   fileName: string,
+  scanReact = true,
 ): traverse.VisitNode<traverse.Node, t.VariableDeclarator> {
   const extractDependencies = (
     init: t.Expression | null | undefined,
@@ -204,7 +205,7 @@ export default function VariableDeclarator(
             >);
         const innerFn = innerFnPath?.node;
 
-        if (innerFn && returnJSX(innerFn)) {
+        if (innerFn && scanReact && returnJSX(innerFn)) {
           // ... (existing JSX component handling)
           assert(innerFn.loc != null, "Function loc not found");
           const scope = {
@@ -354,7 +355,7 @@ export default function VariableDeclarator(
               },
             };
 
-            if (returnJSX(wrappedFn)) {
+            if (scanReact && returnJSX(wrappedFn)) {
               const { props, propName } = getProps(
                 wrappedFnPath,
                 pId,
@@ -465,7 +466,7 @@ export default function VariableDeclarator(
               },
             };
 
-            if (returnJSX(init)) {
+            if (scanReact && returnJSX(init)) {
               const { props, propName } = getProps(
                 nodePath.get("init") as traverse.NodePath<
                   t.ArrowFunctionExpression | t.FunctionExpression

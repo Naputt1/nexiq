@@ -23,6 +23,7 @@ describe("analyser snapshots", () => {
     "ts-method-signature",
     "class-components",
     "gaps",
+    "file-kind-adversarial",
   ];
 
   projects.forEach((projectName) => {

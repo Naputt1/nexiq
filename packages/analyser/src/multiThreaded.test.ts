@@ -57,6 +57,7 @@ describe("analyser multi-threaded consistency", () => {
     "props-dot-dependency",
     "async-functions",
     "gaps",
+    "file-kind-adversarial",
   ];
 
   projects.forEach((projectName) => {

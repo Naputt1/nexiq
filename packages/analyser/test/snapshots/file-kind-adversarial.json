@@ -1,0 +1,1531 @@
+{
+  "files": {
+    "/src/PortalOnly.tsx": {
+      "path": "/src/PortalOnly.tsx",
+      "hash": "71c4ba68e1dda32b",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {
+        "createPortal": {
+          "localName": "createPortal",
+          "importedName": "createPortal",
+          "source": "react-dom",
+          "type": "named",
+          "importKind": "value"
+        }
+      },
+      "export": {
+        "Portal": {
+          "id": "c94d67447dcb2f9d",
+          "name": "Portal",
+          "type": "named",
+          "exportKind": "value"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "c94d67447dcb2f9d": {
+          "id": "c94d67447dcb2f9d",
+          "name": {
+            "type": "identifier",
+            "name": "Portal",
+            "loc": {
+              "line": 3,
+              "column": 13
+            },
+            "id": "3a040924c5585a2f"
+          },
+          "kind": "component",
+          "type": "function",
+          "file": "/src/PortalOnly.tsx",
+          "hash": "df0c865bace01f4e",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 3,
+            "column": 13
+          },
+          "var": {},
+          "scope": {
+            "start": {
+              "line": 3,
+              "column": 22
+            },
+            "end": {
+              "line": 4,
+              "column": 45
+            }
+          },
+          "async": false,
+          "return": {
+            "type": "literal-type",
+            "literal": {
+              "type": "string",
+              "value": "createPortal(props.children, document.body)"
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [
+            {
+              "id": "c94d67447dcb2f9d:prop:props",
+              "name": "props",
+              "type": "TSTypeLiteral",
+              "kind": "prop",
+              "loc": {
+                "line": 3,
+                "column": 23
+              },
+              "hash": "56a68804af8993c9"
+            },
+            {
+              "name": "children",
+              "type": "any",
+              "kind": "prop",
+              "loc": {
+                "line": 4,
+                "column": 15
+              },
+              "id": "c94d67447dcb2f9d:prop:children"
+            }
+          ],
+          "propName": "props",
+          "hooks": [],
+          "effects": {},
+          "componentType": "Function",
+          "contexts": []
+        }
+      },
+      "relations": [
+        {
+          "from_id": "c94d67447dcb2f9d:prop:children",
+          "to_id": "c94d67447dcb2f9d",
+          "kind": "usage-read",
+          "line": 4,
+          "column": 15,
+          "data_json": {
+            "usageId": "661723c31e054f74",
+            "filePath": "/src/PortalOnly.tsx",
+            "line": 4,
+            "column": 15,
+            "ownerId": "c94d67447dcb2f9d",
+            "ownerKind": "component",
+            "accessPath": [
+              "children"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "children"
+          }
+        },
+        {
+          "from_id": "c94d67447dcb2f9d",
+          "to_id": "symbol:import:/src/PortalOnly.tsx:createPortal",
+          "kind": "usage-call",
+          "line": 4,
+          "column": 2,
+          "data_json": {
+            "usageId": "851569493aa0b454",
+            "filePath": "/src/PortalOnly.tsx",
+            "line": 4,
+            "column": 2,
+            "ownerId": "c94d67447dcb2f9d",
+            "ownerKind": "component",
+            "displayLabel": "createPortal"
+          }
+        }
+      ]
+    },
+    "/src/PlainExport.ts": {
+      "path": "/src/PlainExport.ts",
+      "hash": "f0b994f6c16157c4",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "plain": {
+          "id": "61d02018daf29196",
+          "name": "plain",
+          "type": "default",
+          "exportKind": "function"
+        }
+      },
+      "starExports": [],
+      "defaultExport": "plain",
+      "tsTypes": {},
+      "var": {
+        "61d02018daf29196": {
+          "id": "61d02018daf29196",
+          "name": {
+            "type": "identifier",
+            "name": "plain",
+            "loc": {
+              "line": 1,
+              "column": 24
+            },
+            "id": "6b9653d41b66c850"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/PlainExport.ts",
+          "hash": "8155020717443f33",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 24
+          },
+          "var": {},
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 15
+            },
+            "end": {
+              "line": 3,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": {
+            "type": "literal-object",
+            "properties": {
+              "ok": {
+                "type": "literal-type",
+                "literal": {
+                  "type": "boolean",
+                  "value": true
+                }
+              }
+            }
+          }
+        }
+      },
+      "relations": []
+    },
+    "/src/PlainCompare.ts": {
+      "path": "/src/PlainCompare.ts",
+      "hash": "2242372b6d024c4",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "less": {
+          "id": "94fef5d2b3d806ca",
+          "name": "less",
+          "type": "named",
+          "exportKind": "function"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "94fef5d2b3d806ca": {
+          "id": "94fef5d2b3d806ca",
+          "name": {
+            "type": "identifier",
+            "name": "less",
+            "loc": {
+              "line": 1,
+              "column": 16
+            },
+            "id": "e19abe0ff3520b7e"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/PlainCompare.ts",
+          "hash": "328d88511ff4fa27",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 16
+          },
+          "var": {
+            "331b47cd9d494991": {
+              "id": "331b47cd9d494991",
+              "name": {
+                "type": "identifier",
+                "name": "message",
+                "loc": {
+                  "line": 2,
+                  "column": 8
+                },
+                "id": "b1ca9b8977554fa"
+              },
+              "kind": "normal",
+              "type": "data",
+              "file": "/src/PlainCompare.ts",
+              "hash": "4ab5a710f8bc044c",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 2,
+                "column": 8
+              },
+              "children": {}
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 7
+            },
+            "end": {
+              "line": 4,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": {
+            "type": "literal-type",
+            "literal": {
+              "type": "string",
+              "value": "a < b"
+            }
+          }
+        }
+      },
+      "relations": [
+        {
+          "from_id": "331b47cd9d494991",
+          "to_id": "94fef5d2b3d806ca",
+          "kind": "usage-read",
+          "line": 3,
+          "column": 17,
+          "data_json": {
+            "usageId": "92034b817c230157",
+            "filePath": "/src/PlainCompare.ts",
+            "line": 3,
+            "column": 17,
+            "ownerId": "94fef5d2b3d806ca",
+            "ownerKind": "normal",
+            "displayLabel": "message"
+          }
+        }
+      ]
+    },
+    "/src/HookAlias.ts": {
+      "path": "/src/HookAlias.ts",
+      "hash": "9b2754d1cfe67371",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "useFoo": {
+          "id": "e387b8a49b47545",
+          "name": "useFoo",
+          "type": "named",
+          "exportKind": "function"
+        },
+        "aliasValue": {
+          "id": "507d4e92b9e6ef9",
+          "name": "aliasValue",
+          "type": "named",
+          "exportKind": "value"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "e387b8a49b47545": {
+          "id": "e387b8a49b47545",
+          "name": {
+            "type": "identifier",
+            "name": "useFoo",
+            "loc": {
+              "line": 1,
+              "column": 16
+            },
+            "id": "c8a6c9b39a28ba65"
+          },
+          "kind": "hook",
+          "type": "function",
+          "file": "/src/HookAlias.ts",
+          "hash": "61eb2a756d7ffeec",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 16
+          },
+          "var": {},
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 7
+            },
+            "end": {
+              "line": 3,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": {
+            "type": "literal-type",
+            "literal": {
+              "type": "number",
+              "value": 1
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [],
+          "hooks": [],
+          "effects": {}
+        },
+        "9d57501e5f1a4e00": {
+          "id": "9d57501e5f1a4e00",
+          "name": {
+            "type": "identifier",
+            "name": "myAlias",
+            "loc": {
+              "line": 5,
+              "column": 6
+            },
+            "id": "3885f72671373ad5"
+          },
+          "kind": "normal",
+          "type": "data",
+          "file": "/src/HookAlias.ts",
+          "hash": "2e7c12371c64a71b",
+          "declarationKind": "const",
+          "dependencies": {
+            "c8a6c9b39a28ba65": {
+              "id": "c8a6c9b39a28ba65",
+              "name": "useFoo"
+            }
+          },
+          "loc": {
+            "line": 5,
+            "column": 6
+          },
+          "children": {}
+        },
+        "507d4e92b9e6ef9": {
+          "id": "507d4e92b9e6ef9",
+          "name": {
+            "type": "identifier",
+            "name": "aliasValue",
+            "loc": {
+              "line": 6,
+              "column": 13
+            },
+            "id": "a188fc02eeb39048"
+          },
+          "kind": "normal",
+          "type": "data",
+          "file": "/src/HookAlias.ts",
+          "hash": "889ca103f884bc93",
+          "declarationKind": "const",
+          "dependencies": {
+            "3885f72671373ad5": {
+              "id": "3885f72671373ad5",
+              "name": "myAlias"
+            }
+          },
+          "loc": {
+            "line": 6,
+            "column": 13
+          },
+          "children": {}
+        }
+      },
+      "relations": [
+        {
+          "from_id": "e387b8a49b47545",
+          "to_id": "9d57501e5f1a4e00",
+          "kind": "usage-read",
+          "line": 5,
+          "column": 16,
+          "data_json": {
+            "usageId": "7c0b1494d52bb61e",
+            "filePath": "/src/HookAlias.ts",
+            "line": 5,
+            "column": 16,
+            "ownerId": "9d57501e5f1a4e00",
+            "ownerKind": "normal",
+            "displayLabel": "useFoo"
+          }
+        },
+        {
+          "from_id": "507d4e92b9e6ef9",
+          "to_id": "9d57501e5f1a4e00",
+          "kind": "usage-call",
+          "line": 6,
+          "column": 26,
+          "data_json": {
+            "usageId": "6cda359d9841a82b",
+            "filePath": "/src/HookAlias.ts",
+            "line": 6,
+            "column": 26,
+            "ownerId": "507d4e92b9e6ef9",
+            "ownerKind": "normal",
+            "displayLabel": "myAlias"
+          }
+        }
+      ]
+    },
+    "/src/HocWithClass.tsx": {
+      "path": "/src/HocWithClass.tsx",
+      "hash": "22fa393a01d2ecc3",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "Wrapped": {
+          "id": "9942e978aee36546",
+          "name": "Wrapped",
+          "type": "named",
+          "exportKind": "value"
+        },
+        "Legacy": {
+          "id": "2430ab58e3449aab",
+          "name": "Legacy",
+          "type": "named",
+          "exportKind": "class"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "b52827f3a4b191a8": {
+          "id": "b52827f3a4b191a8",
+          "name": {
+            "type": "identifier",
+            "name": "memo",
+            "loc": {
+              "line": 1,
+              "column": 9
+            },
+            "id": "4716edcf0db0eac9"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/HocWithClass.tsx",
+          "hash": "edd4f46e5f264ab0",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 9
+          },
+          "var": {},
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 0
+            },
+            "end": {
+              "line": 3,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": {
+            "type": "ref",
+            "refType": "named",
+            "name": "inner"
+          }
+        },
+        "106bdb3acc99068": {
+          "id": "106bdb3acc99068",
+          "name": {
+            "type": "identifier",
+            "name": "connect",
+            "loc": {
+              "line": 5,
+              "column": 9
+            },
+            "id": "8f97e838ca1c33c9"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/HocWithClass.tsx",
+          "hash": "9b6b42e5e1ebaea5",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 5,
+            "column": 9
+          },
+          "var": {
+            "5233585766a31442": {
+              "id": "5233585766a31442",
+              "name": {
+                "type": "identifier",
+                "name": "anonymous@6:9",
+                "loc": {
+                  "line": 6,
+                  "column": 9
+                },
+                "id": "6ffe1ce4ee923276"
+              },
+              "kind": "normal",
+              "type": "function",
+              "file": "/src/HocWithClass.tsx",
+              "hash": "ae3b7e000b62a271",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 6,
+                "column": 9
+              },
+              "var": {},
+              "scope": {
+                "start": {
+                  "line": 6,
+                  "column": 9
+                },
+                "end": {
+                  "line": 6,
+                  "column": 34
+                }
+              },
+              "return": {
+                "type": "ref",
+                "refType": "named",
+                "name": "inner"
+              }
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 5,
+              "column": 0
+            },
+            "end": {
+              "line": 7,
+              "column": 1
+            }
+          },
+          "async": false,
+          "return": "5233585766a31442"
+        },
+        "9942e978aee36546": {
+          "id": "9942e978aee36546",
+          "name": {
+            "type": "identifier",
+            "name": "Wrapped",
+            "loc": {
+              "line": 9,
+              "column": 13
+            },
+            "id": "4a668bf97925dbe4"
+          },
+          "kind": "component",
+          "type": "function",
+          "file": "/src/HocWithClass.tsx",
+          "hash": "f8aa93397310f5cd",
+          "declarationKind": "const",
+          "dependencies": {
+            "4716edcf0db0eac9": {
+              "id": "4716edcf0db0eac9",
+              "name": "memo"
+            }
+          },
+          "loc": {
+            "line": 9,
+            "column": 13
+          },
+          "var": {
+            "fa95e972a404bbe1": {
+              "id": "fa95e972a404bbe1",
+              "name": {
+                "type": "identifier",
+                "name": "anonymous@10:12",
+                "loc": {
+                  "line": 10,
+                  "column": 12
+                },
+                "id": "d6128909b09e5766"
+              },
+              "kind": "normal",
+              "type": "function",
+              "file": "/src/HocWithClass.tsx",
+              "hash": "4f75d2e32703d874",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 10,
+                "column": 12
+              },
+              "var": {
+                "767225f55dc96118": {
+                  "id": "767225f55dc96118",
+                  "name": {
+                    "type": "identifier",
+                    "name": "jsx@10:18",
+                    "loc": {
+                      "line": 10,
+                      "column": 18
+                    },
+                    "id": "ca79969f699fdff5"
+                  },
+                  "kind": "normal",
+                  "type": "jsx",
+                  "file": "/src/HocWithClass.tsx",
+                  "hash": "94aebf9c5aa8fa1",
+                  "dependencies": {},
+                  "loc": {
+                    "line": 10,
+                    "column": 18
+                  },
+                  "render": {
+                    "id": "4309a7b6f9d1124e",
+                    "srcId": "4309a7b6f9d1124e",
+                    "instanceId": "4309a7b6f9d1124e",
+                    "tag": "span",
+                    "dependencies": [
+                      {
+                        "id": "51db861cceddb843",
+                        "name": "className",
+                        "value": {
+                          "type": "literal-type",
+                          "literal": {
+                            "type": "string",
+                            "value": "wrapped"
+                          }
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 10,
+                      "column": 18
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {}
+                  },
+                  "srcId": "/src/HocWithClass.tsx:span:10:18"
+                }
+              },
+              "scope": {
+                "start": {
+                  "line": 10,
+                  "column": 12
+                },
+                "end": {
+                  "line": 10,
+                  "column": 58
+                }
+              },
+              "return": "767225f55dc96118"
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 10,
+              "column": 12
+            },
+            "end": {
+              "line": 10,
+              "column": 58
+            }
+          },
+          "async": false,
+          "children": {
+            "4309a7b6f9d1124e": {
+              "id": "4309a7b6f9d1124e",
+              "srcId": "4309a7b6f9d1124e",
+              "instanceId": "4309a7b6f9d1124e",
+              "tag": "span",
+              "dependencies": [
+                {
+                  "id": "51db861cceddb843",
+                  "name": "className",
+                  "value": {
+                    "type": "literal-type",
+                    "literal": {
+                      "type": "string",
+                      "value": "wrapped"
+                    }
+                  }
+                }
+              ],
+              "isDependency": false,
+              "loc": {
+                "line": 10,
+                "column": 18
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {}
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [],
+          "hooks": [],
+          "effects": {},
+          "componentType": "Function",
+          "contexts": []
+        },
+        "2430ab58e3449aab": {
+          "id": "2430ab58e3449aab",
+          "name": {
+            "type": "identifier",
+            "name": "Legacy",
+            "loc": {
+              "line": 13,
+              "column": 13
+            },
+            "id": "1e0de08a96a9919e"
+          },
+          "kind": "component",
+          "type": "class",
+          "file": "/src/HocWithClass.tsx",
+          "hash": "70c8ebbbe2a89193",
+          "dependencies": {},
+          "loc": {
+            "line": 13,
+            "column": 13
+          },
+          "var": {
+            "de27897360014ee6": {
+              "id": "de27897360014ee6",
+              "name": {
+                "type": "identifier",
+                "name": "render",
+                "loc": {
+                  "line": 14,
+                  "column": 2
+                },
+                "id": "caa15df858c0af96"
+              },
+              "kind": "method",
+              "type": "function",
+              "file": "/src/HocWithClass.tsx",
+              "hash": "8389338f05e89b53",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 14,
+                "column": 2
+              },
+              "isStatic": false,
+              "memberKind": "method",
+              "var": {
+                "b70e11d0cf44a6a8": {
+                  "id": "b70e11d0cf44a6a8",
+                  "name": {
+                    "type": "identifier",
+                    "name": "jsx@15:11",
+                    "loc": {
+                      "line": 15,
+                      "column": 11
+                    },
+                    "id": "1e4308467d14f7ea"
+                  },
+                  "kind": "normal",
+                  "type": "jsx",
+                  "file": "/src/HocWithClass.tsx",
+                  "hash": "8f4818f8b6a11a27",
+                  "dependencies": {},
+                  "loc": {
+                    "line": 15,
+                    "column": 11
+                  },
+                  "render": {
+                    "id": "c73c0b4175d6becd",
+                    "srcId": "c73c0b4175d6becd",
+                    "instanceId": "c73c0b4175d6becd",
+                    "tag": "div",
+                    "dependencies": [
+                      {
+                        "id": "51db861cceddb843",
+                        "name": "className",
+                        "value": {
+                          "type": "literal-type",
+                          "literal": {
+                            "type": "string",
+                            "value": "legacy"
+                          }
+                        }
+                      }
+                    ],
+                    "isDependency": false,
+                    "loc": {
+                      "line": 15,
+                      "column": 11
+                    },
+                    "renderIndex": 0,
+                    "kind": "jsx",
+                    "children": {}
+                  },
+                  "srcId": "/src/HocWithClass.tsx:div:15:11"
+                }
+              },
+              "scope": {
+                "start": {
+                  "line": 14,
+                  "column": 11
+                },
+                "end": {
+                  "line": 16,
+                  "column": 3
+                }
+              },
+              "async": false,
+              "return": "b70e11d0cf44a6a8"
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 13,
+              "column": 7
+            },
+            "end": {
+              "line": 17,
+              "column": 1
+            }
+          },
+          "async": false,
+          "children": {
+            "c73c0b4175d6becd": {
+              "id": "c73c0b4175d6becd",
+              "srcId": "c73c0b4175d6becd",
+              "instanceId": "c73c0b4175d6becd",
+              "tag": "div",
+              "dependencies": [
+                {
+                  "id": "51db861cceddb843",
+                  "name": "className",
+                  "value": {
+                    "type": "literal-type",
+                    "literal": {
+                      "type": "string",
+                      "value": "legacy"
+                    }
+                  }
+                }
+              ],
+              "isDependency": false,
+              "loc": {
+                "line": 15,
+                "column": 11
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {}
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [],
+          "propName": "this.props",
+          "hooks": [],
+          "effects": {},
+          "componentType": "Class",
+          "contexts": []
+        }
+      },
+      "relations": [
+        {
+          "from_id": "9942e978aee36546",
+          "to_id": "b52827f3a4b191a8",
+          "kind": "usage-call",
+          "line": 9,
+          "column": 23,
+          "data_json": {
+            "usageId": "a1a9fd30da5fa71b",
+            "filePath": "/src/HocWithClass.tsx",
+            "line": 9,
+            "column": 23,
+            "ownerId": "9942e978aee36546",
+            "ownerKind": "component",
+            "displayLabel": "memo"
+          }
+        },
+        {
+          "from_id": "9942e978aee36546",
+          "to_id": "106bdb3acc99068",
+          "kind": "usage-call",
+          "line": 10,
+          "column": 2,
+          "data_json": {
+            "usageId": "26c7ad5b051d2067",
+            "filePath": "/src/HocWithClass.tsx",
+            "line": 10,
+            "column": 2,
+            "ownerId": "9942e978aee36546",
+            "ownerKind": "component",
+            "displayLabel": "connect"
+          }
+        }
+      ]
+    },
+    "/src/Generics.ts": {
+      "path": "/src/Generics.ts",
+      "hash": "29cf3b8ed46618eb",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "Box": {
+          "id": "3146abf1bcb6ed19",
+          "name": "Box",
+          "type": "type",
+          "exportKind": "type"
+        },
+        "first": {
+          "id": "87fda713796e5fc3",
+          "name": "first",
+          "type": "named",
+          "exportKind": "function"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {
+        "3146abf1bcb6ed19": {
+          "type": "type",
+          "name": {
+            "type": "identifier",
+            "name": "Box",
+            "loc": {
+              "line": 1,
+              "column": 12
+            },
+            "id": "b210ff33f055b2c8"
+          },
+          "body": {
+            "type": "type-literal",
+            "members": [
+              {
+                "signatureType": "property",
+                "name": "value",
+                "type": {
+                  "type": "ref",
+                  "refType": "named",
+                  "name": "T"
+                },
+                "loc": {
+                  "line": 1,
+                  "column": 23
+                }
+              }
+            ]
+          },
+          "loc": {
+            "line": 1,
+            "column": 12
+          },
+          "id": "3146abf1bcb6ed19"
+        }
+      },
+      "var": {
+        "87fda713796e5fc3": {
+          "id": "87fda713796e5fc3",
+          "name": {
+            "type": "identifier",
+            "name": "first",
+            "loc": {
+              "line": 3,
+              "column": 16
+            },
+            "id": "370f0f1c16b0aa53"
+          },
+          "kind": "normal",
+          "type": "function",
+          "file": "/src/Generics.ts",
+          "hash": "1e955bf28ce4af27",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 3,
+            "column": 16
+          },
+          "var": {},
+          "scope": {
+            "start": {
+              "line": 3,
+              "column": 7
+            },
+            "end": {
+              "line": 5,
+              "column": 1
+            }
+          },
+          "async": false
+        }
+      },
+      "relations": []
+    },
+    "/src/FragmentOnly.tsx": {
+      "path": "/src/FragmentOnly.tsx",
+      "hash": "8a5b686ca7af2b82",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "FragmentOnly": {
+          "id": "5bf028a3e508f3e2",
+          "name": "FragmentOnly",
+          "type": "named",
+          "exportKind": "value"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "5bf028a3e508f3e2": {
+          "id": "5bf028a3e508f3e2",
+          "name": {
+            "type": "identifier",
+            "name": "FragmentOnly",
+            "loc": {
+              "line": 1,
+              "column": 13
+            },
+            "id": "1d507d47e893db92"
+          },
+          "kind": "component",
+          "type": "function",
+          "file": "/src/FragmentOnly.tsx",
+          "hash": "602bc748f6fa05f5",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 13
+          },
+          "var": {
+            "d7143896512c0f3b": {
+              "id": "d7143896512c0f3b",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@1:34",
+                "loc": {
+                  "line": 1,
+                  "column": 34
+                },
+                "id": "3cabcd8b8a1cff2e"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/FragmentOnly.tsx",
+              "hash": "5deb27ff56cd7124",
+              "dependencies": {},
+              "loc": {
+                "line": 1,
+                "column": 34
+              },
+              "render": {
+                "id": "a273c471ff9763e7",
+                "srcId": "a273c471ff9763e7",
+                "instanceId": "a273c471ff9763e7",
+                "tag": "Fragment",
+                "dependencies": [],
+                "isDependency": false,
+                "loc": {
+                  "line": 1,
+                  "column": 34
+                },
+                "renderIndex": 0,
+                "kind": "jsx",
+                "children": {}
+              },
+              "srcId": "/src/FragmentOnly.tsx:Fragment:1:34"
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 28
+            },
+            "end": {
+              "line": 1,
+              "column": 39
+            }
+          },
+          "async": false,
+          "return": "d7143896512c0f3b",
+          "children": {
+            "a273c471ff9763e7": {
+              "id": "a273c471ff9763e7",
+              "srcId": "a273c471ff9763e7",
+              "instanceId": "a273c471ff9763e7",
+              "tag": "Fragment",
+              "dependencies": [],
+              "isDependency": false,
+              "loc": {
+                "line": 1,
+                "column": 34
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {}
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [],
+          "hooks": [],
+          "effects": {},
+          "componentType": "Function",
+          "contexts": []
+        }
+      },
+      "relations": []
+    },
+    "/src/EntryOnly.ts": {
+      "path": "/src/EntryOnly.ts",
+      "hash": "56a45686749e2541",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {
+        "createRoot": {
+          "localName": "createRoot",
+          "importedName": "createRoot",
+          "source": "react-dom/client",
+          "type": "named",
+          "importKind": "value"
+        },
+        "App": {
+          "localName": "App",
+          "importedName": "App",
+          "source": "/src/EntryApp.tsx",
+          "type": "named",
+          "importKind": "value"
+        }
+      },
+      "export": {},
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {},
+      "relations": [
+        {
+          "from_id": "scope:module:/src/EntryOnly.ts",
+          "to_id": "symbol:import:/src/EntryOnly.ts:createRoot",
+          "kind": "usage-call",
+          "line": 4,
+          "column": 0,
+          "data_json": {
+            "usageId": "6a2ae512c1a3ea0c",
+            "filePath": "/src/EntryOnly.ts",
+            "line": 4,
+            "column": 0,
+            "ownerId": "scope:module:/src/EntryOnly.ts",
+            "ownerKind": "module",
+            "displayLabel": "createRoot"
+          }
+        },
+        {
+          "from_id": "symbol:import:/src/EntryOnly.ts:App",
+          "to_id": "scope:module:/src/EntryOnly.ts",
+          "kind": "usage-read",
+          "line": 4,
+          "column": 52,
+          "data_json": {
+            "usageId": "9516ced0025020ab",
+            "filePath": "/src/EntryOnly.ts",
+            "line": 4,
+            "column": 52,
+            "ownerId": "scope:module:/src/EntryOnly.ts",
+            "ownerKind": "module",
+            "displayLabel": "App"
+          }
+        }
+      ],
+      "entryPoint": {
+        "kind": "createRoot",
+        "loc": {
+          "line": 4,
+          "column": 0
+        }
+      }
+    },
+    "/src/EntryApp.tsx": {
+      "path": "/src/EntryApp.tsx",
+      "hash": "5de1e2788f6fd073",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "App": {
+          "id": "e0bc1cda2a94a005",
+          "name": "App",
+          "type": "named",
+          "exportKind": "value"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "e0bc1cda2a94a005": {
+          "id": "e0bc1cda2a94a005",
+          "name": {
+            "type": "identifier",
+            "name": "App",
+            "loc": {
+              "line": 1,
+              "column": 13
+            },
+            "id": "ce7286aa30b0e33b"
+          },
+          "kind": "component",
+          "type": "function",
+          "file": "/src/EntryApp.tsx",
+          "hash": "e92bd1c7feff76fa",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 13
+          },
+          "var": {
+            "e685d5a68616f1d": {
+              "id": "e685d5a68616f1d",
+              "name": {
+                "type": "identifier",
+                "name": "jsx@1:25",
+                "loc": {
+                  "line": 1,
+                  "column": 25
+                },
+                "id": "b04ae174e0c152ee"
+              },
+              "kind": "normal",
+              "type": "jsx",
+              "file": "/src/EntryApp.tsx",
+              "hash": "b3e9f8badda9b40e",
+              "dependencies": {},
+              "loc": {
+                "line": 1,
+                "column": 25
+              },
+              "render": {
+                "id": "5b60f7c0d691d7d7",
+                "srcId": "5b60f7c0d691d7d7",
+                "instanceId": "5b60f7c0d691d7d7",
+                "tag": "main",
+                "dependencies": [],
+                "isDependency": false,
+                "loc": {
+                  "line": 1,
+                  "column": 25
+                },
+                "renderIndex": 0,
+                "kind": "jsx",
+                "children": {}
+              },
+              "srcId": "/src/EntryApp.tsx:main:1:25"
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 19
+            },
+            "end": {
+              "line": 1,
+              "column": 43
+            }
+          },
+          "async": false,
+          "return": "e685d5a68616f1d",
+          "children": {
+            "5b60f7c0d691d7d7": {
+              "id": "5b60f7c0d691d7d7",
+              "srcId": "5b60f7c0d691d7d7",
+              "instanceId": "5b60f7c0d691d7d7",
+              "tag": "main",
+              "dependencies": [],
+              "isDependency": false,
+              "loc": {
+                "line": 1,
+                "column": 25
+              },
+              "renderIndex": 0,
+              "kind": "jsx",
+              "children": {}
+            }
+          },
+          "states": [],
+          "refs": [],
+          "props": [],
+          "hooks": [],
+          "effects": {},
+          "componentType": "Function",
+          "contexts": []
+        }
+      },
+      "relations": []
+    },
+    "/src/ClassOnly.ts": {
+      "path": "/src/ClassOnly.ts",
+      "hash": "f08b7ecf25f8f6f6",
+      "package_id": "sample-file-kind-adversarial@0.0.0",
+      "import": {},
+      "export": {
+        "Store": {
+          "id": "7a17e93d1f858714",
+          "name": "Store",
+          "type": "named",
+          "exportKind": "class"
+        }
+      },
+      "starExports": [],
+      "defaultExport": null,
+      "tsTypes": {},
+      "var": {
+        "7a17e93d1f858714": {
+          "id": "7a17e93d1f858714",
+          "name": {
+            "type": "identifier",
+            "name": "Store",
+            "loc": {
+              "line": 1,
+              "column": 13
+            },
+            "id": "53c8cbf06c6c92be"
+          },
+          "kind": "class",
+          "type": "data",
+          "file": "/src/ClassOnly.ts",
+          "hash": "37e3a0b7fcf7c45b",
+          "declarationKind": "const",
+          "dependencies": {},
+          "loc": {
+            "line": 1,
+            "column": 13
+          },
+          "var": {
+            "ce1f7309675e8c10": {
+              "id": "ce1f7309675e8c10",
+              "name": {
+                "type": "identifier",
+                "name": "value",
+                "loc": {
+                  "line": 2,
+                  "column": 10
+                },
+                "id": "87d57e269b9df0f0"
+              },
+              "kind": "property",
+              "type": "data",
+              "file": "/src/ClassOnly.ts",
+              "hash": "5399869f9c5b340d",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 2,
+                "column": 10
+              },
+              "isStatic": false,
+              "memberKind": "property"
+            },
+            "63dc745cbf3f2aba": {
+              "id": "63dc745cbf3f2aba",
+              "name": {
+                "type": "identifier",
+                "name": "increment",
+                "loc": {
+                  "line": 4,
+                  "column": 2
+                },
+                "id": "4e58e4a907e1469d"
+              },
+              "kind": "method",
+              "type": "function",
+              "file": "/src/ClassOnly.ts",
+              "hash": "5a47359c811e470d",
+              "declarationKind": "const",
+              "dependencies": {},
+              "loc": {
+                "line": 4,
+                "column": 2
+              },
+              "isStatic": false,
+              "memberKind": "method",
+              "var": {},
+              "scope": {
+                "start": {
+                  "line": 4,
+                  "column": 14
+                },
+                "end": {
+                  "line": 7,
+                  "column": 3
+                }
+              },
+              "async": false,
+              "return": {
+                "type": "ref",
+                "refType": "qualified",
+                "names": [
+                  "this",
+                  "value"
+                ]
+              }
+            }
+          },
+          "scope": {
+            "start": {
+              "line": 1,
+              "column": 7
+            },
+            "end": {
+              "line": 8,
+              "column": 1
+            }
+          }
+        }
+      },
+      "relations": [
+        {
+          "from_id": "63dc745cbf3f2aba",
+          "to_id": "ce1f7309675e8c10",
+          "kind": "usage-write",
+          "line": 5,
+          "column": 4,
+          "data_json": {
+            "usageId": "a24a8e04c7677d1a",
+            "filePath": "/src/ClassOnly.ts",
+            "line": 5,
+            "column": 4,
+            "ownerId": "63dc745cbf3f2aba",
+            "ownerKind": "method",
+            "accessPath": [
+              "value"
+            ],
+            "isOptional": false,
+            "isComputed": false,
+            "displayLabel": "value"
+          }
+        }
+      ]
+    }
+  },
+  "edges": [
+    {
+      "from": "9942e978aee36546",
+      "to": "767225f55dc96118",
+      "label": "render",
+      "line": 10,
+      "column": 18
+    },
+    {
+      "from": "2430ab58e3449aab",
+      "to": "b70e11d0cf44a6a8",
+      "label": "render",
+      "line": 15,
+      "column": 11
+    },
+    {
+      "from": "5bf028a3e508f3e2",
+      "to": "d7143896512c0f3b",
+      "label": "render",
+      "line": 1,
+      "column": 34
+    },
+    {
+      "from": "e0bc1cda2a94a005",
+      "to": "e685d5a68616f1d",
+      "label": "render",
+      "line": 1,
+      "column": 25
+    }
+  ],
+  "resolve": []
+}

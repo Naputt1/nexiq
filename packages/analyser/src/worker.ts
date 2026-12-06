@@ -13,33 +13,9 @@ process.on("unhandledRejection", (reason, _promise) => {
 
 import fs from "node:fs";
 import { parseCode } from "./analyzer/utils.ts";
-import { mergeVisitors, traverseFn } from "./utils/babel.ts";
+import { traverseFn } from "./utils/babel.ts";
 import { ComponentDB } from "./db/componentDB.ts";
 import { PackageJson } from "./db/packageJson.ts";
-import ImportDeclaration from "./analyzer/importDeclaration.ts";
-import ExportNamedDeclaration from "./analyzer/exportNamedDeclaration.ts";
-import ExportDefaultDeclaration from "./analyzer/exportDefaultDeclaration.ts";
-import ExportAllDeclaration from "./analyzer/exportAllDeclaration.ts";
-import FunctionDeclaration from "./analyzer/functionDeclaration.ts";
-import VariableDeclarator from "./analyzer/variableDeclaration.ts";
-import ClassDeclaration from "./analyzer/classDeclaration.ts";
-import ClassMethod from "./analyzer/classMethod.ts";
-import ClassProperty from "./analyzer/classProperty.ts";
-import ArrowFunctionExpression from "./analyzer/arrowFunctionExpression.ts";
-import FunctionExpression from "./analyzer/functionExpression.ts";
-import JSXElement from "./analyzer/JSXElement.ts";
-import CallExpression from "./analyzer/callExpression.ts";
-import ReturnStatement from "./analyzer/returnStatement.ts";
-import TSInterfaceDeclaration from "./analyzer/type/TSInterfaceDeclaration.ts";
-import TSTypeAliasDeclaration from "./analyzer/type/TSTypeAliasDeclaration.ts";
-import TSEnumDeclaration from "./analyzer/TSEnumDeclaration.ts";
-import TSModuleDeclaration from "./analyzer/TSModuleDeclaration.ts";
-import TSImportEqualsDeclaration from "./analyzer/TSImportEqualsDeclaration.ts";
-import TSExportAssignment from "./analyzer/TSExportAssignment.ts";
-import TSNamespaceExportDeclaration from "./analyzer/TSNamespaceExportDeclaration.ts";
-import TSDeclareFunction from "./analyzer/TSDeclareFunction.ts";
-import TSDeclareMethod from "./analyzer/TSDeclareMethod.ts";
-import MemberExpression from "./analyzer/memberExpression.ts";
 import { createUsageCollector } from "./analyzer/usageCollector.ts";
 import type {
   AnalyzerWorkerMessage,
@@ -51,10 +27,10 @@ import type {
 } from "./types.ts";
 import type { ComponentFile, ComponentFileVar } from "@nexiq/shared";
 import { resolvePath } from "./utils/path.ts";
-import AssignmentExpression from "./analyzer/assignmentExpression.ts";
-import BlockScope from "./analyzer/blockScope.ts";
 import { TsConfigManager } from "./tsconfig.ts";
 import { maybeGc } from "./memory.ts";
+import { buildVisitors } from "./analyzer/visitors.ts";
+import { classifyFile } from "./analyzer/fileKind.ts";
 
 const sessionConfig = (workerData || {}) as WorkerSessionConfig;
 const gcState = { n: 0 };
@@ -97,6 +73,7 @@ function analyzeFileInBatch(
 
   const parseStart = performance.now();
   const ast = parseCode(code);
+  const kind = classifyFile(code);
   const parseMs = performance.now() - parseStart;
 
   const extractStart = performance.now();
@@ -113,48 +90,10 @@ function analyzeFileInBatch(
   const traverseMainStart = performance.now();
   traverseFn(
     ast,
-    mergeVisitors(
-      {
-        ImportDeclaration: ImportDeclaration(componentDB, fileName),
-        ExportNamedDeclaration: ExportNamedDeclaration(componentDB, fileName),
-        ExportAllDeclaration: ExportAllDeclaration(componentDB, fileName),
-        ExportDefaultDeclaration: ExportDefaultDeclaration(componentDB, fileName),
-        FunctionDeclaration: FunctionDeclaration(componentDB, fileName),
-        ClassDeclaration: ClassDeclaration(componentDB, fileName),
-        ClassExpression: ClassDeclaration(componentDB, fileName),
-        ClassMethod: ClassMethod(componentDB, fileName),
-        ClassPrivateMethod: ClassMethod(componentDB, fileName),
-        ClassProperty: ClassProperty(componentDB, fileName),
-        ClassPrivateProperty: ClassProperty(componentDB, fileName),
-        ClassAccessorProperty: ClassProperty(componentDB, fileName),
-        VariableDeclarator: VariableDeclarator(componentDB, fileName),
-        ReturnStatement: ReturnStatement(componentDB, fileName),
-        ArrowFunctionExpression: ArrowFunctionExpression(componentDB, fileName),
-        FunctionExpression: FunctionExpression(componentDB, fileName),
-        ...JSXElement(componentDB, fileName),
-        TSTypeAliasDeclaration: TSTypeAliasDeclaration(componentDB, fileName),
-        TSInterfaceDeclaration: TSInterfaceDeclaration(componentDB, fileName),
-        TSEnumDeclaration: TSEnumDeclaration(componentDB, fileName),
-        TSDeclareFunction: TSDeclareFunction(componentDB, fileName),
-        TSModuleDeclaration: TSModuleDeclaration(componentDB, fileName),
-        TSImportEqualsDeclaration: TSImportEqualsDeclaration(componentDB, fileName),
-        TSExportAssignment: TSExportAssignment(componentDB, fileName),
-        TSNamespaceExportDeclaration: TSNamespaceExportDeclaration(componentDB, fileName),
-        TSDeclareMethod: TSDeclareMethod(componentDB, fileName),
-        AssignmentExpression: AssignmentExpression(componentDB, fileName),
-        ...BlockScope(componentDB, fileName),
-      },
-      MemberExpression(componentDB, fileName),
-      { CallExpression: CallExpression(componentDB, fileName) },
-      usage.visitors,
-      {
-        Program: {
-          exit() {
-            collectUsage();
-          },
-        },
-      },
-    ),
+    buildVisitors(componentDB, fileName, kind, {
+      visitors: usage.visitors,
+      flush: collectUsage,
+    }),
   );
   const traverseMainMs = performance.now() - traverseMainStart;
 

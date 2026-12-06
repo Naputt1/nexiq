@@ -78,6 +78,7 @@ export const LIFECYCLE_METHODS = [
 export default function ClassDeclaration(
   componentDB: ComponentDB,
   fileName: string,
+  scanReact = true,
 ): traverse.VisitNode<traverse.Node, t.ClassDeclaration | t.ClassExpression> {
   return (nodePath) => {
     const id = nodePath.node.id;
@@ -166,7 +167,7 @@ export default function ClassDeclaration(
         t.isClassMethod(member) &&
         t.isIdentifier(member.key, { name: "render" })
       ) {
-        if (returnJSX(member)) {
+        if (scanReact && returnJSX(member)) {
           isComponent = true;
           break;
         }
@@ -179,7 +180,7 @@ export default function ClassDeclaration(
           t.isArrowFunctionExpression(member.value) ||
           t.isFunctionExpression(member.value)
         ) {
-          if (returnJSX(member.value)) {
+          if (scanReact && returnJSX(member.value)) {
             isComponent = true;
             break;
           }
