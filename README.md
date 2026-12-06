@@ -50,6 +50,12 @@ Two different numbers, often conflated:
   temperature 0, two pinned corpora including mattermost-webapp), nexiq
   measured **−35% tokens and −30% tool calls at equal accuracy** (macro-F1 0.91
   both arms, 0% silent misses).
+- **On a never-tuned corpus** (segmentio/evergreen, 5 pre-registered queries ×
+  3 trials, the same agent-vs-grep setup), the advantage held at **−23%
+  tokens** with equal accuracy (macro-F1 0.79 vs 0.76, nexiq slightly ahead).
+  The gain is query-shape dependent: −46% on alias chains and −32% on wrapper
+  families, a small tax (+27%) on trivial queries. Full per-query table in
+  VERDICT.md, phase 9.
 
 The graph does not produce more-correct answers than grep. It produces equally
 correct answers with less context, because the agent stops reading whole files.

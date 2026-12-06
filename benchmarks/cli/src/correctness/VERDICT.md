@@ -453,3 +453,57 @@ tuned hard **1.00** / fresh hard **0.90** (both ≥ 0.90 PASS) · silent **0%**
 now holds with the contract made explicit. This is the freeze point: the
 artifact — validated engine, measured claims, installable packages, honest
 limits — is complete.
+
+## Phase 9 — fresh-corpus agent validation, the last open claim (2026-12-06)
+
+The −35% token claim had only ever been measured on the tuned suites — queries
+that drove every fix. Phase 9 closes the loop: agent head-to-head on 5 of the 10
+**pre-registered evergreen queries** (A1 direct, A2 hoc, B1 alias chain, B2
+direct set, C2 large impact), 3 trials each per arm, deepseek-v4.1-flash,
+temperature 0, 30 iterations, graph-first steering, no tuning of anything
+afterward. Two runs were needed: burst 429s from the Go gateway killed 4
+samples in run 1 (A2 trial 3, all of C2); the account was verified healthy and
+only the missing queries rerun. Per-query numbers use the clean run for that
+query; 429-error trials are excluded everywhere.
+
+| query | nexiq tok (mean) | grep tok | Δ | nexiq f1 | grep f1 | calls n/g |
+|---|---:|---:|---:|---:|---:|---:|
+| A1 direct | 5,107 | 4,006 | +27% | 1.00 | 1.00 | 5/5 |
+| A2 hoc | 8,333 | 12,193 | **−32%** | **0.78** | 0.64 | 8/5 |
+| B1 alias | 11,964 | 22,295 | **−46%** | 1.00 | 1.00 | 11/13 |
+| B2 direct | 8,402 | 7,940 | +6% | 0.99 | 0.99 | 2/2 |
+| C2 impact | 46,715 | 62,748 | −26% | 0.16 | 0.16 | 31/38 |
+| **aggregate** | **241,563** | **315,353** | **−23%** | **0.785** | 0.759 | 171/184 |
+
+Pre-registered gates, as committed before any result was read:
+
+- **Accuracy parity within 0.02 — PASS at parity** (nexiq +0.026, in its
+  favor; no sample where grep beat it beyond noise).
+- **Token advantage ≥ 20% — PASS at −23%**, driven by exactly the query shapes
+  the graph was built for (alias chain −46%, wrapper family −32%) and diluted
+  by trivial queries the graph can't amortize on (A1 +27%).
+- **No silent wrongness — PASS**: every valid trial ended `finish=answer`;
+  low absolute F1 on A2/C2 is over-inclusion (both arms, consistent with the
+  tool layer's precision finding), not silent missing.
+
+Reads that survive scrutiny:
+
+1. **The cost claim generalizes, at a lower magnitude:** −35% on the tuned
+   corpora (queries the engine was fixed against), **−23% on a corpus it has
+   never seen and was never tuned against**. Both numbers now stand in the
+   README, scoped.
+2. **The graph's edge is query-shape dependent, not corpus dependent:** where
+   the graph answers cleanly (B1), it halves the cost; where the answer is
+   trivial (A1, B2), calling it first is a small tax; where the semantics
+   differ from the oracle (C2), both arms fail identically and the graph still
+   costs 26% less to fail.
+3. **grep's A2 miss is structural:** the truth counts only `src/` renderers;
+   grep cannot know that convention and reads docs/stories/tests. The graph's
+   `get_component_hierarchy` is render-only by contract — the same 0.78 on
+   every trial, at fewer tokens.
+
+Artifacts: `results/correctness_2026-12-05T20-40-06.794Z.json` (run 1),
+run-2 results JSON, logs `evergreen-agent-run*.log`. No truth, scorer, engine,
+or prompt file changed for this phase. Publishing remains a manual action,
+not yet performed. The artifact is closed: both headline claims are measured
+on fresh data, every number traceable, and nothing further is claimed.
