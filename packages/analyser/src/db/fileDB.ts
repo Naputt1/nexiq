@@ -58,7 +58,7 @@ import type {
   VariableScope,
   DBBatch,
 } from "@nexiq/shared";
-import type { Variable } from "./variable/variable.ts";
+import type { PersistedVarSkeletons, Variable } from "./variable/variable.ts";
 import {
   ComponentVariable,
   ClassComponentVariable,
@@ -183,6 +183,11 @@ export class File {
   // key = loc.line + @ + loc.column val = variable
   private locIdsMap = new Map<string, Variable>();
 
+  // key = variable id val = declaration local id. Same-name declarations in
+  // different scopes can derive the same deterministic id; the later one gets
+  // a location-qualified id so entity rows stay one-per-declaration.
+  private idLocations = new Map<string, string>();
+
   // key = instanceId val = ComponentInfoRender
   private renderInstanceMap = new Map<string, ComponentInfoRender>();
 
@@ -202,7 +207,10 @@ export class File {
     this.relations = [];
   }
 
-  public toDBRow(batch: DBBatch): void {
+  public toDBRow(
+    batch: DBBatch,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const moduleScopeId = `scope:module:${this.path}`;
 
     // 1. Module scope
@@ -216,7 +224,7 @@ export class File {
     });
 
     // 2. Variables and child scopes
-    this.var.toDBRow(batch, moduleScopeId, null);
+    this.var.toDBRow(batch, moduleScopeId, null, skeletons);
 
     // 3. Exports
     for (const ex of Object.values(this.export)) {
@@ -227,6 +235,7 @@ export class File {
         entity_id: ex.id,
         name: ex.name,
         is_default: ex.type === "default" ? 1 : 0,
+        export_kind: ex.exportKind ?? null,
       });
     }
 
@@ -681,6 +690,17 @@ export class File {
         `${variable.loc.line}:${variable.loc.column}`,
       );
     }
+
+    const localId = this.getLocalId(variable);
+    const idOwner = this.idLocations.get(variable.id);
+    if (idOwner !== undefined && idOwner !== localId) {
+      variable.id = getDeterministicId(
+        this.path,
+        nameKey,
+        `${variable.loc.line}:${variable.loc.column}`,
+      );
+    }
+    this.idLocations.set(variable.id, localId);
 
     const id = variable.id;
     const oldVar = scope.get(id);

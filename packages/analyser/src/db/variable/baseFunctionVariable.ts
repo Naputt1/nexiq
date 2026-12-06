@@ -8,6 +8,7 @@ import type {
   DBBatch,
   FunctionMetadata,
 } from "@nexiq/shared";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { Variable } from "./variable.ts";
 import type { File } from "../fileDB.ts";
 import { Scope } from "./scope.ts";
@@ -85,12 +86,16 @@ export abstract class BaseFunctionVariable<
     };
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify(this.getMetadata());
+    row.data_json = JSON.stringify(this.getSkeleton(skeletons) ?? this.getMetadata());
     batch.entities.add(row);
 
-    const innerScopeId = `scope:block:${this.id}`;
+    const innerScopeId = this.getBodyScopeId(skeletons);
     batch.scopes.add({
       id: innerScopeId,
       file_id: 0, // Will be updated by SqliteDB
@@ -100,6 +105,6 @@ export abstract class BaseFunctionVariable<
       data_json: JSON.stringify(this.scope),
     });
 
-    this.var.toDBRow(batch, innerScopeId, scopeId);
+    this.var.toDBRow(batch, innerScopeId, scopeId, skeletons);
   }
 }

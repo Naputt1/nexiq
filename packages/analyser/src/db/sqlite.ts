@@ -4,6 +4,8 @@ import fs from "node:fs";
 import type {
   AnalysisRunRow,
   ComponentFile,
+  ComponentFileBlockScope,
+  ComponentFileExport,
   ComponentFileVar,
   ComponentInfoRender,
   ExportRow,
@@ -22,7 +24,23 @@ import type {
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import type { FileRunStatus } from "../types.ts";
+import {
+  PersistedVarSkeletons,
+  toVarSkeleton,
+} from "./variable/variable.ts";
 import { File } from "./fileDB.ts";
+
+/** Recursively collect the serialized skeleton of every variable in a tree. */
+function collectVarSkeletons(
+  vars: Record<string, ComponentFileVar>,
+  out: PersistedVarSkeletons,
+): void {
+  for (const v of Object.values(vars)) {
+    out.set(v.id, toVarSkeleton(v));
+    const nested = (v as { var?: Record<string, ComponentFileVar> }).var;
+    if (nested) collectVarSkeletons(nested, out);
+  }
+}
 
 /**
  * Number of most-recent analysis runs retained in the package DBs. Run-scoped
@@ -43,7 +61,36 @@ function isENOTDIR(e: unknown): boolean {
   return typeof e === "object" && e !== null && (e as NodeJS.ErrnoException).code === "ENOTDIR";
 }
 
+interface FileVarRows {
+  entities: EntityRow[];
+  scopes: ScopeRow[];
+  renders: RenderRow[];
+}
+
+interface CachedVarBackfill {
+  var: Record<string, ComponentFileVar>;
+  blockScopes?: ComponentFileBlockScope[] | undefined;
+}
+
+/**
+ * A warm run loads every cached file twice: packageMaster hydrates the live
+ * component DB, then centralMaster streams the same blobs for the merged
+ * graph. Keep the row-rebuilt var tree for that second read so the lossless
+ * row path does not double the warm cost. Entries carry a use count instead of
+ * growing forever, and writes invalidate them.
+ */
+const varBackfillCache = new Map<
+  string,
+  { value: CachedVarBackfill; uses: number }
+>();
+
 export class SqliteDB extends BaseSqliteDB {
+  /**
+   * Warm runs stream every cached file of a package through one readonly
+   * connection. Loading the var rows per file means four queries per file;
+   * one grouped pass per connection keeps warm analysis at blob-path speed.
+   */
+  private varRowsByFile: Map<number, FileVarRows> | undefined;
   constructor(dbPath: string, options: { readonly?: boolean } = {}) {
     let resolvedPath = dbPath;
 
@@ -141,6 +188,7 @@ export class SqliteDB extends BaseSqliteDB {
   private deleteScopesStmt!: Database.Statement;
   private insertParentRelationStmt!: Database.Statement;
   private insertRelationStmt!: Database.Statement;
+
   private insertFileRunStatusStmt!: Database.Statement;
   private insertFileBlobStmt!: Database.Statement;
   private loadFileBlobStmt!: Database.Statement;
@@ -159,8 +207,8 @@ export class SqliteDB extends BaseSqliteDB {
     `);
 
     this.insertScopeStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO scopes (id, file_id, parent_id, kind, entity_id, data_json)
-      VALUES (@id, @file_id, @parent_id, @kind, @entity_id, @data_json)
+      INSERT OR REPLACE INTO scopes (id, file_id, parent_id, parent_ref, kind, entity_id, data_json)
+      VALUES (@id, @file_id, @parent_id, @parent_ref, @kind, @entity_id, @data_json)
     `);
 
     this.insertSymbolStmt = this.db.prepare(`
@@ -174,8 +222,8 @@ export class SqliteDB extends BaseSqliteDB {
     `);
 
     this.insertExportStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO exports (id, scope_id, symbol_id, entity_id, name, is_default)
-      VALUES (@id, @scope_id, @symbol_id, @entity_id, @name, @is_default)
+      INSERT OR REPLACE INTO exports (id, scope_id, symbol_id, entity_id, name, is_default, export_kind)
+      VALUES (@id, @scope_id, @symbol_id, @entity_id, @name, @is_default, @export_kind)
     `);
 
     this.insertFileStmt = this.db.prepare(`
@@ -276,6 +324,21 @@ export class SqliteDB extends BaseSqliteDB {
     // so relations removed from the current source aren't resurrected.
     this.deleteRelationsByFileStmt.run(fileId);
 
+    // Serialize the file once: the blob needs it anyway, and the per-variable
+    // skeletons written into entity rows are derived from the same tree so the
+    // row fallback can rebuild the var tree byte-identically.
+    const blockedVars = file.getBlockedVars();
+    let fileData: ComponentFile | undefined;
+    let skeletons: PersistedVarSkeletons | undefined;
+    if (data instanceof File) {
+      fileData = file.getData();
+      skeletons = new PersistedVarSkeletons();
+      collectVarSkeletons(fileData.var, skeletons);
+      for (const scopeVars of Object.values(blockedVars)) {
+        collectVarSkeletons(scopeVars, skeletons);
+      }
+    }
+
     const batch: DBBatch = {
       entities: new Set(),
       scopes: new Set(),
@@ -284,17 +347,19 @@ export class SqliteDB extends BaseSqliteDB {
       exports: new Set(),
       relations: new Set(),
     };
-    file.toDBRow(batch);
+    file.toDBRow(batch, skeletons);
     this.processBatch(fileId, batch);
+    this.varRowsByFile = undefined;
+    this.invalidateVarBackfill(file.path);
 
-    // Slim blob: `relations` are a verbatim duplicate of the rows written
-    // above (~50% of blob bytes on large projects), and `import`/`tsTypes`/
-    // `starExports`/`defaultExport` have their own lossless carriers (entities
-    // rows and files columns). File blobs omit all five and loadFileResults
-    // backfills them, rebuilding the object in getData() key order. Pre-serialized
-    // plain objects keep the complete payload in the blob itself.
+    // Slim blob: `relations`, `import`, `tsTypes`, `starExports`, and
+    // `defaultExport` have lossless row carriers (relations/entities and files
+    // columns). `var` and `blockScopes` stay in the blob because that is the
+    // fast warm path; their faithful row representation is the fallback used
+    // when a blob omits them. Pre-serialized plain objects keep the complete
+    // payload in the blob itself.
     let dataJson: string;
-    if (data instanceof File) {
+    if (fileData) {
       const {
         relations: _relations,
         import: _import,
@@ -302,7 +367,7 @@ export class SqliteDB extends BaseSqliteDB {
         starExports: _starExports,
         defaultExport: _defaultExport,
         ...blobData
-      } = file.getData();
+      } = fileData;
       dataJson = JSON.stringify(blobData);
     } else {
       dataJson = JSON.stringify(data);
@@ -313,7 +378,6 @@ export class SqliteDB extends BaseSqliteDB {
     // serialization only covers root and function-nested variables). Persist
     // them alongside the blob so warm-cache rehydration restores the live
     // tree exactly; an empty payload clears any stale row for the file.
-    const blockedVars = file.getBlockedVars();
     if (Object.keys(blockedVars).length > 0) {
       this.insertFileBlockedVarsStmt.run(
         file.path,
@@ -330,7 +394,10 @@ export class SqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 10;
+    // v11 stores exports.export_kind so the row fallback no longer has to force
+    // "value". Package DBs are rebuildable caches: an older DB is dropped and
+    // the package is re-analyzed once.
+    const targetVersion = 11;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -339,6 +406,7 @@ export class SqliteDB extends BaseSqliteDB {
         DROP TABLE IF EXISTS exports;
         DROP TABLE IF EXISTS renders;
         DROP TABLE IF EXISTS symbols;
+        DROP TABLE IF EXISTS var_occurrences;
         DROP TABLE IF EXISTS scopes;
         DROP TABLE IF EXISTS entities;
         DROP TABLE IF EXISTS files;
@@ -496,7 +564,8 @@ export class SqliteDB extends BaseSqliteDB {
       CREATE TABLE IF NOT EXISTS scopes (
         id TEXT PRIMARY KEY,
         file_id INTEGER NOT NULL,
-        parent_id TEXT, -- parent scope
+        parent_id TEXT, -- parent scope (tree placement / ordering)
+        parent_ref TEXT, -- block's semantic parent, for getBlockScopes.parentId
         kind TEXT NOT NULL, -- 'module', 'block'
         entity_id TEXT, -- the entity that owns this scope (if kind is 'block')
         data_json TEXT, -- e.g. return variable info
@@ -537,6 +606,7 @@ export class SqliteDB extends BaseSqliteDB {
         entity_id TEXT, -- for anonymous exports
         name TEXT, -- export name
         is_default BOOLEAN DEFAULT 0,
+        export_kind TEXT, -- value | type | component | function | class
         FOREIGN KEY (scope_id) REFERENCES scopes (id) ON DELETE CASCADE
       );
 
@@ -718,6 +788,302 @@ export class SqliteDB extends BaseSqliteDB {
     >;
   }
 
+  private varCacheKey(filePath: string): string {
+    return `${this.db.name}\u0000${filePath}`;
+  }
+
+  private takeCachedVarBackfill(filePath: string): CachedVarBackfill | undefined {
+    const key = this.varCacheKey(filePath);
+    const entry = varBackfillCache.get(key);
+    if (!entry) return undefined;
+    entry.uses -= 1;
+    if (entry.uses <= 0) varBackfillCache.delete(key);
+    return entry.value;
+  }
+
+  private storeVarBackfill(filePath: string, value: CachedVarBackfill): void {
+    varBackfillCache.set(this.varCacheKey(filePath), { value, uses: 2 });
+    if (varBackfillCache.size > 5000) {
+      const oldest = varBackfillCache.keys().next().value;
+      if (oldest !== undefined) varBackfillCache.delete(oldest);
+    }
+  }
+
+  private invalidateVarBackfill(filePath: string): void {
+    varBackfillCache.delete(this.varCacheKey(filePath));
+  }
+
+  private getVarRowsForFile(fileId: number): FileVarRows {
+    if (!this.varRowsByFile) {
+      const byFile = new Map<number, FileVarRows>();
+      const rowsFor = (id: number): FileVarRows => {
+        let rows = byFile.get(id);
+        if (!rows) {
+          rows = { entities: [], scopes: [], renders: [] };
+          byFile.set(id, rows);
+        }
+        return rows;
+      };
+
+      const entities = this.db
+        .prepare(
+          "SELECT e.*, s.file_id AS row_file_id FROM entities e JOIN scopes s ON e.scope_id = s.id ORDER BY e.rowid",
+        )
+        .all() as Array<EntityRow & { row_file_id: number }>;
+      for (const row of entities) {
+        const { row_file_id, ...entity } = row;
+        rowsFor(row_file_id).entities.push(entity as EntityRow);
+      }
+
+      const scopes = this.db
+        .prepare(
+          "SELECT id, file_id, parent_id, parent_ref, kind, entity_id, data_json FROM scopes ORDER BY rowid",
+        )
+        .all() as ScopeRow[];
+      for (const row of scopes) rowsFor(row.file_id).scopes.push(row);
+
+      const renders = this.db
+        .prepare("SELECT * FROM renders ORDER BY rowid")
+        .all() as RenderRow[];
+      for (const row of renders) rowsFor(row.file_id).renders.push(row);
+
+      this.varRowsByFile = byFile;
+    }
+
+    return (
+      this.varRowsByFile.get(fileId) ?? {
+        entities: [],
+        scopes: [],
+        renders: [],
+      }
+    );
+  }
+
+  /**
+   * Rebuild the render tree in the same key order `File.addRender` creates it:
+   * id, srcId, instanceId, tag, dependencies, isDependency, loc, parentId?,
+   * renderIndex, kind, children. The map is keyed by both render id and
+   * instance id because `children` maps are keyed by instanceId.
+   */
+  private buildRenderMap(
+    rows: RenderRow[],
+  ): Map<string, ComponentInfoRender> {
+    const map = new Map<string, ComponentInfoRender>();
+    for (const r of rows) {
+      const data = JSON.parse(r.data_json || "{}") as {
+        instanceId?: string;
+        srcId?: string;
+        dependencies?: ComponentInfoRender["dependencies"];
+        isDependency?: boolean;
+      };
+      const instanceId = data.instanceId ?? r.id;
+      const render: ComponentInfoRender = {
+        id: r.id,
+        srcId: data.srcId,
+        instanceId,
+        tag: r.tag,
+        dependencies: data.dependencies ?? [],
+        isDependency: data.isDependency,
+        loc: { line: r.line ?? 0, column: r.column ?? 0 },
+        ...(r.parent_render_id ? { parentId: r.parent_render_id } : {}),
+        renderIndex: r.render_index,
+        kind: r.kind as ComponentInfoRender["kind"],
+        children: {},
+      };
+      map.set(r.id, render);
+      map.set(instanceId, render);
+    }
+    for (const r of rows) {
+      if (!r.parent_render_id) continue;
+      const parent = map.get(r.parent_render_id);
+      const child = map.get(r.id);
+      if (parent && child) parent.children[child.instanceId] = child;
+    }
+    return map;
+  }
+
+  private loadEntityRows(fileId: number): EntityRow[] {
+    return this.db
+      .prepare(
+        "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? ORDER BY e.rowid",
+      )
+      .all(fileId) as EntityRow[];
+  }
+
+  private loadImportTypeRows(fileId: number): EntityRow[] {
+    return this.db
+      .prepare(
+        `SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id
+         WHERE s.file_id = ? AND e.kind IN ('import', 'type') ORDER BY e.rowid`,
+      )
+      .all(fileId) as EntityRow[];
+  }
+
+  /**
+   * Build the serialized `var` record from rows. The scope graph is the
+   * canonical nesting source: a variable belongs to the scope named by
+   * `entities.scope_id`, and a function/class owns `scope:block:<id>` for its
+   * body. That is exactly the live tree's shape, without needing parent-child
+   * relation rows (which are emitted for relational consumers only).
+   */
+  private buildVarTreeFromRows(
+    entities: EntityRow[],
+    scopes: ScopeRow[],
+    renders?: Map<string, ComponentInfoRender>,
+  ): Record<string, ComponentFileVar> {
+    const moduleScope = scopes.find((scope) => scope.kind === "module");
+    if (!moduleScope) return {};
+
+    const entitiesByScope = this.groupVarEntitiesByScope(entities);
+
+    const build = (scopeId: string): Record<string, ComponentFileVar> => {
+      const vars: Record<string, ComponentFileVar> = {};
+      for (const e of entitiesByScope.get(scopeId) ?? []) {
+        const node = this.parseVarEntity(e, renders);
+        if ("var" in node) {
+          (node as { var: Record<string, ComponentFileVar> }).var = build(
+            `scope:block:${e.id}`,
+          );
+        }
+        vars[e.id] = node;
+      }
+      return vars;
+    };
+
+    return build(moduleScope.id);
+  }
+
+  private groupVarEntitiesByScope(
+    entities: EntityRow[],
+  ): Map<string, EntityRow[]> {
+    const byScope = new Map<string, EntityRow[]>();
+    for (const e of entities) {
+      if (e.kind === "import" || e.kind === "type" || e.kind === "prop") {
+        continue;
+      }
+      const list = byScope.get(e.scope_id);
+      if (list) list.push(e);
+      else byScope.set(e.scope_id, [e]);
+    }
+    return byScope;
+  }
+
+  /**
+   * Durable entities store the variable's serialized getData() form with its
+   * recursive fields emptied (`var: {}`, `children: {}`, `render: null`) plus
+   * the render ids needed to reattach them. Rows written before that format
+   * only carry class metadata, so they fall back to the column-driven shape.
+   */
+  private parseVarSkeleton(
+    dataJson: string,
+    renders?: Map<string, ComponentInfoRender>,
+  ): ComponentFileVar {
+    const parsed = JSON.parse(dataJson || "{}") as Record<string, unknown>;
+    const renderId = parsed.__renderId as string | null | undefined;
+    const childrenIds = parsed.__childrenIds as string[] | undefined;
+    delete parsed.__renderId;
+    delete parsed.__childrenIds;
+    if (childrenIds) {
+      const children: Record<string, ComponentInfoRender> = {};
+      for (const id of childrenIds) {
+        const render = renders?.get(id);
+        if (render) children[id] = render;
+      }
+      parsed.children = children;
+    }
+    if (renderId !== undefined) {
+      parsed.render = renderId ? (renders?.get(renderId) ?? null) : null;
+    }
+    return parsed as unknown as ComponentFileVar;
+  }
+
+  private parseVarEntity(
+    e: EntityRow,
+    renders?: Map<string, ComponentInfoRender>,
+  ): ComponentFileVar {
+    const parsed = JSON.parse(e.data_json || "{}") as Record<string, unknown>;
+    if (
+      typeof parsed.id === "string" &&
+      typeof parsed.kind === "string" &&
+      typeof parsed.type === "string" &&
+      "name" in parsed
+    ) {
+      return this.parseVarSkeleton(e.data_json || "{}", renders);
+    }
+
+    const node: Record<string, unknown> = {
+      id: e.id,
+      kind: e.kind,
+      name:
+        e.name && (e.name.startsWith("{") || e.name.startsWith("["))
+          ? JSON.parse(e.name)
+          : e.name,
+      type: e.type,
+      loc: { line: e.line ?? 0, column: e.column ?? 0 },
+      ...parsed,
+    };
+    if (e.type === "function" || e.type === "class") {
+      node.var = {};
+      node.children = {};
+      node.scope = {
+        start: { line: e.line ?? 0, column: e.column ?? 0 },
+        end: { line: e.end_line ?? 0, column: e.end_column ?? 0 },
+      };
+    } else if (e.type === "jsx") {
+      node.children = {};
+    }
+    return node as unknown as ComponentFileVar;
+  }
+
+  /**
+   * Rebuild `blockScopes` in the same depth-first order as Scope.getBlockScopes:
+   * each scope's nested function bodies first (in variable order), then its
+   * direct block children (row order) with their nested content.
+   */
+  private buildBlockScopesFromRows(
+    entities: EntityRow[],
+    scopes: ScopeRow[],
+  ): ComponentFileBlockScope[] {
+    const entitiesByScope = this.groupVarEntitiesByScope(entities);
+    const blocksByParent = new Map<string, ScopeRow[]>();
+    for (const scope of scopes) {
+      if (scope.kind !== "block" || !scope.parent_id) continue;
+      const list = blocksByParent.get(scope.parent_id);
+      if (list) list.push(scope);
+      else blocksByParent.set(scope.parent_id, [scope]);
+    }
+
+    const out: ComponentFileBlockScope[] = [];
+    const walk = (scopeId: string) => {
+      // Nested function/class bodies first, in variable insertion order.
+      for (const e of entitiesByScope.get(scopeId) ?? []) {
+        const node = JSON.parse(e.data_json || "{}") as { var?: unknown };
+        if ("var" in node) walk(`scope:block:${e.id}`);
+      }
+      for (const block of blocksByParent.get(scopeId) ?? []) {
+        const parentId = block.parent_ref ?? undefined;
+        out.push({
+          id: block.id,
+          parentId,
+          scope: JSON.parse(block.data_json || "{}"),
+        });
+        walk(block.id);
+      }
+    };
+
+    const moduleScope = scopes.find((scope) => scope.kind === "module");
+    if (moduleScope) walk(moduleScope.id);
+    return out;
+  }
+
+  private loadUsageRelations(fileId: number): RelationRow[] {
+    return this.db
+      .prepare(
+        "SELECT * FROM relations WHERE file_id = ? AND kind <> 'parent-child' ORDER BY rowid",
+      )
+      .all(fileId) as RelationRow[];
+  }
+
   public getFileErrorsForRun(runId: string, filePath?: string) {
     const sql = filePath
       ? "SELECT * FROM file_analysis_errors WHERE run_id = ? AND file_path = ?"
@@ -799,6 +1165,7 @@ export class SqliteDB extends BaseSqliteDB {
       id: data.id,
       file_id: data.file_id,
       parent_id: data.parent_id || null,
+      parent_ref: data.parent_ref || null,
       kind: data.kind,
       entity_id: data.entity_id || null,
       data_json: data.data_json || null,
@@ -842,6 +1209,7 @@ export class SqliteDB extends BaseSqliteDB {
       entity_id: data.entity_id || null,
       name: data.name || null,
       is_default: data.is_default ? 1 : 0,
+      export_kind: data.export_kind ?? null,
     });
   }
 
@@ -852,6 +1220,8 @@ export class SqliteDB extends BaseSqliteDB {
     }
     this.deleteFileBlobStmt.run(filePath);
     this.deleteFileBlockedVarsStmt.run(filePath);
+    this.varRowsByFile = undefined;
+    this.invalidateVarBackfill(filePath);
   }
 
   /**
@@ -876,7 +1246,9 @@ export class SqliteDB extends BaseSqliteDB {
       for (const stalePath of stale) {
         this.deleteFileBlobStmt.run(stalePath);
         this.deleteFileBlockedVarsStmt.run(stalePath);
+        this.invalidateVarBackfill(stalePath);
       }
+      this.varRowsByFile = undefined;
     }
   }
 
@@ -984,12 +1356,14 @@ export class SqliteDB extends BaseSqliteDB {
 
   public loadFileResults(filePath: string): ComponentFile | undefined {
     // Fast path: the blob written alongside the rows. File blobs omit
-    // `relations` (the rows are the source of truth), plus `import`/`tsTypes`
-    // (entities rows) and `starExports`/`defaultExport` (files columns), so
+    // `relations` (the rows are the source of truth), `import`/`tsTypes`
+    // (entities rows), and `starExports`/`defaultExport` (files columns), so
     // they are backfilled below, rebuilding the object in getData()'s key
-    // order to stay byte-identical to the in-memory graph path. The checks are
-    // key-driven, so complete blobs from older DBs (same user_version) still
-    // return unchanged.
+    // order to stay byte-identical to the in-memory graph path. `var` and
+    // `blockScopes` normally come straight from the blob; when a blob omits
+    // them, the same key-driven path rebuilds them from scope/entity/render/
+    // occurrence rows. Complete blobs from older DBs still return unchanged
+    // and plain-object blobs keep their verbatim payload.
     const blob = this.loadFileBlobStmt.get(filePath) as
       | { data_json: string }
       | undefined;
@@ -1000,12 +1374,14 @@ export class SqliteDB extends BaseSqliteDB {
       const backfillTsTypes = cached.tsTypes === undefined;
       const backfillStarExports = cached.starExports === undefined;
       const backfillDefaultExport = cached.defaultExport === undefined;
+      const backfillVar = cached.var === undefined;
       if (
         backfillRelations ||
         backfillImport ||
         backfillTsTypes ||
         backfillStarExports ||
-        backfillDefaultExport
+        backfillDefaultExport ||
+        backfillVar
       ) {
         const fileRow = this.getFileByPath(filePath);
 
@@ -1015,41 +1391,56 @@ export class SqliteDB extends BaseSqliteDB {
           if (backfillImport) imports = {};
           if (backfillTsTypes) tsTypes = {};
           if (fileRow) {
-            const entityRows = this.db
-              .prepare(
-                "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? AND e.kind IN ('import', 'type') ORDER BY e.rowid",
-              )
-              .all(fileRow.id) as EntityRow[];
-            for (const e of entityRows) {
+            // Only import/type rows are needed here; the full entity pass can
+            // be tens of MB per package on the blob fast path.
+            for (const e of this.loadImportTypeRows(fileRow.id)) {
               if (e.name == null) continue;
               if (e.kind === "import") {
                 imports[e.name] = JSON.parse(e.data_json || "{}");
-              } else {
+              } else if (e.kind === "type") {
                 tsTypes[e.name] = JSON.parse(e.data_json || "{}");
               }
             }
           }
         }
 
-        let relations = cached.relations;
-        if (backfillRelations) {
-          relations = [];
-          if (fileRow) {
-            const rows = this.db
-              .prepare(
-                "SELECT * FROM relations WHERE file_id = ? ORDER BY rowid",
-              )
-              .all(fileRow.id) as RelationRow[];
-            relations = rows.map((rel) => ({
-              from_id: rel.from_id,
-              to_id: rel.to_id,
-              kind: rel.kind,
-              line: rel.line,
-              column: rel.column,
-              data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
-            }));
+        let varTree = cached.var;
+        let blockScopes = cached.blockScopes;
+        if (backfillVar) {
+          const memo = this.takeCachedVarBackfill(filePath);
+          if (memo) {
+            varTree = memo.var;
+            blockScopes = memo.blockScopes;
+          } else {
+            const varRows = fileRow
+              ? this.getVarRowsForFile(fileRow.id)
+              : undefined;
+            const entities = varRows?.entities ?? [];
+            const scopes = varRows?.scopes ?? [];
+            const renderMap = this.buildRenderMap(varRows?.renders ?? []);
+            varTree = this.buildVarTreeFromRows(entities, scopes, renderMap);
+            const rebuiltBlockScopes = this.buildBlockScopesFromRows(
+              entities,
+              scopes,
+            );
+            blockScopes =
+              rebuiltBlockScopes.length > 0 ? rebuiltBlockScopes : undefined;
+            this.storeVarBackfill(filePath, { var: varTree, blockScopes });
           }
         }
+
+        const relations = backfillRelations
+          ? (fileRow
+              ? this.loadUsageRelations(fileRow.id).map((rel) => ({
+                  from_id: rel.from_id,
+                  to_id: rel.to_id,
+                  kind: rel.kind,
+                  line: rel.line,
+                  column: rel.column,
+                  data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+                }))
+              : [])
+          : cached.relations;
 
         const rebuilt: ComponentFile = {
           path: cached.path,
@@ -1065,8 +1456,8 @@ export class SqliteDB extends BaseSqliteDB {
             ? (fileRow?.default_export ?? null)
             : cached.defaultExport,
           tsTypes,
-          var: cached.var,
-          ...(cached.blockScopes ? { blockScopes: cached.blockScopes } : {}),
+          var: varTree,
+          ...(blockScopes ? { blockScopes } : {}),
           relations,
           ...(cached.entryPoint ? { entryPoint: cached.entryPoint } : {}),
         };
@@ -1079,35 +1470,43 @@ export class SqliteDB extends BaseSqliteDB {
     if (!fileRow) return undefined;
 
     const fileId = fileRow.id;
-    const entities = this.db
-      .prepare(
-        "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? ORDER BY e.rowid",
-      )
-      .all(fileId) as EntityRow[];
-    const renders = this.db
-      .prepare("SELECT * FROM renders WHERE file_id = ? ORDER BY render_index")
-      .all(fileId) as RenderRow[];
+    const varRows = this.getVarRowsForFile(fileId);
+    const entities = varRows.entities;
+    const scopes = varRows.scopes;
     const exports_ = this.db
       .prepare(
         "SELECT e.* FROM exports e JOIN scopes sc ON e.scope_id = sc.id WHERE sc.file_id = ?",
       )
       .all(fileId) as ExportRow[];
 
+    const renderMap = this.buildRenderMap(varRows.renders);
+    const varTree = this.buildVarTreeFromRows(entities, scopes, renderMap);
+    const blockScopes = this.buildBlockScopesFromRows(entities, scopes);
+
     const result: ComponentFile = {
       path: fileRow.path,
-      hash: fileRow.hash,
       fingerPrint: fileRow.fingerprint,
-      defaultExport: fileRow.default_export,
-      starExports: JSON.parse(fileRow.star_exports_json || "[]"),
+      hash: fileRow.hash,
+      package_id: fileRow.package_id ?? undefined,
       import: {},
       export: {},
+      starExports: JSON.parse(fileRow.star_exports_json || "[]"),
+      defaultExport: fileRow.default_export,
       tsTypes: {},
-      var: {},
-      ...(fileRow.entry_point ? { entryPoint: JSON.parse(fileRow.entry_point) } : {}),
+      var: varTree,
+      ...(blockScopes.length > 0 ? { blockScopes } : {}),
+      relations: this.loadUsageRelations(fileId).map((rel) => ({
+        from_id: rel.from_id,
+        to_id: rel.to_id,
+        kind: rel.kind,
+        line: rel.line,
+        column: rel.column,
+        data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+      })),
+      ...(fileRow.entry_point
+        ? { entryPoint: JSON.parse(fileRow.entry_point) }
+        : {}),
     };
-
-    const entityMap = new Map<string, EntityRow>();
-    for (const e of entities) entityMap.set(e.id, e);
 
     // Reconstruct imports
     for (const e of entities.filter((e) => e.kind === "import")) {
@@ -1122,7 +1521,7 @@ export class SqliteDB extends BaseSqliteDB {
         id: exp.entity_id || (exp.symbol_id ? exp.symbol_id : ""),
         name: exp.name,
         type: exp.is_default ? "default" : "named",
-        exportKind: "value", // Default, could be refined
+        exportKind: (exp.export_kind ?? "value") as ComponentFileExport["exportKind"],
       };
     }
 
@@ -1130,131 +1529,6 @@ export class SqliteDB extends BaseSqliteDB {
     for (const e of entities.filter((e) => e.kind === "type")) {
       if (e.name == null) continue;
       result.tsTypes[e.name] = JSON.parse(e.data_json || "{}");
-    }
-
-    // Reconstruct Variables and Renders
-    const varMap = new Map<string, ComponentFileVar>();
-
-    // First pass: Create variable objects
-    for (const e of entities) {
-      if (["import", "type", "prop"].includes(e.kind)) continue;
-
-      const metadata = JSON.parse(e.data_json || "{}");
-      const varObj = {
-        id: e.id,
-        kind: e.kind,
-        name:
-          e.name && (e.name.startsWith("{") || e.name.startsWith("["))
-            ? JSON.parse(e.name)
-            : e.name,
-        type: e.type,
-        loc: { line: e.line || 0, column: e.column || 0 },
-        ...metadata,
-      };
-
-      if (e.type === "function" || e.type === "class") {
-        varObj.var = {};
-        varObj.children = {};
-        varObj.scope = {
-          start: { line: e.line || 0, column: e.column || 0 },
-          end: { line: e.end_line || 0, column: e.end_column || 0 },
-        };
-      } else if (e.type === "jsx") {
-        varObj.children = {};
-      }
-
-      varMap.set(e.id, varObj);
-    }
-
-    // Connect hierarchy
-    const relations = this.db
-      .prepare(
-        `
-      SELECT r.* FROM relations r 
-      JOIN entities e ON r.from_id = e.id 
-      JOIN scopes s ON e.scope_id = s.id
-      WHERE s.file_id = ? AND r.kind = 'parent-child'
-    `,
-      )
-      .all(fileId) as RelationRow[];
-    const usageRelations = this.db
-      .prepare(
-        `
-      SELECT * FROM relations
-      WHERE file_id = ?
-      ORDER BY rowid
-    `,
-      )
-      .all(fileId) as RelationRow[];
-
-    for (const rel of relations) {
-      const parent = varMap.get(rel.from_id);
-      const child = varMap.get(rel.to_id);
-      if (
-        parent &&
-        child &&
-        (parent.type === "function" || parent.type === "class") &&
-        parent.var
-      ) {
-        parent.var[child.id] = child;
-      }
-    }
-
-    result.relations = usageRelations.map((rel) => ({
-      from_id: rel.from_id,
-      to_id: rel.to_id,
-      kind: rel.kind,
-      line: rel.line,
-      column: rel.column,
-      data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
-    }));
-
-    // Root variables
-    const childIds = new Set(relations.map((r) => r.to_id));
-    for (const [id, v] of varMap.entries()) {
-      if (!childIds.has(id)) {
-        result.var[id] = v;
-      }
-    }
-
-    // Reconstruct renders hierarchy
-    const renderMap = new Map<string, ComponentInfoRender>();
-    for (const r of renders) {
-      const data = JSON.parse(r.data_json || "{}");
-      const renderObj: ComponentInfoRender = {
-        instanceId: data.instanceId ?? r.id,
-        srcId: data.srcId ?? r.id,
-        tag: r.tag,
-        id: r.id,
-        loc: { line: r.line || 0, column: r.column || 0 },
-        dependencies: data.dependencies || [],
-        isDependency: data.isDependency,
-        renderIndex: r.render_index,
-        kind: r.kind as ComponentInfoRender["kind"],
-        children: {},
-      };
-      renderMap.set(r.id, renderObj);
-    }
-
-    for (const r of renders) {
-      if (r.parent_render_id) {
-        const parent = renderMap.get(r.parent_render_id);
-        const child = renderMap.get(r.id);
-        if (parent && child) {
-          parent.children[child.instanceId] = child;
-        }
-      } else {
-        const parentEntity = varMap.get(r.parent_entity_id);
-        const render = renderMap.get(r.id);
-        if (
-          parentEntity &&
-          render &&
-          "children" in parentEntity &&
-          parentEntity.children
-        ) {
-          parentEntity.children[render.instanceId] = render;
-        }
-      }
     }
 
     return result;

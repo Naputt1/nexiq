@@ -5,6 +5,7 @@ import type {
   RefMetadata,
 } from "@nexiq/shared";
 import type { File } from "../fileDB.ts";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { ReactVariable } from "./reactVariable.ts";
 
 export class RefVariable extends ReactVariable<"data", "ref"> {
@@ -41,11 +42,13 @@ export class RefVariable extends ReactVariable<"data", "ref"> {
     };
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    _skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({
-      defaultData: this.defaultData,
-    } as RefMetadata);
+    row.data_json = JSON.stringify(this.getSkeleton(_skeletons) ?? ({ defaultData: this.defaultData } as RefMetadata));
     batch.entities.add(row);
   }
 }

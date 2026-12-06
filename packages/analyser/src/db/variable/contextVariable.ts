@@ -4,6 +4,7 @@ import type {
   DBBatch,
 } from "@nexiq/shared";
 import type { File } from "../fileDB.ts";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { ReactVariable } from "./reactVariable.ts";
 
 export class ContextVariable extends ReactVariable<"data", "context"> {
@@ -39,11 +40,13 @@ export class ContextVariable extends ReactVariable<"data", "context"> {
     };
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    _skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({
-      context: this.context,
-    } as ContextMetadata);
+    row.data_json = JSON.stringify(this.getSkeleton(_skeletons) ?? ({ context: this.context } as ContextMetadata));
     batch.entities.add(row);
   }
 }

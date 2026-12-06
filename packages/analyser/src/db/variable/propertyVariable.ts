@@ -4,6 +4,7 @@ import type {
   DBBatch,
 } from "@nexiq/shared";
 import type { File } from "../fileDB.ts";
+import type { PersistedVarSkeletons } from "./variable.ts";
 import { Variable } from "./variable.ts";
 
 export class PropertyVariable extends Variable<"data", "property"> {
@@ -34,9 +35,15 @@ export class PropertyVariable extends Variable<"data", "property"> {
     return this.getBaseData();
   }
 
-  public toDBRow(batch: DBBatch, scopeId: string): void {
+  public toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    _skeletons?: PersistedVarSkeletons,
+  ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({});
+    row.data_json = JSON.stringify(
+      this.getSkeleton(_skeletons) ?? {},
+    );
     batch.entities.add(row);
   }
 }

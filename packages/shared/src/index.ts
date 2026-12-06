@@ -52,6 +52,8 @@ export interface ScopeRow {
   id: string;
   file_id: number;
   parent_id?: string | null;
+  /** Block scopes: semantic parent used by getBlockScopes.parentId. */
+  parent_ref?: string | null;
   kind: string; // 'module', 'block'
   entity_id?: string | null;
   data_json?: string | null;
@@ -226,6 +228,7 @@ export interface ExportRow {
   entity_id: string | null;
   name: string | null;
   is_default: number;
+  export_kind?: string | null;
 }
 
 export interface DBBatch {

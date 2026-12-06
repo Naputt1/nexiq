@@ -1,12 +1,20 @@
 import type {
   ComponentFileBlockScope,
   ComponentFileVar,
+  ComponentInfoRender,
   VariableLoc,
   VariableScope,
   VarKind,
   DBBatch,
 } from "@nexiq/shared";
-import type { Variable } from "./variable.ts";
+import type {
+  PersistedVarSkeletons,
+  Variable,
+} from "./variable.ts";
+import {
+  getRenderParentEntityId,
+  insertRenderTree,
+} from "./jsx.ts";
 import { isBaseFunctionVariable, isClassVariable } from "./type.ts";
 import {
   getVariableNameKey,
@@ -255,14 +263,52 @@ export class Scope {
     return data;
   }
 
+  /**
+   * The nearest variable that owns this scope, walking up the scope chain.
+   * Block scopes are created without an owner, so their variables belong to
+   * the enclosing function/class variable's scope.
+   */
+  private getOwnerVariable(): Variable | undefined {
+    if (this.owner) return this.owner;
+    return this.parent?.getOwnerVariable();
+  }
+
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
     _parentScopeId: string | null,
+    skeletons?: PersistedVarSkeletons,
   ): void {
-    // 1. Process variables in this scope
+    // 1. Process variables in this scope. Parent-child edges are emitted for
+    // relational consumers, but the canonical nesting source for rebuilding
+    // the var tree is the scope graph (`entities.scope_id` + `scopes.parent_id`):
+    // it also covers block-scoped variables, which have no parent entity.
+    const owner = this.getOwnerVariable();
     for (const v of this.variables.values()) {
-      v.toDBRow(batch, scopeId);
+      v.toDBRow(batch, scopeId, skeletons);
+      // JSX variables write their own render tree (including nested renders).
+      // Every other variable's `children` render map (hook calls, data-var
+      // renders) is only reachable through the var tree, so persist it here.
+      if (v.type !== "jsx") {
+        const children = (v as { children?: Record<string, ComponentInfoRender> })
+          .children;
+        if (children) {
+          const parentEntityId = getRenderParentEntityId(v);
+          for (const render of Object.values(children)) {
+            insertRenderTree(batch, render, null, parentEntityId);
+          }
+        }
+      }
+      if (owner) {
+        batch.relations.add({
+          from_id: owner.id,
+          to_id: v.id,
+          kind: "parent-child",
+          line: null,
+          column: null,
+          data_json: null,
+        });
+      }
     }
 
     // 2. Process symbol mappings in this scope
@@ -284,18 +330,35 @@ export class Scope {
     // 3. Process child scopes (blocks)
     for (const childScope of this.childScopes) {
       if (childScope.blockId && childScope.loc) {
+        // getBlockScopes() derives a block's parentId from the block's own
+        // parent pointer (block id or owning function/class), which can differ
+        // from where it sits in this scope's childScopes list. Persist the same
+        // pointer so the row fallback reproduces getBlockScopes byte-identically.
+        const parent = childScope.parent;
+        let parentRef: string | undefined;
+        if (parent?.blockId) {
+          parentRef = parent.blockId;
+        } else if (parent?.owner) {
+          parentRef = `scope:block:${parent.owner.id}`;
+        }
         batch.scopes.add({
           id: childScope.blockId,
           file_id: 0, // Placeholder
           parent_id: scopeId,
+          parent_ref: parentRef ?? null,
           kind: "block",
           entity_id: null,
           data_json: JSON.stringify(childScope.loc),
         });
-        childScope.toDBRow(batch, childScope.blockId, scopeId);
+        childScope.toDBRow(
+          batch,
+          childScope.blockId,
+          scopeId,
+          skeletons,
+        );
       } else {
         // Nested scope without blockId (shouldn't happen often but let's be safe)
-        childScope.toDBRow(batch, scopeId, _parentScopeId);
+        childScope.toDBRow(batch, scopeId, _parentScopeId, skeletons);
       }
     }
   }

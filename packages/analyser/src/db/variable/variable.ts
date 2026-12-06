@@ -14,6 +14,37 @@ import { getDeterministicId } from "../../utils/hash.ts";
 import { Scope } from "./scope.ts";
 import { getVariableNameKey } from "../../analyzer/pattern.ts";
 
+/**
+ * Serialized getData() skeletons keyed by variable id, built once per file
+ * write from the already-serialized file tree. A skeleton carries every
+ * non-recursive field verbatim (`var`/`children`/`render` are emptied) so the
+ * row fallback can rebuild the exact tree without re-traversing nested vars.
+ * Variable ids are unique per declaration site, so an id is a valid key.
+ */
+export class PersistedVarSkeletons extends Map<string, ComponentFileVar> {}
+
+/**
+ * A variable's serialized getData() form with its recursive fields emptied:
+ * nested variables become `{}`, renders become `{}`/`null`, and the root render
+ * id plus child render ids are kept so render rows can be attached again.
+ */
+export function toVarSkeleton(v: ComponentFileVar): ComponentFileVar {
+  const skeleton = { ...v } as Record<string, unknown>;
+  if ("var" in skeleton) skeleton.var = {};
+  if ("children" in skeleton) {
+    skeleton.__childrenIds = Object.keys(
+      (v as { children?: Record<string, { id: string }> }).children ?? {},
+    );
+    skeleton.children = {};
+  }
+  if ("render" in skeleton) {
+    skeleton.__renderId =
+      (v as { render?: { id: string } | null }).render?.id ?? null;
+    skeleton.render = null;
+  }
+  return skeleton as unknown as ComponentFileVar;
+}
+
 export abstract class Variable<
   TType extends VarType = VarType,
   TKind extends VarKind = VarKind,
@@ -110,7 +141,27 @@ export abstract class Variable<
 
   public abstract getData(): ComponentFileVar;
 
-  public abstract toDBRow(batch: DBBatch, scopeId: string): void;
+  public abstract toDBRow(
+    batch: DBBatch,
+    scopeId: string,
+    skeletons?: PersistedVarSkeletons,
+  ): void;
+
+  /** The lossless serialized form of this variable, when one was collected. */
+  protected getSkeleton(
+    skeletons?: PersistedVarSkeletons,
+  ): ComponentFileVar | undefined {
+    return skeletons?.get(this.id);
+  }
+
+  /**
+   * Scope id owning a function/class body. Variable ids are unique per
+   * declaration site, so the historical `scope:block:<id>` form stays stable
+   * and props/server queries keep relying on it.
+   */
+  protected getBodyScopeId(_skeletons?: PersistedVarSkeletons): string {
+    return `scope:block:${this.id}`;
+  }
 
   protected getBaseRow(scopeId: string): EntityRow {
     return {
