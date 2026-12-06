@@ -1,0 +1,4 @@
+{
+  "entry": "src/router.tsx",
+  "extensions": ["@nexiq/tanstack-extension"]
+}
