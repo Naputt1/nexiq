@@ -36,8 +36,9 @@ Status: implemented, awaiting final verification + PR.
 
 ## Next steps
 
-- [ ] `pnpm test`, `pnpm typecheck`, `pnpm lint` green.
-- [ ] PR: feat(analyser): add React Router route-scanning extension.
+- [x] `pnpm test`, `pnpm typecheck`, `pnpm lint` green.
+- [x] PR: https://github.com/Naputt1/nexiq/pull/65 (branch
+  feat/router-extension-react-router, worktree wt/router-extension).
 
 ## Known follow-ups (filed as issues, not fixed here)
 
