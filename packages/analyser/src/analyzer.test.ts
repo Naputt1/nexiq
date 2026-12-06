@@ -234,3 +234,23 @@ describe("analyser memo components", () => {
     }
   });
 });
+
+describe("getFiles", () => {
+  it("finds files when the project root is a symlink", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-link-"));
+    const realDir = path.join(tempDir, "real");
+    const linkDir = path.join(tempDir, "link");
+    fs.mkdirSync(realDir);
+    fs.writeFileSync(
+      path.join(realDir, "App.tsx"),
+      "export default function App() { return null; }",
+    );
+    fs.symlinkSync(realDir, linkDir, "dir");
+
+    try {
+      expect(getFiles(linkDir)).toEqual(["App.tsx"]);
+    } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
