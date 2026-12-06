@@ -519,6 +519,21 @@ export class ProjectManager {
         return project;
       }
       console.error(`Project health check failed for ${key}, re-opening...`);
+      // Same teardown as eviction: without it the old watcher keeps firing
+      // alongside the replacement subscribed below (issue #83).
+      this.teardownWatcher(project);
+      try {
+        if (project.subscription) await project.subscription.unsubscribe();
+      } catch {
+        // Best-effort: a dead watcher must not block re-opening.
+      }
+      if (project.db) {
+        try {
+          project.db.close();
+        } catch {
+          // The handle may already be broken; nothing to salvage.
+        }
+      }
       this.closePackageDbHandles(project);
       this.projects.delete(key);
     }

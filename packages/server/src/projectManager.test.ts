@@ -914,6 +914,25 @@ describe("ProjectManager", () => {
         vi.useRealTimers();
       }
     });
+
+    it("unsubscribes the watcher when an unhealthy project is re-opened", async () => {
+      const harness = captureWatcher();
+      await projectManager.openProject(projectPath);
+      const unhealthy = projectManager.getProject(projectPath)!;
+      const closeCallsBefore = mockDb.close.mock.calls.length;
+      expect(harness.subscriptions).toHaveLength(1);
+
+      // The module-level fs mock returns false everywhere, so the health
+      // check's `existsSync(project.sqlitePath)` fails → re-open path.
+      await projectManager.openProject(projectPath);
+
+      // The stale record was torn down, not silently replaced.
+      expect(unhealthy.closed).toBe(true);
+      expect(harness.subscriptions[0]!.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(mockDb.close).toHaveBeenCalledTimes(closeCallsBefore + 1);
+      // And the re-open subscribed exactly one replacement watcher.
+      expect(harness.subscriptions).toHaveLength(2);
+    });
   });
 
   describe("Labeling", () => {
