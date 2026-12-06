@@ -43,6 +43,11 @@ import {
   type SeedCandidate,
   type SeedSelector,
 } from "./changeImpact.js";
+import {
+  findUnusedExportCandidates,
+  type UnusedExportSource,
+  type UnusedExportsResult,
+} from "./unusedExports.js";
 
 const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -3284,6 +3289,80 @@ export class ProjectManager {
       };
     } finally {
       db.close();
+    }
+  }
+
+  /**
+   * `find_unused_exports`: conservative cleanup candidates. Fans out over the
+   * root package DB and every analysed workspace package DB (same enumeration
+   * as `searchEntities`), and treats an export as used when a usage relation
+   * carries its name, when its entity is rendered by a parent, or when it has
+   * an incoming non-structural relation. Config entry files are excluded from
+   * default-export verdicts; everything else is reported as a candidate, never
+   * as a final answer.
+   */
+  async findUnusedExports(
+    projectPath: string,
+    opts?: {
+      packageName?: string;
+      includeFiles?: boolean;
+      includeTypes?: boolean;
+      limit?: number;
+      exclude?: string[];
+    },
+  ): Promise<UnusedExportsResult> {
+    const project = await this.openProject(projectPath);
+    if (!project.db) {
+      return {
+        candidates: [],
+        total: 0,
+        truncated: false,
+        completeness: "partial",
+        partialReason: "Project database is not available; open the project first.",
+        ...(opts?.includeFiles ? { files: [] } : {}),
+      };
+    }
+
+    const rootPackageRow = (project.workspacePackageRows ?? []).find(
+      (row) => row.db_path === project.sqlitePath,
+    );
+    const sources: UnusedExportSource[] = [
+      {
+        db: project.db.db,
+        dbPath: project.sqlitePath,
+        packageName: rootPackageRow?.name ?? path.basename(projectPath),
+        mapFile: (file) => file,
+      },
+    ];
+    const seenDbPaths = new Set<string>([project.sqlitePath]);
+    for (const pkg of project.workspacePackageRows ?? []) {
+      if (!pkg.db_path || seenDbPaths.has(pkg.db_path)) continue;
+      const db = this.packageDbHandle(project, pkg.db_path);
+      if (!db) continue;
+      seenDbPaths.add(pkg.db_path);
+      sources.push({
+        db,
+        dbPath: pkg.db_path,
+        packageName: pkg.name,
+        mapFile: (file) => this.mapPackageFile(projectPath, pkg.path, file),
+      });
+    }
+
+    const config = this.readNexiqConfig(projectPath);
+    return findUnusedExportCandidates(sources, {
+      ...opts,
+      entry: config?.entry,
+      analysisPaths: config?.analysisPaths,
+    });
+  }
+
+  /** Read `nexiq.config.json` from the analysed root; absent config is normal. */
+  private readNexiqConfig(projectPath: string): NexiqConfig | null {
+    try {
+      const configPath = path.join(projectPath, "nexiq.config.json");
+      return JSON.parse(fs.readFileSync(configPath, "utf-8")) as NexiqConfig;
+    } catch {
+      return null;
     }
   }
 
