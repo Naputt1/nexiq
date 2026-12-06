@@ -253,6 +253,18 @@ export interface ProjectInfo {
   workspaceDbPath?: string;
   /** Last time this project was used, for idle eviction. */
   lastUsedAt?: number;
+  /** Timestamp of the last successful analysis, for freshness reporting. */
+  lastRunAt?: number;
+  /** Timestamp of the newest relevant watcher event not yet reflected in a run. */
+  dirtyAt?: number;
+  /** Pending trailing-debounce timer for a watcher-triggered re-analysis. */
+  watchTimer?: ReturnType<typeof setTimeout>;
+  /** True while a watcher-triggered re-analysis is running. */
+  watchAnalysisInFlight?: boolean;
+  /** A change arrived during the in-flight run; exactly one rerun is owed. */
+  watchRerunPending?: boolean;
+  /** Set on close so a late timer or analysis completion cannot mutate the record. */
+  closed?: boolean;
   /** User labels, mirrored from the `labels` table. */
   labels?: Map<string, string[]>;
   /**
@@ -507,6 +519,21 @@ export class ProjectManager {
         return project;
       }
       console.error(`Project health check failed for ${key}, re-opening...`);
+      // Same teardown as eviction: without it the old watcher keeps firing
+      // alongside the replacement subscribed below (issue #83).
+      this.teardownWatcher(project);
+      try {
+        if (project.subscription) await project.subscription.unsubscribe();
+      } catch {
+        // Best-effort: a dead watcher must not block re-opening.
+      }
+      if (project.db) {
+        try {
+          project.db.close();
+        } catch {
+          // The handle may already be broken; nothing to salvage.
+        }
+      }
       this.closePackageDbHandles(project);
       this.projects.delete(key);
     }
@@ -564,6 +591,7 @@ export class ProjectManager {
       console.error(
         `Closing idle project ${oldestKey} (limit ${ProjectManager.MAX_OPEN_PROJECTS})`,
       );
+      this.teardownWatcher(project);
       try {
         if (project.subscription) await project.subscription.unsubscribe();
       } catch {
@@ -576,6 +604,100 @@ export class ProjectManager {
       }
       this.closePackageDbHandles(project);
     }
+  }
+
+  /**
+   * `NEXIQ_WATCHER_DEBOUNCE_MS`, default 250. `0` runs immediately, matching
+   * the pre-debounce behaviour; invalid or negative values fall back to the
+   * default rather than disabling analysis.
+   */
+  private watcherDebounceMs(): number {
+    const raw = process.env.NEXIQ_WATCHER_DEBOUNCE_MS;
+    if (raw === undefined || raw === "") return 250;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return 250;
+    return parsed;
+  }
+
+  /**
+   * Trailing debounce plus single-flight for watcher-triggered analyses.
+   *
+   * `dirtyAt` is recorded synchronously on every relevant event so freshness
+   * is observable while the debounce timer is still waiting. Only one analysis
+   * runs per project; changes that arrive during it collapse into one pending
+   * rerun, which is scheduled when the run finishes (with debounce applied
+   * again).
+   */
+  private scheduleWatcherAnalysis(
+    project: ProjectInfo,
+    run: () => Promise<void>,
+  ): void {
+    project.dirtyAt = Date.now();
+    if (project.closed) return;
+
+    if (project.watchAnalysisInFlight) {
+      project.watchRerunPending = true;
+      return;
+    }
+
+    if (project.watchTimer) {
+      clearTimeout(project.watchTimer);
+    }
+
+    const debounceMs = this.watcherDebounceMs();
+    if (debounceMs === 0) {
+      project.watchTimer = undefined;
+      void this.runWatcherAnalysis(project, run);
+      return;
+    }
+
+    project.watchTimer = setTimeout(() => {
+      project.watchTimer = undefined;
+      void this.runWatcherAnalysis(project, run);
+    }, debounceMs);
+  }
+
+  private async runWatcherAnalysis(
+    project: ProjectInfo,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    project.watchAnalysisInFlight = true;
+    try {
+      await run();
+      if (project.closed) return;
+      project.lastRunAt = Date.now();
+      // A change seen during the run is not part of this result, so only a
+      // clean run clears the dirty marker.
+      if (!project.watchRerunPending) {
+        project.dirtyAt = undefined;
+      }
+    } catch (error) {
+      console.error(
+        `Re-analysis failed for ${project.projectPath}:`,
+        error,
+      );
+    } finally {
+      project.watchAnalysisInFlight = false;
+      if (!project.closed && project.watchRerunPending) {
+        project.watchRerunPending = false;
+        this.scheduleWatcherAnalysis(project, run);
+      }
+    }
+  }
+
+  /**
+   * Stop watcher work for a project that is being evicted or closed. Clearing
+   * the timer prevents a deferred rerun from firing after the project's DB
+   * handle and subscription are gone; `closed` covers an analysis that was
+   * already in flight.
+   */
+  private teardownWatcher(project: ProjectInfo): void {
+    project.closed = true;
+    if (project.watchTimer) {
+      clearTimeout(project.watchTimer);
+      project.watchTimer = undefined;
+    }
+    project.watchRerunPending = false;
   }
 
   private graphCacheEnabled(): boolean {
@@ -946,6 +1068,10 @@ export class ProjectManager {
       ),
     });
 
+    // The initial analysis is complete; record it before subscribing so a
+    // watcher event arriving immediately after is never considered older.
+    projectInfo.lastRunAt = Date.now();
+
     // Set up watcher
     try {
       const subscription = await watcher.subscribe(
@@ -967,60 +1093,62 @@ export class ProjectManager {
           });
 
           if (hasRelevantChange) {
-            console.error(`Changes detected in ${cacheRoot}, re-analyzing...`);
-            analyzeProject(isMultiProject ? projectPath : analysisPath, {
-              cacheFile: this.graphCacheEnabled() ? cacheFile : undefined,
-              ignorePatterns,
-              sqlitePath: projectInfo.sqlitePath,
-              analysisPaths: subProjects?.map((p) =>
-                path.join(projectPath, p.replace(/^\/+/, "")),
-              ),
-              monorepo: isMultiProject ? true : undefined,
-              // The central workspace db is the source of truth: the merged
-              // graph's files must never materialize in the server process.
-              // VITEST direct calls keep the default "memory" contract.
-              graphOutput:
-                process.env.VITEST || process.env.MODE === "test"
-                  ? undefined
-                  : "sqlite",
-            })
-              .then((newGraph: JsonData) => {
-                projectInfo.graph = newGraph;
-                if (
-                  this.graphCacheEnabled() &&
-                  process.env.MODE !== "production" &&
-                  projectInfo.graph.files
-                ) {
-                  this.safeWriteFileSync(
-                    cacheFile,
-                    JSON.stringify(projectInfo.graph, null, 2),
-                  );
-                }
-
-                if (projectInfo.db) projectInfo.db.close();
-                projectInfo.db = new SqliteDB(projectInfo.sqlitePath);
-                projectInfo.nodeDetailCache.clear();
-                // Package DBs may also have been rewritten; drop cached
-                // handles so the next query reopens them lazily.
-                this.closePackageDbHandles(projectInfo);
-
-                return this.runRouteScanners(projectInfo, {
-                  projectRoot: analysisPath,
+            const reAnalyze = async (): Promise<void> => {
+              if (projectInfo.closed) return;
+              console.error(
+                `Changes detected in ${cacheRoot}, re-analyzing...`,
+              );
+              const newGraph = await analyzeProject(
+                isMultiProject ? projectPath : analysisPath,
+                {
+                  cacheFile: this.graphCacheEnabled() ? cacheFile : undefined,
+                  ignorePatterns,
+                  sqlitePath: projectInfo.sqlitePath,
                   analysisPaths: subProjects?.map((p) =>
                     path.join(projectPath, p.replace(/^\/+/, "")),
                   ),
-                }).then(() => {
-                  console.error(
-                    `Project ${cacheRoot} re-analyzed successfully.`,
-                  );
-                });
-              })
-              .catch((reAnalyzeError: Error) => {
-                console.error(
-                  `Re-analysis failed for ${cacheRoot}:`,
-                  reAnalyzeError,
+                  monorepo: isMultiProject ? true : undefined,
+                  // The central workspace db is the source of truth: the merged
+                  // graph's files must never materialize in the server process.
+                  // VITEST direct calls keep the default "memory" contract.
+                  graphOutput:
+                    process.env.VITEST || process.env.MODE === "test"
+                      ? undefined
+                      : "sqlite",
+                },
+              );
+              if (projectInfo.closed) return;
+
+              projectInfo.graph = newGraph;
+              if (
+                this.graphCacheEnabled() &&
+                process.env.MODE !== "production" &&
+                projectInfo.graph.files
+              ) {
+                this.safeWriteFileSync(
+                  cacheFile,
+                  JSON.stringify(projectInfo.graph, null, 2),
                 );
+              }
+
+              if (projectInfo.db) projectInfo.db.close();
+              projectInfo.db = new SqliteDB(projectInfo.sqlitePath);
+              projectInfo.nodeDetailCache.clear();
+              // Package DBs may also have been rewritten; drop cached
+              // handles so the next query reopens them lazily.
+              this.closePackageDbHandles(projectInfo);
+
+              await this.runRouteScanners(projectInfo, {
+                projectRoot: analysisPath,
+                analysisPaths: subProjects?.map((p) =>
+                  path.join(projectPath, p.replace(/^\/+/, "")),
+                ),
               });
+              console.error(
+                `Project ${cacheRoot} re-analyzed successfully.`,
+              );
+            };
+            this.scheduleWatcherAnalysis(projectInfo, reAnalyze);
           }
         },
         {
@@ -2928,6 +3056,7 @@ export class ProjectManager {
   }
 
   async getWorkspaceInfo(projectPath: string, subProject?: string) {
+    const freshness = this.getWorkspaceFreshness(projectPath, subProject);
     const analysisRoot = subProject
       ? path.resolve(projectPath, subProject)
       : projectPath;
@@ -2946,16 +3075,71 @@ export class ProjectManager {
         "central.sqlite",
       );
       if (fs.existsSync(cacheDbPath)) {
-        return this._queryWorkspaceDb(cacheDbPath);
+        return { ...this._queryWorkspaceDb(cacheDbPath), ...freshness };
       }
       return {
         isMonorepo: false,
         packages: [],
         note: "No workspace database found. This may not be a monorepo.",
+        ...freshness,
       };
     }
 
-    return this._queryWorkspaceDb(workspaceDbPath);
+    return { ...this._queryWorkspaceDb(workspaceDbPath), ...freshness };
+  }
+
+  /**
+   * Freshness of the in-memory project record: the last successful analysis
+   * and whether a watcher event has arrived since. Projects that were never
+   * opened in this process have no watcher, so they report `stale: false` and
+   * an unknown `lastRunAt`.
+   */
+  private getWorkspaceFreshness(
+    projectPath: string,
+    subProject?: string,
+  ): { lastRunAt: string | null; stale: boolean } {
+    const project = this.findProjectRecord(projectPath, subProject);
+    if (!project) {
+      return { lastRunAt: null, stale: false };
+    }
+
+    const dirtyAt = project.dirtyAt;
+    // `dirtyAt` is cleared only by a clean successful run, so its presence
+    // means the current graph predates at least one relevant change. A pending
+    // rerun is covered by the same marker but stated explicitly for clarity.
+    const stale =
+      project.watchRerunPending === true || dirtyAt !== undefined;
+
+    return {
+      lastRunAt:
+        project.lastRunAt === undefined
+          ? null
+          : new Date(project.lastRunAt).toISOString(),
+      stale,
+    };
+  }
+
+  /**
+   * Look up an open project record by logical path. The map key is not always
+   * `projectPath:subProject` (multi-package opens use a composite key), so a
+   * direct key hit is followed by a scan of the records.
+   */
+  private findProjectRecord(
+    projectPath: string,
+    subProject?: string,
+  ): ProjectInfo | undefined {
+    const direct = this.getProject(projectPath, subProject);
+    if (direct) return direct;
+
+    for (const project of this.projects.values()) {
+      if (project.projectPath !== projectPath) continue;
+      if (subProject === undefined) {
+        if (project.subProject === undefined) return project;
+      } else if (project.subProject === subProject) {
+        return project;
+      }
+    }
+    return undefined;
   }
 
   private _queryWorkspaceDb(workspaceDbPath: string) {
@@ -4378,6 +4562,7 @@ export class ProjectManager {
     }
     this.activeChildren.clear();
     for (const project of this.projects.values()) {
+      this.teardownWatcher(project);
       if (project.subscription) await project.subscription.unsubscribe();
 
       if (project.db) project.db.close();
