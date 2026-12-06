@@ -271,11 +271,18 @@ export class SqliteDB extends BaseSqliteDB {
     file.toDBRow(batch);
     this.processBatch(fileId, batch);
 
-    // Lossless blob: for live File instances this is exactly the getData()
-    // JSON the in-memory graph path returns, so rehydration is byte-identical.
-    // For pre-serialized plain objects the object itself is the blob.
-    const dataJson =
-      data instanceof File ? JSON.stringify(file.getData()) : JSON.stringify(data);
+    // Slim blob: `relations` are a verbatim duplicate of the rows written
+    // above (~50% of blob bytes on large projects), so File blobs omit them
+    // and loadFileResults backfills from the relations rows (which preserve
+    // insertion order via rowid and null line/column). Pre-serialized plain
+    // objects keep their relations in the blob itself.
+    let dataJson: string;
+    if (data instanceof File) {
+      const { relations: _relations, ...blobData } = file.getData();
+      dataJson = JSON.stringify(blobData);
+    } else {
+      dataJson = JSON.stringify(data);
+    }
     this.insertFileBlobStmt.run(file.path, dataJson);
 
     // Block-scoped variables are not part of getData()'s var tree (Scope
@@ -872,8 +879,8 @@ export class SqliteDB extends BaseSqliteDB {
         rel.from_id,
         rel.to_id,
         rel.kind,
-        rel.line ?? 0,
-        rel.column ?? 0,
+        rel.line ?? null,
+        rel.column ?? null,
         rel.data_json ?? null,
       );
     }
@@ -933,14 +940,51 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   public loadFileResults(filePath: string): ComponentFile | undefined {
-    // Fast path: the lossless blob written alongside the rows. Byte-identical
-    // to the in-memory getData() form, so workspace rehydration and file-cache
-    // reuse never go through the lossy row reconstruction below.
+    // Fast path: the blob written alongside the rows. File blobs omit
+    // `relations` (the rows are the source of truth; see writeSingleFileResult),
+    // so they are backfilled below, rebuilding the object in getData()'s key
+    // order to stay byte-identical to the in-memory graph path.
     const blob = this.loadFileBlobStmt.get(filePath) as
       | { data_json: string }
       | undefined;
     if (blob?.data_json) {
-      return JSON.parse(blob.data_json) as ComponentFile;
+      const cached = JSON.parse(blob.data_json) as ComponentFile;
+      if (cached.relations === undefined) {
+        let relations: ComponentFile["relations"] = [];
+        const fileRow = this.getFileByPath(filePath);
+        if (fileRow) {
+          const rows = this.db
+            .prepare(
+              "SELECT * FROM relations WHERE file_id = ? ORDER BY rowid",
+            )
+            .all(fileRow.id) as RelationRow[];
+          relations = rows.map((rel) => ({
+            from_id: rel.from_id,
+            to_id: rel.to_id,
+            kind: rel.kind,
+            line: rel.line,
+            column: rel.column,
+            data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+          }));
+        }
+        const rebuilt: ComponentFile = {
+          path: cached.path,
+          fingerPrint: cached.fingerPrint,
+          hash: cached.hash,
+          package_id: cached.package_id,
+          import: cached.import,
+          export: cached.export,
+          starExports: cached.starExports,
+          defaultExport: cached.defaultExport,
+          tsTypes: cached.tsTypes,
+          var: cached.var,
+          ...(cached.blockScopes ? { blockScopes: cached.blockScopes } : {}),
+          relations,
+          ...(cached.entryPoint ? { entryPoint: cached.entryPoint } : {}),
+        };
+        return rebuilt;
+      }
+      return cached;
     }
 
     const fileRow = this.getFileByPath(filePath);
@@ -1049,6 +1093,7 @@ export class SqliteDB extends BaseSqliteDB {
         `
       SELECT * FROM relations
       WHERE file_id = ?
+      ORDER BY rowid
     `,
       )
       .all(fileId) as RelationRow[];
