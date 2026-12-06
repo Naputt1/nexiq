@@ -910,6 +910,15 @@ export class SqliteDB extends BaseSqliteDB {
       .all(fileId) as EntityRow[];
   }
 
+  private loadImportTypeRows(fileId: number): EntityRow[] {
+    return this.db
+      .prepare(
+        `SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id
+         WHERE s.file_id = ? AND e.kind IN ('import', 'type') ORDER BY e.rowid`,
+      )
+      .all(fileId) as EntityRow[];
+  }
+
   /**
    * Build the serialized `var` record from rows. The scope graph is the
    * canonical nesting source: a variable belongs to the scope named by
@@ -1375,9 +1384,6 @@ export class SqliteDB extends BaseSqliteDB {
         backfillVar
       ) {
         const fileRow = this.getFileByPath(filePath);
-        const varRows = fileRow ? this.getVarRowsForFile(fileRow.id) : undefined;
-        const ensureEntities = (): EntityRow[] => varRows?.entities ?? [];
-        const ensureScopes = (): ScopeRow[] => varRows?.scopes ?? [];
 
         let imports = cached.import;
         let tsTypes = cached.tsTypes;
@@ -1385,7 +1391,9 @@ export class SqliteDB extends BaseSqliteDB {
           if (backfillImport) imports = {};
           if (backfillTsTypes) tsTypes = {};
           if (fileRow) {
-            for (const e of ensureEntities()) {
+            // Only import/type rows are needed here; the full entity pass can
+            // be tens of MB per package on the blob fast path.
+            for (const e of this.loadImportTypeRows(fileRow.id)) {
               if (e.name == null) continue;
               if (e.kind === "import") {
                 imports[e.name] = JSON.parse(e.data_json || "{}");
@@ -1404,15 +1412,16 @@ export class SqliteDB extends BaseSqliteDB {
             varTree = memo.var;
             blockScopes = memo.blockScopes;
           } else {
+            const varRows = fileRow
+              ? this.getVarRowsForFile(fileRow.id)
+              : undefined;
+            const entities = varRows?.entities ?? [];
+            const scopes = varRows?.scopes ?? [];
             const renderMap = this.buildRenderMap(varRows?.renders ?? []);
-            varTree = this.buildVarTreeFromRows(
-              ensureEntities(),
-              ensureScopes(),
-              renderMap,
-            );
+            varTree = this.buildVarTreeFromRows(entities, scopes, renderMap);
             const rebuiltBlockScopes = this.buildBlockScopesFromRows(
-              ensureEntities(),
-              ensureScopes(),
+              entities,
+              scopes,
             );
             blockScopes =
               rebuiltBlockScopes.length > 0 ? rebuiltBlockScopes : undefined;
