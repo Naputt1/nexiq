@@ -21,9 +21,29 @@ export interface ExtractedFileMeta {
   hasLoader: boolean;
 }
 
+/** A code-based route definition (`createRootRoute`/`createRoute`) in a file. */
+export interface ExtractedCodeRoute {
+  /** Local variable the call is assigned to (null for anonymous routes). */
+  name: string | null;
+  /** The factory called: `createRootRoute` or `createRoute`. */
+  factory: "createRootRoute" | "createRoute";
+  /** Raw `path` prop string; null when the prop is absent. */
+  path: string | null;
+  /** Identifier passed as `component`, if any. */
+  componentName: string | null;
+  /** Identifier returned by `getParentRoute: () => X`, if any. */
+  parentName: string | null;
+  /** True when the options object declares a `loader`. */
+  hasLoader: boolean;
+  /** 0-based definition order within the file. */
+  index: number;
+}
+
 export interface ExtractedSource {
   links: ExtractedLink[];
   meta: ExtractedFileMeta;
+  /** Code-based route definitions, in definition order. */
+  codeRoutes: ExtractedCodeRoute[];
 }
 
 interface NavigateBinding {
@@ -153,6 +173,54 @@ function componentNameFromValue(value: t.Node | null): string | null {
   return null;
 }
 
+/** Identifier returned by a `getParentRoute: () => X` arrow, if any. */
+function parentRouteName(value: t.Node | null): string | null {
+  const node = unwrapExpression(value);
+  if (!node || !t.isArrowFunctionExpression(node)) {
+    return null;
+  }
+  const body = unwrapExpression(node.body);
+  if (t.isIdentifier(body)) {
+    return body.name;
+  }
+  if (t.isBlockStatement(body)) {
+    for (const statement of body.body) {
+      if (t.isReturnStatement(statement)) {
+        const returned = unwrapExpression(statement.argument);
+        if (returned && t.isIdentifier(returned)) {
+          return returned.name;
+        }
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/** Read one code-based factory call into a route definition record. */
+function codeRouteFromCall(
+  name: string,
+  factory: ExtractedCodeRoute["factory"],
+  call: t.CallExpression,
+  index: number,
+): ExtractedCodeRoute {
+  const options = unwrapExpression(call.arguments[0] ?? null);
+  const object = options && t.isObjectExpression(options) ? options : null;
+  return {
+    name,
+    factory,
+    path: object ? literalString(objectProperty(object, "path")) : null,
+    componentName: object
+      ? componentNameFromValue(objectProperty(object, "component"))
+      : null,
+    parentName: object
+      ? parentRouteName(objectProperty(object, "getParentRoute"))
+      : null,
+    hasLoader: object ? objectProperty(object, "loader") !== null : false,
+    index,
+  };
+}
+
 /** Extract a link target: a literal, or `{ to: "..." }` / `{ pathname: "..." }`. */
 function pathPatternFromValue(value: t.Node | null): string | null {
   const node = unwrapExpression(value);
@@ -240,6 +308,10 @@ interface RouterBindings {
   linkTags: Set<string>;
   navigateHooks: Set<string>;
   routeFactories: Set<string>;
+  /** Local names bound to the code-based `createRoute` factory. */
+  routeCreators: Set<string>;
+  /** Local names bound to the code-based `createRootRoute` factory. */
+  rootRouteCreators: Set<string>;
 }
 
 function collectBindings(ast: t.File): RouterBindings {
@@ -247,6 +319,8 @@ function collectBindings(ast: t.File): RouterBindings {
     linkTags: new Set(["Link"]),
     navigateHooks: new Set(["useNavigate"]),
     routeFactories: new Set(["createFileRoute"]),
+    routeCreators: new Set(["createRoute"]),
+    rootRouteCreators: new Set(["createRootRoute"]),
   };
   walk(ast, [], (node) => {
     if (!t.isImportDeclaration(node)) {
@@ -266,6 +340,10 @@ function collectBindings(ast: t.File): RouterBindings {
         bindings.navigateHooks.add(specifier.local.name);
       } else if (imported === "createFileRoute") {
         bindings.routeFactories.add(specifier.local.name);
+      } else if (imported === "createRoute") {
+        bindings.routeCreators.add(specifier.local.name);
+      } else if (imported === "createRootRoute") {
+        bindings.rootRouteCreators.add(specifier.local.name);
       }
     }
   });
@@ -295,10 +373,11 @@ function defaultExportName(ast: t.File): string | null {
 }
 
 /**
- * Parse one source file and extract its route-definition metadata and every
+ * Parse one source file and extract its route-definition metadata, every
  * navigation link (`<Link to>` and `useNavigate`-driven calls from
- * @tanstack/react-router) it contains. Returns null when the source cannot be
- * parsed at all.
+ * @tanstack/react-router) it contains and its code-based route definitions
+ * (`createRootRoute`/`createRoute` calls assigned to local variables).
+ * Returns null when the source cannot be parsed at all.
  */
 export function extractSource(code: string): ExtractedSource | null {
   let ast: t.File;
@@ -319,6 +398,7 @@ export function extractSource(code: string): ExtractedSource | null {
     hasLoader: false,
   };
   const links: ExtractedLink[] = [];
+  const codeRoutes: ExtractedCodeRoute[] = [];
   const navigateBindings: NavigateBinding[] = [];
 
   walk(ast, [], (node, ancestors) => {
@@ -328,15 +408,34 @@ export function extractSource(code: string): ExtractedSource | null {
         t.isIdentifier(node.id) &&
         init &&
         t.isCallExpression(init) &&
-        t.isIdentifier(init.callee) &&
-        bindings.navigateHooks.has(init.callee.name)
+        t.isIdentifier(init.callee)
       ) {
-        navigateBindings.push({
-          name: node.id.name,
-          scope: ancestors.filter(
-            (ancestor) => !t.isVariableDeclaration(ancestor),
-          ),
-        });
+        if (bindings.navigateHooks.has(init.callee.name)) {
+          navigateBindings.push({
+            name: node.id.name,
+            scope: ancestors.filter(
+              (ancestor) => !t.isVariableDeclaration(ancestor),
+            ),
+          });
+        } else if (bindings.rootRouteCreators.has(init.callee.name)) {
+          codeRoutes.push(
+            codeRouteFromCall(
+              node.id.name,
+              "createRootRoute",
+              init,
+              codeRoutes.length,
+            ),
+          );
+        } else if (bindings.routeCreators.has(init.callee.name)) {
+          codeRoutes.push(
+            codeRouteFromCall(
+              node.id.name,
+              "createRoute",
+              init,
+              codeRoutes.length,
+            ),
+          );
+        }
       }
       return;
     }
@@ -405,5 +504,5 @@ export function extractSource(code: string): ExtractedSource | null {
     );
   });
 
-  return { links, meta };
+  return { links, meta, codeRoutes };
 }

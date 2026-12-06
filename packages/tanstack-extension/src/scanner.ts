@@ -10,17 +10,24 @@ import type {
 } from "@nexiq/extension-sdk";
 import {
   analyzePath,
+  collectSourceFiles,
   computePriority,
   findFileRow,
   initRouteTables,
+  joinRoutePath,
   listTables,
+  normalizeRoutePath,
   refreshRouteTables,
   resolveComponentSymbol,
   resolveEnclosingEntity,
   toProjectPath,
 } from "@nexiq/extension-sdk";
 import { extractSource } from "./extract.js";
-import type { ExtractedSource } from "./extract.js";
+import type {
+  ExtractedCodeRoute,
+  ExtractedLink,
+  ExtractedSource,
+} from "./extract.js";
 import {
   buildUrlPath,
   dirUrlSegment,
@@ -57,6 +64,18 @@ const DEPENDENCY_FIELDS = [
 
 const ROUTER_DEPENDENCIES = ["@tanstack/react-router"] as const;
 
+/**
+ * Call names that mark code-based TanStack Router routes, for the cheap
+ * textual detection gate. `createRoute(`/`createRouter(` never matches the
+ * file-based `createFileRoute(` factory (no word boundary inside the camel
+ * case), and `[({<]` also admits generic calls such as `createRoute<T>(...)`.
+ */
+const CODE_ROUTE_CALL_PATTERN =
+  /\b(?:createRootRoute|createRoute|createRouter)\s*[({<]/;
+
+/** Source extensions scanned for code-based routes. */
+const CODE_ROUTE_EXTENSIONS = new Set([".ts", ".tsx"]);
+
 function readManifest(file: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -82,6 +101,81 @@ function declaresRouter(manifest: Record<string, unknown>): boolean {
     }
   }
   return false;
+}
+
+/** Stable route id of a code-based route (`tsr:/src/router.tsx#<index>`). */
+function codeRouteId(filePath: string, index: number): string {
+  return `${ROUTE_ID_PREFIX}${filePath}#${index}`;
+}
+
+/**
+ * Convert TanStack's `$param` path segments to the `:param` syntax shared
+ * with the file-based scanner (`posts/$postId` -> `posts/:postId`; a bare
+ * `$` splat segment becomes `*`).
+ */
+function convertTanstackPath(raw: string): string {
+  return raw
+    .split("/")
+    .map((segment) => {
+      if (segment === "$") {
+        return "*";
+      }
+      return segment.startsWith("$") ? `:${segment.slice(1)}` : segment;
+    })
+    .join("/");
+}
+
+/**
+ * Cheap textual probe for code-based route definitions. Runs only when the
+ * `src/routes/` fast path fails: walks every `.ts`/`.tsx` source file and
+ * greps for the `createRootRoute`/`createRoute`/`createRouter` call names
+ * without parsing. Note the walk cost on large projects — bounded by
+ * `collectSourceFiles` (ignored directories are skipped) and a first regex
+ * hit short-circuits.
+ */
+function hasCodeRouteCalls(root: string): boolean {
+  for (const file of collectSourceFiles(root)) {
+    if (!CODE_ROUTE_EXTENSIONS.has(path.extname(file))) {
+      continue;
+    }
+    let source: string;
+    try {
+      source = fs.readFileSync(file, "utf8");
+    } catch {
+      continue;
+    }
+    if (CODE_ROUTE_CALL_PATTERN.test(source)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Build the `route_links` rows extracted from a single source file. */
+function buildFileLinks(
+  scope: ScanScope,
+  filePath: string,
+  fileId: number | null,
+  links: readonly ExtractedLink[],
+): PersistLinkRow[] {
+  return links.map((link, index) => ({
+    id: `${LINK_ID_PREFIX}${filePath}#${index}`,
+    fromEntityId:
+      fileId !== null && link.entityName !== null
+        ? resolveEnclosingEntity(
+            scope.db,
+            scope.tables,
+            fileId,
+            link.entityName,
+            link.line,
+          )
+        : null,
+    pathPattern: link.pathPattern,
+    linkType: link.linkType,
+    line: link.line,
+    column: link.column,
+    filePath,
+  }));
 }
 
 function scanRoots(context: RouteScanContext): string[] {
@@ -131,12 +225,14 @@ interface RowArgs {
 }
 
 /**
- * Route scanner for TanStack Router projects using the file-based routes
- * convention (`src/routes/`). Emits one row per route file — `__root.tsx`
- * root, `index.tsx` pages, `route.tsx`/`_layout.tsx` pathless layouts,
- * `$param` dynamic segments — with `$param` URL segments stored in the
- * `:param` syntax shared with the react-router scanner. `.lazy.tsx` twins are
- * merged into their non-lazy sibling.
+ * Route scanner for TanStack Router projects, both the file-based routes
+ * convention (`src/routes/`) and the code-based API (`createRootRoute` /
+ * `createRoute` calls in regular source files). Emits one row per route
+ * file — `__root.tsx` root, `index.tsx` pages, `route.tsx`/`_layout.tsx`
+ * pathless layouts, `$param` dynamic segments — with `$param` URL segments
+ * stored in the `:param` syntax shared with the react-router scanner.
+ * `.lazy.tsx` twins are merged into their non-lazy sibling. Code-based
+ * routes emit one row per definition, keyed by per-file definition order.
  */
 export class TanstackScanner implements RouteScanner {
   readonly id = SCANNER_ID;
@@ -145,11 +241,10 @@ export class TanstackScanner implements RouteScanner {
   supported(context: RouteScanContext): boolean {
     for (const root of scanRoots(context)) {
       const manifest = readManifest(path.join(root, "package.json"));
-      if (
-        manifest &&
-        declaresRouter(manifest) &&
-        findRoutesDir(root) !== null
-      ) {
+      if (!manifest || !declaresRouter(manifest)) {
+        continue;
+      }
+      if (findRoutesDir(root) !== null || hasCodeRouteCalls(root)) {
         return true;
       }
     }
@@ -166,17 +261,18 @@ export class TanstackScanner implements RouteScanner {
     const links: PersistLinkRow[] = [];
 
     for (const root of roots) {
+      const scope: ScanScope = { db, tables, projectRoot, roots };
       const routesDir = findRoutesDir(root);
-      if (routesDir === null) {
-        continue;
+      if (routesDir !== null) {
+        this.walkDirectory(
+          scope,
+          routesDir,
+          { urlSegments: [], parentRouteId: null },
+          routes,
+          links,
+        );
       }
-      this.walkDirectory(
-        { db, tables, projectRoot, roots },
-        routesDir,
-        { urlSegments: [], parentRouteId: null },
-        routes,
-        links,
-      );
+      this.scanCodeRoutes(scope, root, routes, links);
     }
 
     refreshRouteTables(
@@ -185,6 +281,157 @@ export class TanstackScanner implements RouteScanner {
       links,
       { routeFramework: FRAMEWORK, routeLinkIdPrefix: LINK_ID_PREFIX },
     );
+  }
+
+  /**
+   * Collect code-based routes (`createRootRoute`/`createRoute` calls) from
+   * every walked `.ts`/`.tsx` source file. `createRouter({ routeTree })`
+   * boilerplate is ignored — only the per-route factories emit rows, and a
+   * file without matching definitions is skipped after the cheap regex gate.
+   */
+  private scanCodeRoutes(
+    scope: ScanScope,
+    root: string,
+    routes: PersistRouteRow[],
+    links: PersistLinkRow[],
+  ): void {
+    for (const file of collectSourceFiles(root)) {
+      if (!CODE_ROUTE_EXTENSIONS.has(path.extname(file))) {
+        continue;
+      }
+      let source: string;
+      try {
+        source = fs.readFileSync(file, "utf8");
+      } catch {
+        continue;
+      }
+      if (!CODE_ROUTE_CALL_PATTERN.test(source)) {
+        continue;
+      }
+      const extracted = extractSource(source);
+      if (extracted === null || extracted.codeRoutes.length === 0) {
+        continue;
+      }
+      this.emitCodeRoutes(scope, file, extracted, routes, links);
+    }
+  }
+
+  /**
+   * Emit rows for the code-based route definitions of one source file.
+   * Parenting is resolved within the same file only: `getParentRoute: () => X`
+   * links to the route call assigned to the local variable `X`; a parent that
+   * is not a local route definition (e.g. imported) resolves to null. The
+   * full URL path joins the raw `path` prop (TanStack `$param` syntax) onto
+   * the parent's path, memoized and cycle-safe.
+   */
+  private emitCodeRoutes(
+    scope: ScanScope,
+    absoluteFile: string,
+    extracted: ExtractedSource,
+    routes: PersistRouteRow[],
+    links: PersistLinkRow[],
+  ): void {
+    const primaryPath = toProjectPath(scope.projectRoot, absoluteFile);
+    const candidates = [
+      ...new Set([
+        primaryPath,
+        ...scope.roots.map((root) => toProjectPath(root, absoluteFile)),
+      ]),
+    ];
+    const fileRow = findFileRow(scope.db, scope.tables, candidates);
+    const filePath = fileRow?.path ?? primaryPath;
+    const fileId = fileRow?.id ?? null;
+
+    const defs = extracted.codeRoutes;
+    const byName = new Map<string, ExtractedCodeRoute>();
+    for (const def of defs) {
+      if (def.name !== null && !byName.has(def.name)) {
+        byName.set(def.name, def);
+      }
+    }
+
+    const fullPaths = new Map<number, string>();
+    const resolvePath = (def: ExtractedCodeRoute): string => {
+      const cached = fullPaths.get(def.index);
+      if (cached !== undefined) {
+        return cached;
+      }
+      // Root routes are always the URL root; the early "/" write also
+      // terminates `getParentRoute` cycles as the "/" base.
+      fullPaths.set(def.index, "/");
+      if (def.factory === "createRootRoute") {
+        return "/";
+      }
+      let base = "/";
+      if (def.parentName !== null) {
+        const parent = byName.get(def.parentName);
+        if (parent) {
+          base = resolvePath(parent);
+        }
+      }
+      const raw = def.path === null ? null : convertTanstackPath(def.path);
+      // TanStack joins child paths onto the parent even when the child path
+      // carries a leading slash (`/store` under `/app` -> `/app/store`), so
+      // the slash is stripped before joining instead of resetting to root.
+      const relative = raw === null ? null : raw.replace(/^\//, "");
+      const fullPath = relative === null ? base : joinRoutePath(base, relative);
+      fullPaths.set(def.index, fullPath);
+      return fullPath;
+    };
+
+    for (const def of defs) {
+      const fullPath = resolvePath(def);
+      const analyzed = analyzePath(fullPath);
+      const isRoot = def.factory === "createRootRoute";
+      const isIndex =
+        !isRoot &&
+        (def.path === null ||
+          normalizeRoutePath(convertTanstackPath(def.path)) === "/");
+      const parent =
+        !isRoot && def.parentName !== null
+          ? (byName.get(def.parentName) ?? null)
+          : null;
+
+      const data: RouteData = {
+        fullPath,
+        segmentNames: analyzed.segmentNames,
+        dynamicParams: analyzed.dynamicParams,
+        hasParams: analyzed.dynamicParams.length > 0,
+      };
+      if (def.hasLoader) {
+        data.hasLoader = true;
+      }
+
+      const componentSymbolId =
+        def.componentName !== null
+          ? resolveComponentSymbol(scope.db, scope.tables, fileId, def.componentName)
+          : null;
+
+      const depth = data.segmentNames.length + data.dynamicParams.length;
+      routes.push({
+        id: codeRouteId(filePath, def.index),
+        framework: FRAMEWORK,
+        pathPattern: fullPath,
+        routeType: isRoot ? "root" : "page",
+        routeKind: analyzed.routeKind,
+        filePath,
+        componentSymbolId,
+        parentRouteId: parent ? codeRouteId(filePath, parent.index) : null,
+        params:
+          data.dynamicParams.length > 0
+            ? JSON.stringify(data.dynamicParams)
+            : null,
+        priority: computePriority(
+          analyzed.routeKind,
+          depth,
+          isIndex,
+          isRoot,
+        ),
+        data,
+      });
+    }
+
+    links.push(...buildFileLinks(scope, filePath, fileId, extracted.links));
   }
 
   private walkDirectory(
@@ -365,25 +612,11 @@ export class TanstackScanner implements RouteScanner {
         ? resolveComponentSymbol(scope.db, scope.tables, fileId, componentName)
         : null;
 
-    const fileLinks: PersistLinkRow[] = (extracted?.links ?? []).map(
-      (link, index) => ({
-        id: `${LINK_ID_PREFIX}${filePath}#${index}`,
-        fromEntityId:
-          fileId !== null && link.entityName !== null
-            ? resolveEnclosingEntity(
-                scope.db,
-                scope.tables,
-                fileId,
-                link.entityName,
-                link.line,
-              )
-            : null,
-        pathPattern: link.pathPattern,
-        linkType: link.linkType,
-        line: link.line,
-        column: link.column,
-        filePath,
-      }),
+    const fileLinks = buildFileLinks(
+      scope,
+      filePath,
+      fileId,
+      extracted?.links ?? [],
     );
 
     const depth = data.segmentNames.length + data.dynamicParams.length;
