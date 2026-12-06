@@ -50,6 +50,15 @@ function collectVarSkeletons(
  */
 const KEEP_RUNS = 2;
 
+/** Match the pre-optimisation normalisation: 0 → null line, -1 → null column. */
+function normaliseRelation(rel: RelationRow): RelationRow {
+  return {
+    ...rel,
+    line: rel.line === 0 ? null : rel.line,
+    column: rel.column === -1 ? null : rel.column,
+  };
+}
+
 export interface AnalyzedFileResult {
   file: ComponentFile;
 }
@@ -220,6 +229,8 @@ export class SqliteDB extends BaseSqliteDB {
   private insertFileBlockedVarsStmt!: Database.Statement;
   private loadFileBlockedVarsStmt!: Database.Statement;
   private deleteFileBlockedVarsStmt!: Database.Statement;
+  private loadUsageRelationsStmt!: Database.Statement;
+  private loadDerivedScopeOwnersStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
 
   private initStatements() {
@@ -327,6 +338,25 @@ export class SqliteDB extends BaseSqliteDB {
     );
     this.deleteFileBlockedVarsStmt = this.db.prepare(
       "DELETE FROM file_blocked_vars WHERE path = ?",
+    );
+    this.loadUsageRelationsStmt = this.db.prepare(
+      `SELECT rel.* FROM relations rel
+       WHERE rel.file_id = ?
+       ORDER BY rel.rowid`,
+    );
+    // Derived parent-child pairs: every entity whose scope belongs
+    // (transitively) to an entity. The CTE is evaluated once per file; the
+    // previous correlated NOT EXISTS re-evaluated it once per relation row.
+    this.loadDerivedScopeOwnersStmt = this.db.prepare(
+      `WITH RECURSIVE scope_owner(scope_id, owner_id) AS (
+         SELECT id, entity_id FROM scopes
+           WHERE file_id = ? AND entity_id IS NOT NULL
+         UNION
+         SELECT s.id, so.owner_id
+           FROM scopes s JOIN scope_owner so ON s.parent_id = so.scope_id
+       )
+       SELECT e.id AS entity_id, so.owner_id AS owner_id
+       FROM entities e JOIN scope_owner so ON so.scope_id = e.scope_id`,
     );
 
     this.saveFileResultsTransaction = this.db.transaction(
@@ -664,6 +694,11 @@ export class SqliteDB extends BaseSqliteDB {
 
       CREATE INDEX IF NOT EXISTS idx_entities_scope ON entities (scope_id);
       CREATE INDEX IF NOT EXISTS idx_scopes_file ON scopes (file_id);
+      -- loadUsageRelations walks scopes(parent_id) for every rehydrated file.
+      -- Without a persistent index SQLite builds an automatic covering index
+      -- per recursive-CTE invocation, which made warm rehydration ~50ms/file
+      -- on the 3,931-file fixture (see the index in the schema tests).
+      CREATE INDEX IF NOT EXISTS idx_scopes_parent ON scopes (parent_id);
       CREATE INDEX IF NOT EXISTS idx_symbols_scope ON symbols (scope_id);
       CREATE INDEX IF NOT EXISTS idx_symbols_entity ON symbols (entity_id);
       CREATE INDEX IF NOT EXISTS idx_renders_parent ON renders (parent_entity_id);
@@ -1141,33 +1176,32 @@ export class SqliteDB extends BaseSqliteDB {
     // rebuilt from `entities.scope_id` + `scopes.parent_id`). Only rows that the
     // scope graph cannot explain are real, explicitly persisted relations, so
     // skip the derived ones while restoring everything else.
-    const rows = this.db
-      .prepare(
-        `WITH RECURSIVE scope_owner(scope_id, owner_id) AS (
-           SELECT id, entity_id FROM scopes
-             WHERE file_id = ? AND entity_id IS NOT NULL
-           UNION
-           SELECT s.id, so.owner_id
-             FROM scopes s JOIN scope_owner so ON s.parent_id = so.scope_id
-         )
-         SELECT rel.* FROM relations rel
-         WHERE rel.file_id = ?
-           AND (
-             rel.kind <> 'parent-child'
-             OR NOT EXISTS (
-               SELECT 1 FROM entities e
-               JOIN scope_owner so ON so.scope_id = e.scope_id
-               WHERE e.id = rel.to_id AND so.owner_id = rel.from_id
-             )
-           )
-         ORDER BY rel.rowid`,
+    //
+    // The derived pairs are fetched once per file and filtered in JS. Keeping
+    // the NOT EXISTS correlated inside SQL made SQLite re-run the recursive
+    // CTE for every relation row (~50ms/file on the large fixture); the index
+    // on scopes(parent_id) alone was not enough because the re-evaluation
+    // dominated. Two indexed queries plus a Set is ~0.2ms/file.
+    const rows = this.loadUsageRelationsStmt.all(fileId) as RelationRow[];
+    const parentChild = rows.filter((rel) => rel.kind === "parent-child");
+    if (parentChild.length === 0) {
+      return rows.map((rel) => normaliseRelation(rel));
+    }
+    const derived = new Set(
+      (
+        this.loadDerivedScopeOwnersStmt.all(fileId) as {
+          entity_id: string;
+          owner_id: string;
+        }[]
+      ).map((pair) => `${pair.entity_id}\u0000${pair.owner_id}`),
+    );
+    return rows
+      .filter(
+        (rel) =>
+          rel.kind !== "parent-child" ||
+          !derived.has(`${rel.to_id}\u0000${rel.from_id}`),
       )
-      .all(fileId, fileId) as RelationRow[];
-    return rows.map((rel) => ({
-      ...rel,
-      line: rel.line === 0 ? null : rel.line,
-      column: rel.column === -1 ? null : rel.column,
-    }));
+      .map((rel) => normaliseRelation(rel));
   }
 
   public getFileErrorsForRun(runId: string, filePath?: string) {

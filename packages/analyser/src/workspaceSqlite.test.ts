@@ -244,3 +244,89 @@ describe("WorkspaceSqliteDB run pruning", () => {
     db.close();
   });
 });
+
+describe("WorkspaceSqliteDB package artifacts", () => {
+  let tmpDir: string;
+  let db: WorkspaceSqliteDB;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-workspace-artifacts-"));
+    db = new WorkspaceSqliteDB(path.join(tmpDir, "workspace.sqlite"));
+  });
+
+  afterEach(() => {
+    db.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  function beginRun(runId: string, hour: number, status = "running") {
+    db.beginWorkspaceRun({
+      id: runId,
+      root_dir: tmpDir,
+      status,
+      started_at: new Date(Date.UTC(2024, 0, 1, hour)).toISOString(),
+    });
+  }
+
+  function seedArtifact(
+    runId: string,
+    packageId: string,
+    depsJson = '["@skip/a"]',
+    payloadJson = JSON.stringify({ packageId }),
+  ) {
+    db.upsertPackageArtifact({
+      id: `${runId}:${packageId}`,
+      workspace_run_id: runId,
+      package_id: packageId,
+      digest: `digest-${packageId}`,
+      deps_json: depsJson,
+      payload_json: payloadJson,
+    });
+  }
+
+  it("round-trips artifacts and reads dependency names", () => {
+    beginRun("run-1", 0);
+    seedArtifact("run-1", "pkg-a@1.0.0");
+    seedArtifact("run-1", "pkg-b@1.0.0", "not-json");
+
+    expect(db.getPackageArtifactMetas("run-1")).toEqual(
+      new Map([
+        ["pkg-a@1.0.0", { digest: "digest-pkg-a@1.0.0", deps: ["@skip/a"] }],
+        ["pkg-b@1.0.0", { digest: "digest-pkg-b@1.0.0", deps: [] }],
+      ]),
+    );
+    expect(db.getPackageArtifact("run-1", "pkg-a@1.0.0")).toEqual({
+      digest: "digest-pkg-a@1.0.0",
+      deps: ["@skip/a"],
+      payload: { packageId: "pkg-a@1.0.0" },
+    });
+    expect(db.getPackageArtifact("run-1", "missing@1.0.0")).toBeUndefined();
+    expect(db.getPackageArtifactMetas("run-2").size).toBe(0);
+
+    seedArtifact("run-1", "pkg-c@1.0.0", "[]", "not-json");
+    expect(db.getPackageArtifact("run-1", "pkg-c@1.0.0")).toBeUndefined();
+  });
+
+  it("returns only the latest completed run", () => {
+    beginRun("run-1", 0);
+    db.finishWorkspaceRun("run-1", "completed");
+    beginRun("run-2", 1);
+    // A running run is not a valid skip source.
+    expect(db.getLatestCompletedRunId()).toBe("run-1");
+    db.finishWorkspaceRun("run-2", "failed");
+    expect(db.getLatestCompletedRunId()).toBe("run-1");
+    db.finishWorkspaceRun("run-2", "completed_with_errors");
+    expect(db.getLatestCompletedRunId()).toBe("run-2");
+  });
+
+  it("prunes artifacts together with their run", () => {
+    for (let hour = 0; hour < 3; hour++) {
+      beginRun(`run-${hour}`, hour);
+      seedArtifact(`run-${hour}`, "pkg-a@1.0.0");
+      db.finishWorkspaceRun(`run-${hour}`, "completed");
+    }
+    expect(db.getPackageArtifactMetas("run-0").size).toBe(0);
+    expect(db.getPackageArtifactMetas("run-1").size).toBe(1);
+    expect(db.getPackageArtifactMetas("run-2").size).toBe(1);
+  });
+});

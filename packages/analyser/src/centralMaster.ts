@@ -14,6 +14,7 @@ import type {
 } from "@nexiq/shared";
 import { discoverWorkspacePackages } from "./workspace.ts";
 import { getFiles, getViteConfig } from "./analyzer/utils.ts";
+import { glob } from "glob";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
 import { planWorkers } from "./memory.ts";
@@ -32,6 +33,7 @@ import type {
 } from "./types.ts";
 import { WorkspaceSqliteDB } from "./workspaceSqlite.ts";
 import { resolvePath } from "./utils/path.ts";
+import { getDeterministicId } from "./utils/hash.ts";
 
 /**
  * A package summary retained between the analysis phase and the streaming
@@ -53,6 +55,203 @@ type WorkspaceSummary = Omit<PackageAnalysisSummary, "dbPath" | "graph"> & {
 
 function getWorkspaceRunId(rootDir: string) {
   return `workspace:${rootDir.replace(/[^a-zA-Z0-9_-]/g, "_")}:${Date.now()}`;
+}
+
+/**
+ * Bumped whenever the digest input format changes so old artifacts cannot be
+ * mistaken for current ones.
+ */
+const PACKAGE_DIGEST_VERSION = "package-digest-v1";
+
+/** Merge-phase contribution of one package, replayed verbatim on a skip. */
+type PackageStreamArtifact = {
+  /** Canonical usage edges before the merge-level dedupe, so replay keeps the
+   * same "first package wins" behaviour when other packages changed. */
+  usageEdges: DataEdge[];
+  /** `crossPackageImport` resolve tasks produced by type rewriting. */
+  typeResolve: ComponentDBResolve[];
+  /** Workspace error rows produced by the same type rewriting. */
+  typeErrors: {
+    file_path: string;
+    source_name: string;
+    source_module: string;
+    message: string;
+  }[];
+  fileCount: number;
+};
+
+/**
+ * Everything the next run needs to replay a package without touching its
+ * files: the handoff (the only package data the cross-package pass reads),
+ * the package-local graph arrays, and the stream contribution above.
+ * Persisted in `package_run_artifacts` and valid exactly while the package
+ * digest and every dependency digest are unchanged.
+ */
+type PackageArtifactPayload = {
+  packageId: string;
+  packageName: string;
+  analysisRunId: string;
+  filesTotal: number;
+  filesSucceeded: number;
+  filesFailed: number;
+  resolveErrors: number;
+  handoff: WorkspaceAnalysisHandoff;
+  localEdges: DataEdge[];
+  localResolve: ComponentDBResolve[];
+  stream: PackageStreamArtifact;
+};
+
+type PackageInput = {
+  files: string[];
+  packageId: string;
+  digest: string;
+};
+
+function readPackageStamps(
+  dbPath: string,
+): Map<string, { fingerprint: string; hash: string }> | null {
+  if (!fs.existsSync(dbPath)) {
+    return null;
+  }
+  try {
+    const db = new SqliteDB(dbPath, { readonly: true });
+    try {
+      return db.getFileCacheStamps();
+    } finally {
+      db.close();
+    }
+  } catch {
+    // An older schema opened read-only cannot run its migration; treat the
+    // package as changed and let the writable open migrate it.
+    return null;
+  }
+}
+
+/**
+ * Content digest of everything that can change a package's contribution to a
+ * workspace run: file content hashes (read from the package DB when the
+ * stat fingerprint still matches, so warm runs only hash touched files),
+ * deletions, package/config files, and the package's relative location.
+ */
+function computePackageDigest(
+  rootDir: string,
+  pkgPath: string,
+  files: string[],
+  dbPath: string,
+  viteConfigPath: string | null | undefined,
+): string {
+  const parts: string[] = [
+    PACKAGE_DIGEST_VERSION,
+    path.relative(rootDir, pkgPath) || ".",
+  ];
+  const stamps = readPackageStamps(dbPath);
+  const current = new Set<string>();
+  for (const fileName of files) {
+    const key = `/${fileName}`;
+    current.add(key);
+    const absolute = resolvePath(pkgPath, fileName);
+    const stamp = stamps?.get(key);
+    let hash = stamp?.hash;
+    if (!stamp || !hash) {
+      try {
+        hash = getDeterministicId(fs.readFileSync(absolute));
+      } catch {
+        hash = "unreadable";
+      }
+    } else {
+      try {
+        const stat = fs.statSync(absolute);
+        if (`${stat.size}:${stat.mtimeMs}` !== stamp.fingerprint) {
+          hash = getDeterministicId(fs.readFileSync(absolute));
+        }
+      } catch {
+        hash = "unreadable";
+      }
+    }
+    parts.push(`file\u0000${fileName}\u0000${hash}`);
+  }
+  if (stamps) {
+    for (const key of stamps.keys()) {
+      if (!current.has(key)) {
+        parts.push(`deleted\u0000${key}`);
+      }
+    }
+  }
+
+  const configPaths = new Set<string>([
+    path.join(pkgPath, "package.json"),
+    path.join(pkgPath, "tsconfig.json"),
+    path.join(pkgPath, "jsconfig.json"),
+    path.join(rootDir, "tsconfig.json"),
+    path.join(rootDir, "nexiq.config.json"),
+  ]);
+  if (viteConfigPath) {
+    configPaths.add(viteConfigPath);
+  }
+  for (const config of glob.sync("**/tsconfig*.json", {
+    cwd: pkgPath,
+    ignore: ["**/node_modules/**"],
+  })) {
+    configPaths.add(path.join(pkgPath, config));
+  }
+  for (const configPath of Array.from(configPaths).sort()) {
+    let hash = "-";
+    try {
+      hash = getDeterministicId(fs.readFileSync(configPath));
+    } catch {
+      // Missing optional config is part of the digest as "-".
+    }
+    parts.push(`config\u0000${configPath}\u0000${hash}`);
+  }
+  return getDeterministicId(parts.join("\n"));
+}
+
+function isPackageArtifactPayload(
+  value: unknown,
+): value is PackageArtifactPayload {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const payload = value as Partial<PackageArtifactPayload>;
+  const handoff = payload.handoff;
+  const stream = payload.stream;
+  return (
+    typeof payload.packageId === "string" &&
+    typeof payload.packageName === "string" &&
+    typeof payload.analysisRunId === "string" &&
+    typeof payload.filesTotal === "number" &&
+    typeof payload.filesSucceeded === "number" &&
+    typeof payload.filesFailed === "number" &&
+    typeof payload.resolveErrors === "number" &&
+    handoff != null &&
+    typeof handoff === "object" &&
+    Array.isArray(handoff.exports) &&
+    Array.isArray(handoff.externalImports) &&
+    Array.isArray(handoff.dependencies) &&
+    Array.isArray(payload.localEdges) &&
+    Array.isArray(payload.localResolve) &&
+    stream != null &&
+    typeof stream === "object" &&
+    Array.isArray(stream.usageEdges) &&
+    Array.isArray(stream.typeResolve) &&
+    Array.isArray(stream.typeErrors) &&
+    typeof stream.fileCount === "number"
+  );
+}
+
+/** Workspace package names a handoff imports; skip validity needs their digests. */
+function getWorkspaceImportNames(
+  handoff: WorkspaceAnalysisHandoff,
+  isWorkspaceName: (name: string) => boolean,
+): string[] {
+  const names = new Set<string>();
+  for (const externalImport of handoff.externalImports) {
+    const targetName = getPackageNameFromModule(externalImport.sourceModule);
+    if (isWorkspaceName(targetName)) {
+      names.add(targetName);
+    }
+  }
+  return Array.from(names).sort();
 }
 
 function withPhase<T>(
@@ -1173,7 +1372,13 @@ export class CentralMaster {
       path.join(rootDir, ".nexiq", "workspace.sqlite");
 
     const persist = this.options.persist !== false;
-    const workspaceDb = persist ? new WorkspaceSqliteDB(centralDbPath) : null;
+    const workspaceDb = persist
+      ? withPhase(
+          this.onPhase,
+          "workspaceDbOpen",
+          () => new WorkspaceSqliteDB(centralDbPath),
+        )
+      : null;
     const runId = getWorkspaceRunId(rootDir);
     const summaries: WorkspaceSummary[] = [];
     const packageDirById = new Map<string, string>();
@@ -1190,6 +1395,8 @@ export class CentralMaster {
         filePaths?: string[] | undefined;
         /** True when graph.files were dropped after persist and the merge pass rehydrates from sqlite. */
         rehydrated: boolean;
+        /** Present on a skipped package: replay this instead of streaming files. */
+        artifactStream?: PackageStreamArtifact | undefined;
       }
     >();
     const workspaceScopes = getWorkspaceScopes(packages.map((pkg) => pkg.name));
@@ -1216,29 +1423,302 @@ export class CentralMaster {
       this.options.graphOutput === "sqlite"
         ? this.options.graphOutput
         : "memory";
+    const isTest = process.env.MODE === "test";
 
-    workspaceDb?.beginWorkspaceRun({
-      id: runId,
-      root_dir: rootDir,
-      status: "running",
-      started_at: new Date().toISOString(),
+    // Package-level no-change skip. Only sqlite output is skipped: its
+    // result lives entirely in the workspace DB, so an unchanged package's
+    // previous contribution (handoff rows + stream edges) can be replayed
+    // without reading a single file blob. Memory and file output always
+    // rehydrate because they must materialize every file. Test mode is
+    // excluded so the byte-identity suites always take the full path.
+    const skipEligible =
+      persist && workspaceDb != null && !isTest && graphOutput === "sqlite";
+    // Verification/debug switch: take the full path but keep the previous
+    // run's artifacts, so carried-forward data can be compared with a skip.
+    const skipEnabled =
+      skipEligible && process.env.NEXIQ_DISABLE_PACKAGE_SKIP !== "1";
+    const packageInputs = new Map<string, PackageInput>();
+    const packageIdByName = new Map<string, string>();
+    const packageInputById = new Map<string, PackageInput>();
+    const reusablePackages = new Map<string, PackageArtifactPayload>();
+
+    if (skipEligible) {
+      withPhase(this.onPhase, "packageDigest", () => {
+        for (const pkg of packages) {
+          const extraIgnores = pkg.path === rootDir ? subPackageDirs : [];
+          const files = getFiles(pkg.path, [
+            ...(this.options.ignorePatterns || []),
+            ...extraIgnores,
+          ]);
+          const packageJson = new PackageJson(pkg.path);
+          const raw = packageJson.rawData as {
+            name?: string;
+            version?: string;
+          };
+          const packageName = raw.name || pkg.name;
+          const packageId =
+            raw.name && raw.version
+              ? `${raw.name}@${raw.version}`
+              : pkg.path;
+          const dbPath = getPackageDbPath(packageDbDir, pkg.path);
+          const digest = computePackageDigest(
+            rootDir,
+            pkg.path,
+            files,
+            dbPath,
+            getViteConfig(pkg.path),
+          );
+          const input: PackageInput = { files, packageId, digest };
+          packageInputs.set(pkg.path, input);
+          packageInputById.set(packageId, input);
+          packageIdByName.set(packageName, packageId);
+        }
+
+        const previousRunId = workspaceDb!.getLatestCompletedRunId();
+        if (!previousRunId) {
+          return;
+        }
+        const previousMetas =
+          workspaceDb!.getPackageArtifactMetas(previousRunId);
+        // Only names that are actual workspace packages can invalidate a
+        // skip. A shared scope is not enough: mattermost's root imports
+        // @mattermost/compass-* packages that live outside the workspace.
+        const isWorkspaceName = (name: string) => packageIdByName.has(name);
+
+        const evaluated = new Map<string, PackageArtifactPayload | null>();
+        const evaluating = new Set<string>();
+        // A package's imports resolve against its dependencies' exports, and
+        // a dependency can re-export another package's symbols. Reusing a
+        // package therefore requires every transitive dependency to be
+        // reusable too, not just its direct imports. Cycles are not reused
+        // (safe, and no workspace measured here has one).
+        const evaluate = (
+          packageId: string,
+        ): PackageArtifactPayload | undefined => {
+          if (evaluated.has(packageId)) {
+            return evaluated.get(packageId) ?? undefined;
+          }
+          const input = packageInputById.get(packageId);
+          const meta = previousMetas.get(packageId);
+          if (!input || !meta || meta.digest !== input.digest) {
+            evaluated.set(packageId, null);
+            return undefined;
+          }
+          if (evaluating.has(packageId)) {
+            return undefined;
+          }
+          evaluating.add(packageId);
+          try {
+            for (const depName of meta.deps) {
+              const depId = packageIdByName.get(depName);
+              if (!depId || !evaluate(depId)) {
+                evaluated.set(packageId, null);
+                return undefined;
+              }
+            }
+            const artifact = workspaceDb!.getPackageArtifact(
+              previousRunId,
+              packageId,
+            );
+            if (
+              !artifact ||
+              artifact.digest !== input.digest ||
+              !isPackageArtifactPayload(artifact.payload) ||
+              artifact.payload.packageId !== packageId
+            ) {
+              evaluated.set(packageId, null);
+              return undefined;
+            }
+            const handoffDeps = getWorkspaceImportNames(
+              artifact.payload.handoff,
+              isWorkspaceName,
+            );
+            if (
+              handoffDeps.length !== meta.deps.length ||
+              handoffDeps.some((name, index) => name !== meta.deps[index])
+            ) {
+              evaluated.set(packageId, null);
+              return undefined;
+            }
+            evaluated.set(packageId, artifact.payload);
+            return artifact.payload;
+          } finally {
+            evaluating.delete(packageId);
+          }
+        };
+        for (const packageId of packageInputById.keys()) {
+          const payload = evaluate(packageId);
+          if (payload) {
+            reusablePackages.set(packageId, payload);
+          }
+        }
+      });
+    }
+
+    withPhase(this.onPhase, "workspaceRunBegin", () => {
+      workspaceDb?.beginWorkspaceRun({
+        id: runId,
+        root_dir: rootDir,
+        status: "running",
+        started_at: new Date().toISOString(),
+      });
     });
 
     try {
+      // Consume one summary into the workspace DB. Every statement is
+      // synchronous, so concurrent package callbacks cannot interleave inside
+      // this transaction. One transaction per package keeps the row order
+      // identical to a per-insert commit but avoids a WAL commit per row
+      // (~0.55s -> ~0.14s on the 3,931-file fixture).
+      const persistWorkspaceSummary = (
+        summary: WorkspaceSummary,
+        pkg: { path: string; version?: string | undefined },
+        dbPath: string,
+      ) => {
+        const workspacePackage: WorkspacePackageRow = {
+          package_id: summary.packageId,
+          name: summary.packageName,
+          path: pkg.path,
+          db_path: dbPath,
+          version: null,
+        };
+        if (pkg.version) {
+          workspacePackage.version = pkg.version;
+        }
+
+        if (workspaceDb) {
+          workspaceDb.upsertWorkspacePackage(workspacePackage);
+          workspaceDb.clearPackageDependencies(summary.packageId);
+          for (const dep of summary.workspaceHandoff.dependencies) {
+            workspaceDb.insertPackageDependency({
+              package_id: summary.packageId,
+              dependency_name: dep.name,
+              dependency_version: dep.version,
+              is_dev: dep.isDev,
+            });
+          }
+        }
+
+        workspaceDb?.insertPackageRunSummary({
+          id: `${runId}:${summary.packageId}`,
+          workspace_run_id: runId,
+          package_id: summary.packageId,
+          // A skipped package keeps the analysis run whose persisted rows the
+          // artifact was built from; it is still alive (that package DB was
+          // not touched, so no prune ran).
+          analysis_run_id: summary.runId,
+          status:
+            summary.filesFailed > 0 || summary.resolveErrors > 0
+              ? "completed_with_errors"
+              : "completed",
+          files_total: summary.filesTotal,
+          files_succeeded: summary.filesSucceeded,
+          files_failed: summary.filesFailed,
+          resolve_errors: summary.resolveErrors,
+        });
+
+        for (const pkgExport of summary.workspaceHandoff.exports) {
+          workspaceDb?.insertPackageExport({
+            id: `${runId}:${pkgExport.packageId}:${pkgExport.filePath}:${pkgExport.exportName}:${pkgExport.exportType}`,
+            run_id: runId,
+            package_id: pkgExport.packageId,
+            package_name: pkgExport.packageName,
+            file_path: pkgExport.filePath,
+            export_name: pkgExport.exportName,
+            export_type: pkgExport.exportType,
+            export_kind: pkgExport.exportKind,
+            export_id: pkgExport.exportId,
+            is_default: pkgExport.isDefault,
+          });
+        }
+
+        for (const externalImport of summary.workspaceHandoff.externalImports) {
+          workspaceDb?.insertDeferredExternalImport({
+            id: `${runId}:${externalImport.packageId}:${externalImport.filePath}:${externalImport.localName}:${externalImport.sourceModule}`,
+            run_id: runId,
+            package_id: externalImport.packageId,
+            package_name: externalImport.packageName,
+            file_path: externalImport.filePath,
+            source_module: externalImport.sourceModule,
+            source_package_name: externalImport.sourcePackageName,
+            source_subpath: externalImport.sourceSubpath,
+            local_name: externalImport.localName,
+            imported_name: externalImport.importedName,
+            import_type: externalImport.importType,
+            import_kind: externalImport.importKind,
+          });
+        }
+      };
+
       await withPhaseAsync(this.onPhase, "packages", async () => {
         await runWithConcurrency(packages, packageConcurrency, async (pkg) => {
-          const packageJson = new PackageJson(pkg.path);
           const dbPath = getPackageDbPath(packageDbDir, pkg.path);
-          const sqlite = persist ? new SqliteDB(dbPath) : undefined;
+          const input = skipEligible ? packageInputs.get(pkg.path) : undefined;
+          const reusable = input
+            ? reusablePackages.get(input.packageId)
+            : undefined;
+          if (skipEnabled && reusable) {
+            const summary: WorkspaceSummary = {
+              packageId: reusable.packageId,
+              packageName: reusable.packageName,
+              runId: reusable.analysisRunId,
+              srcDir: pkg.path,
+              dbPath,
+              filesTotal: reusable.filesTotal,
+              filesSucceeded: reusable.filesSucceeded,
+              filesFailed: reusable.filesFailed,
+              resolveErrors: reusable.resolveErrors,
+              graph: {
+                src: pkg.path,
+                edges: reusable.localEdges,
+                resolve: reusable.localResolve,
+                files: undefined,
+              },
+              workspaceHandoff: reusable.handoff,
+            };
+            summaries.push(summary);
+            packageDirById.set(summary.packageId, pkg.path);
+            packageByName.set(summary.packageName, {
+              packageId: summary.packageId,
+              handoff: summary.workspaceHandoff,
+              srcDir: pkg.path,
+              rehydrated: false,
+              artifactStream: reusable.stream,
+            });
+            withPhase(this.onPhase, "workspaceDb", () => {
+              if (!workspaceDb) {
+                return;
+              }
+              workspaceDb.transaction(() => {
+                persistWorkspaceSummary(summary, pkg, dbPath);
+              });
+            });
+            return;
+          }
+
+          const packageJson = new PackageJson(pkg.path);
+          const sqlite = persist
+            ? withPhase(
+                this.onPhase,
+                "packageDbOpen",
+                () => new SqliteDB(dbPath),
+              )
+            : undefined;
           try {
-            const extraIgnores = pkg.path === rootDir ? subPackageDirs : [];
+            // The digest probe already globbed this package; reuse its file
+            // list so the warm path does not stat every file twice.
+            const files =
+              input?.files ??
+              withPhase(this.onPhase, "getFiles", () =>
+                getFiles(pkg.path, [
+                  ...(this.options.ignorePatterns || []),
+                  ...(pkg.path === rootDir ? subPackageDirs : []),
+                ]),
+              );
             const master = new PackageMaster({
               srcDir: pkg.path,
               viteConfigPath: getViteConfig(pkg.path),
-              files: getFiles(pkg.path, [
-                ...(this.options.ignorePatterns || []),
-                ...extraIgnores,
-              ]),
+              files,
               packageJson,
               cacheData: undefined,
               sqlite,
@@ -1250,11 +1730,29 @@ export class CentralMaster {
               graphOutput: this.options.graphOutput,
               pretty: this.options.pretty,
             });
-            const summary = await master.analyzePackage();
-            summaries.push({
-              ...summary,
+            const summary: WorkspaceSummary = {
+              ...(await master.analyzePackage()),
               dbPath,
-            });
+            };
+            // A warm rehydration analyzes no files, so the package DB keeps
+            // the previous run's local resolve tasks and file counters but
+            // this run would report zero. Carry them forward so a skipped
+            // package (which replays the artifact) and a full one agree, and
+            // so warm summaries keep the error state of the analysis they
+            // rehydrated.
+            if (
+              skipEligible &&
+              input &&
+              reusable &&
+              summary.filesSucceeded === 0
+            ) {
+              summary.filesTotal = reusable.filesTotal;
+              summary.filesSucceeded = reusable.filesSucceeded;
+              summary.filesFailed = reusable.filesFailed;
+              summary.resolveErrors = reusable.resolveErrors;
+              summary.graph.resolve = reusable.localResolve;
+            }
+            summaries.push(summary);
             packageDirById.set(summary.packageId, pkg.path);
             const binding = {
               packageId: summary.packageId,
@@ -1264,96 +1762,14 @@ export class CentralMaster {
             };
             packageByName.set(summary.packageName, binding);
 
-            // Consume the summary for the workspace DB right here, inside the
-            // concurrency callback: every statement below is synchronous, so
-            // concurrent callbacks cannot interleave inside the transaction.
-            // This lets the serialized file graph be dropped immediately after
-            // persist instead of holding all packages' graphs until a
-            // sequential workspaceDb phase ran (the previous order).
-            //
-            // One transaction per package: the whole workspace writes ~27k
-            // rows, and an implicit transaction per insert commits to the WAL
-            // each time. Batching them keeps the row order identical (the
-            // callback is synchronous) and cut this phase from ~0.55s to
-            // ~0.14s on the 3,931-file fixture.
-            const persistWorkspaceSummary = () => {
-              const workspacePackage: WorkspacePackageRow = {
-                package_id: summary.packageId,
-                name: summary.packageName,
-                path: pkg.path,
-                db_path: dbPath,
-                version: null,
-              };
-              if (pkg.version) {
-                workspacePackage.version = pkg.version;
-              }
-
-              if (workspaceDb) {
-                workspaceDb.upsertWorkspacePackage(workspacePackage);
-                workspaceDb.clearPackageDependencies(summary.packageId);
-                for (const dep of summary.workspaceHandoff.dependencies) {
-                  workspaceDb.insertPackageDependency({
-                    package_id: summary.packageId,
-                    dependency_name: dep.name,
-                    dependency_version: dep.version,
-                    is_dev: dep.isDev,
-                  });
-                }
-              }
-
-              workspaceDb?.insertPackageRunSummary({
-                id: `${runId}:${summary.packageId}`,
-                workspace_run_id: runId,
-                package_id: summary.packageId,
-                analysis_run_id: summary.runId,
-                status:
-                  summary.filesFailed > 0 || summary.resolveErrors > 0
-                    ? "completed_with_errors"
-                    : "completed",
-                files_total: summary.filesTotal,
-                files_succeeded: summary.filesSucceeded,
-                files_failed: summary.filesFailed,
-                resolve_errors: summary.resolveErrors,
-              });
-
-              for (const pkgExport of summary.workspaceHandoff.exports) {
-                workspaceDb?.insertPackageExport({
-                  id: `${runId}:${pkgExport.packageId}:${pkgExport.filePath}:${pkgExport.exportName}:${pkgExport.exportType}`,
-                  run_id: runId,
-                  package_id: pkgExport.packageId,
-                  package_name: pkgExport.packageName,
-                  file_path: pkgExport.filePath,
-                  export_name: pkgExport.exportName,
-                  export_type: pkgExport.exportType,
-                  export_kind: pkgExport.exportKind,
-                  export_id: pkgExport.exportId,
-                  is_default: pkgExport.isDefault,
-                });
-              }
-
-              for (const externalImport of summary.workspaceHandoff.externalImports) {
-                workspaceDb?.insertDeferredExternalImport({
-                  id: `${runId}:${externalImport.packageId}:${externalImport.filePath}:${externalImport.localName}:${externalImport.sourceModule}`,
-                  run_id: runId,
-                  package_id: externalImport.packageId,
-                  package_name: externalImport.packageName,
-                  file_path: externalImport.filePath,
-                  source_module: externalImport.sourceModule,
-                  source_package_name: externalImport.sourcePackageName,
-                  source_subpath: externalImport.sourceSubpath,
-                  local_name: externalImport.localName,
-                  imported_name: externalImport.importedName,
-                  import_type: externalImport.importType,
-                  import_kind: externalImport.importKind,
-                });
-              }
-            };
             withPhase(this.onPhase, "workspaceDb", () => {
               if (!workspaceDb) {
                 return;
               }
               // A failed statement aborts (and rolls back) the whole batch.
-              workspaceDb.transaction(persistWorkspaceSummary);
+              workspaceDb.transaction(() => {
+                persistWorkspaceSummary(summary, pkg, dbPath);
+              });
             });
 
             // Drop-as-consumed: the per-package sqlite (schema v9 file_blobs)
@@ -1388,8 +1804,6 @@ export class CentralMaster {
         edges: [],
         resolve: [],
       };
-      const isTest = process.env.MODE === "test";
-
       // Output mode (resolved before the packages phase, see above).
       const outFile = this.options.outFile;
       let mergedFileCount = 0;
@@ -1443,7 +1857,11 @@ export class CentralMaster {
           const canReadPersisted =
             persist && Boolean(summary.dbPath) && fs.existsSync(summary.dbPath);
           if (canReadPersisted && summary.dbPath) {
-            const readDb = new SqliteDB(summary.dbPath, { readonly: true });
+            const readDb = withPhase(
+              this.onPhase,
+              "packageDbReadOpen",
+              () => new SqliteDB(summary.dbPath!, { readonly: true }),
+            );
             const filePaths = readDb.getPackageFilePaths();
             const remapContext = createPackageGraphRemapContext();
             pkg.remapContext = remapContext;
@@ -1651,6 +2069,14 @@ export class CentralMaster {
       const existingEdgeKeys = new Set(
         merged.edges.map((edge) => edgeKey(edge)),
       );
+      // Per-package stream contribution of THIS run. Written to
+      // package_run_artifacts below so the next run can replay a package
+      // whose digest and dependency digests are unchanged.
+      const streamArtifactsByPackage = new Map<
+        string,
+        PackageStreamArtifact
+      >();
+      let skippedFileCount = 0;
 
       // Fused streaming merge + cross-package resolve: one pass per package.
       // Each file is read from its per-package sqlite exactly once (plan rule
@@ -1659,14 +2085,23 @@ export class CentralMaster {
       // harvested for cross-package usage edges, appended to the output, and
       // dropped. After this pass at most one package's file set was ever held
       // (test mode) or, in production, one file at a time.
+      const workspaceOnPhase = this.onPhase;
       const streamPackageFiles = function* (
         summary: WorkspaceSummary,
         pkg: NonNullable<ReturnType<typeof packageByName.get>>,
+        onPhase: PhaseCallback | undefined,
       ): Generator<{ path: string; file: ComponentFile }> {
         const remapContext = pkg.remapContext;
         if (!remapContext) {
           return;
         }
+        const streamArtifact: PackageStreamArtifact = {
+          usageEdges: [],
+          typeResolve: [],
+          typeErrors: [],
+          fileCount: 0,
+        };
+        streamArtifactsByPackage.set(summary.packageId, streamArtifact);
         const owner = {
           packageId: summary.packageId,
           packageName: summary.packageName,
@@ -1732,7 +2167,7 @@ export class CentralMaster {
                 relation_kind: "import",
                 message,
               });
-              merged.resolve.push({
+              const typeTask: ComponentDBResolve = {
                 type: "crossPackageImport",
                 fileName: mergedFile.path,
                 source: sourceModule,
@@ -1741,7 +2176,15 @@ export class CentralMaster {
                 importType: "type",
                 importKind: "type",
                 message,
+              };
+              streamArtifact.typeResolve.push(typeTask);
+              streamArtifact.typeErrors.push({
+                file_path: mergedFile.path,
+                source_name: exportName,
+                source_module: sourceModule,
+                message,
               });
+              merged.resolve.push(typeTask);
               crossPackageErrorsByPackage.set(
                 owner.packageId,
                 (crossPackageErrorsByPackage.get(owner.packageId) || 0) + 1,
@@ -1765,6 +2208,9 @@ export class CentralMaster {
               from: remapContext.globalIdMap.get(edge.from) || edge.from,
               to: remapContext.globalIdMap.get(edge.to) || edge.to,
             };
+            // Store pre-dedupe: replay applies the same first-package-wins
+            // dedupe against whatever the other packages emit this run.
+            streamArtifact.usageEdges.push(canonicalEdge);
 
             const key = edgeKey(canonicalEdge);
             if (!existingEdgeKeys.has(key)) {
@@ -1780,6 +2226,7 @@ export class CentralMaster {
           // Test mode: files were parsed from the package's blobs exactly
           // once while building the remap context; consume and release them.
           for (const file of pkg.parsedFiles) {
+            streamArtifact.fileCount++;
             yield processFile(file);
           }
           pkg.parsedFiles = undefined;
@@ -1789,7 +2236,11 @@ export class CentralMaster {
         if (pkg.rehydrated && summary.dbPath && pkg.filePaths) {
           // Production: stream the package's lossless blobs one at a time
           // through a short-lived read-only handle.
-          const readDb = new SqliteDB(summary.dbPath, { readonly: true });
+          const readDb = withPhase(
+            onPhase,
+            "packageDbReadOpen",
+            () => new SqliteDB(summary.dbPath!, { readonly: true }),
+          );
           try {
             for (const filePath of pkg.filePaths) {
               let file: ComponentFile | undefined;
@@ -1807,6 +2258,7 @@ export class CentralMaster {
                 );
                 continue;
               }
+              streamArtifact.fileCount++;
               yield processFile(file);
             }
           } finally {
@@ -1824,14 +2276,51 @@ export class CentralMaster {
           for (const filePath of pkg.filePaths) {
             const file = retainedFiles[filePath];
             if (file) {
+              streamArtifact.fileCount++;
               yield processFile(file);
             }
           }
           return;
         }
         for (const file of Object.values(retainedFiles)) {
+          streamArtifact.fileCount++;
           yield processFile(file);
         }
+      };
+
+      // Replays a skipped package's recorded contribution: usage edges
+      // through the same merge-level dedupe, type errors as workspace rows,
+      // and the type resolve tasks in their original order.
+      const replayStreamArtifact = (
+        summary: WorkspaceSummary,
+        artifact: PackageStreamArtifact,
+      ) => {
+        for (const edge of artifact.usageEdges) {
+          const key = edgeKey(edge);
+          if (!existingEdgeKeys.has(key)) {
+            existingEdgeKeys.add(key);
+            merged.edges.push(edge);
+          }
+        }
+        for (const error of artifact.typeErrors) {
+          workspaceDb?.insertCrossPackageResolveError({
+            id: `${runId}:${summary.packageId}:${error.file_path}:${error.source_name}:${error.source_module}:type`,
+            run_id: runId,
+            from_package_id: summary.packageId,
+            file_path: error.file_path,
+            source_name: error.source_name,
+            source_module: error.source_module,
+            relation_kind: "import",
+            message: error.message,
+          });
+          crossPackageErrorsByPackage.set(
+            summary.packageId,
+            (crossPackageErrorsByPackage.get(summary.packageId) || 0) + 1,
+          );
+          totalCrossPackageErrors++;
+        }
+        merged.resolve.push(...artifact.typeResolve);
+        skippedFileCount += artifact.fileCount;
       };
 
       const mergedFileEntries = function* (): Generator<{
@@ -1840,9 +2329,14 @@ export class CentralMaster {
       }> {
         for (const summary of summaries) {
           const pkg = packageByName.get(summary.packageName);
-          if (pkg) {
-            yield* streamPackageFiles(summary, pkg);
+          if (!pkg) {
+            continue;
           }
+          if (pkg.artifactStream) {
+            replayStreamArtifact(summary, pkg.artifactStream);
+            continue;
+          }
+          yield* streamPackageFiles(summary, pkg, workspaceOnPhase);
         }
       };
 
@@ -1871,25 +2365,74 @@ export class CentralMaster {
           mergedFileCount++;
         }
       }
+      mergedFileCount += skippedFileCount;
 
-      for (const summary of summaries) {
-        const summaryId = `${runId}:${summary.packageId}`;
-        const hasErrors =
-          summary.filesFailed > 0 ||
-          summary.resolveErrors > 0 ||
-          (crossPackageErrorsByPackage.get(summary.packageId) || 0) > 0;
-        workspaceDb?.updatePackageRunSummaryStatus(
-          summaryId,
-          hasErrors ? "completed_with_errors" : "completed",
-        );
+      // Persist the next run's skip inputs. Only sqlite output can reuse
+      // them (memory/file always rehydrate), so this table is written only
+      // when skipping is active. Rows cascade with their run, so KEEP_RUNS
+      // pruning removes a digest together with the data it describes.
+      if (skipEligible) {
+        withPhase(this.onPhase, "workspaceArtifacts", () => {
+          const isWorkspaceName = (name: string) =>
+            packageIdByName.has(name);
+          for (const summary of summaries) {
+            const pkg = packageByName.get(summary.packageName);
+            const input = packageInputById.get(summary.packageId);
+            const stream =
+              pkg?.artifactStream ??
+              streamArtifactsByPackage.get(summary.packageId);
+            if (!pkg || !input || !stream) {
+              continue;
+            }
+            const payload: PackageArtifactPayload = {
+              packageId: summary.packageId,
+              packageName: summary.packageName,
+              analysisRunId: summary.runId,
+              filesTotal: summary.filesTotal,
+              filesSucceeded: summary.filesSucceeded,
+              filesFailed: summary.filesFailed,
+              resolveErrors: summary.resolveErrors,
+              handoff: summary.workspaceHandoff,
+              localEdges: summary.graph.edges,
+              localResolve: summary.graph.resolve,
+              stream,
+            };
+            workspaceDb!.upsertPackageArtifact({
+              id: `${runId}:${summary.packageId}`,
+              workspace_run_id: runId,
+              package_id: summary.packageId,
+              digest: input.digest,
+              deps_json: JSON.stringify(
+                getWorkspaceImportNames(summary.workspaceHandoff, isWorkspaceName),
+              ),
+              payload_json: JSON.stringify(payload),
+            });
+          }
+        });
       }
 
-      workspaceDb?.finishWorkspaceRun(
-        runId,
-        totalCrossPackageErrors > 0 || totalPackageErrors > 0
-          ? "completed_with_errors"
-          : "completed",
-      );
+      withPhase(this.onPhase, "workspaceSummaryStatus", () => {
+        for (const summary of summaries) {
+          const summaryId = `${runId}:${summary.packageId}`;
+          const hasErrors =
+            summary.filesFailed > 0 ||
+            summary.resolveErrors > 0 ||
+            (crossPackageErrorsByPackage.get(summary.packageId) || 0) > 0;
+          workspaceDb?.updatePackageRunSummaryStatus(
+            summaryId,
+            hasErrors ? "completed_with_errors" : "completed",
+          );
+        }
+      });
+
+      withPhase(this.onPhase, "workspaceRunFinish", () => {
+        workspaceDb?.finishWorkspaceRun(
+          runId,
+          totalCrossPackageErrors > 0 || totalPackageErrors > 0
+            ? "completed_with_errors"
+            : "completed",
+        );
+      });
       this.onPhase?.(
         "crossPackageResolve",
         performance.now() - crossPackageResolveStart,

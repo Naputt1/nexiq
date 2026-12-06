@@ -10,6 +10,17 @@ import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
  */
 const KEEP_RUNS = 2;
 
+function safeJsonArray(value: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 export class WorkspaceSqliteDB extends BaseSqliteDB {
   constructor(dbPath: string, options: { readonly?: boolean } = {}) {
     if (!options.readonly) {
@@ -57,10 +68,11 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 4;
+    const targetVersion = 6;
 
     if (currentVersion < targetVersion) {
       this.db.exec(`
+        DROP TABLE IF EXISTS package_run_artifacts;
         DROP TABLE IF EXISTS workspace_package_dependencies;
         DROP TABLE IF EXISTS package_dependencies;
         DROP TABLE IF EXISTS cross_package_resolve_errors;
@@ -153,6 +165,21 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
         PRIMARY KEY (run_id, from_package_id, to_package_id, relation_kind, source_file_path, source_symbol)
       );
 
+      -- Per-package inputs (digest) and the exact merge contribution of a
+      -- completed sqlite-output run. The next run can replay a package whose
+      -- digest and dependency digests are unchanged instead of rehydrating
+      -- its files. Rows live exactly as long as their run (FK cascade), so
+      -- KEEP_RUNS pruning cannot leave a digest pointing at pruned data.
+      CREATE TABLE IF NOT EXISTS package_run_artifacts (
+        id TEXT PRIMARY KEY,
+        workspace_run_id TEXT NOT NULL,
+        package_id TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        deps_json TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        FOREIGN KEY (workspace_run_id) REFERENCES workspace_runs (id) ON DELETE CASCADE
+      );
+
       CREATE TABLE IF NOT EXISTS cross_package_resolve_errors (
         id TEXT PRIMARY KEY,
         run_id TEXT NOT NULL,
@@ -171,6 +198,13 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_deferred_external_imports_package ON deferred_external_imports (package_id, source_package_name);
       CREATE INDEX IF NOT EXISTS idx_package_relations_run ON package_relations (run_id, from_package_id, to_package_id);
       CREATE INDEX IF NOT EXISTS idx_workspace_package_dependencies_package ON workspace_package_dependencies (package_id);
+      -- beginWorkspaceRun prunes old runs with DELETE ... WHERE run_id = ?
+      -- on every child table. These three had no run_id index, so each prune
+      -- was a full scan (~27k rows) while holding the write lock.
+      CREATE INDEX IF NOT EXISTS idx_package_export_index_run ON package_export_index (run_id);
+      CREATE INDEX IF NOT EXISTS idx_deferred_external_imports_run ON deferred_external_imports (run_id);
+      CREATE INDEX IF NOT EXISTS idx_cross_package_resolve_errors_run ON cross_package_resolve_errors (run_id);
+      CREATE INDEX IF NOT EXISTS idx_package_run_artifacts_run ON package_run_artifacts (workspace_run_id, package_id);
     `);
   }
 
@@ -237,6 +271,83 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
         "UPDATE workspace_runs SET status = ?, finished_at = ? WHERE id = ?",
       )
       .run(status, new Date().toISOString(), id);
+  }
+
+  /** Latest completed run, read before the new run is inserted. */
+  public getLatestCompletedRunId(): string | null {
+    const row = this.db
+      .prepare(
+        "SELECT id FROM workspace_runs WHERE status IN ('completed', 'completed_with_errors') ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      )
+      .get() as { id: string } | undefined;
+    return row?.id ?? null;
+  }
+
+  /**
+   * Digest/dependency state for every package of a run. Used to decide the
+   * next run's skips before any package is rehydrated.
+   */
+  public getPackageArtifactMetas(
+    runId: string,
+  ): Map<string, { digest: string; deps: string[] }> {
+    const rows = this.db
+      .prepare(
+        "SELECT package_id, digest, deps_json FROM package_run_artifacts WHERE workspace_run_id = ?",
+      )
+      .all(runId) as {
+      package_id: string;
+      digest: string;
+      deps_json: string;
+    }[];
+    const metas = new Map<string, { digest: string; deps: string[] }>();
+    for (const row of rows) {
+      metas.set(row.package_id, {
+        digest: row.digest,
+        deps: safeJsonArray(row.deps_json),
+      });
+    }
+    return metas;
+  }
+
+  public getPackageArtifact(
+    runId: string,
+    packageId: string,
+  ): { digest: string; deps: string[]; payload: unknown } | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT digest, deps_json, payload_json FROM package_run_artifacts WHERE workspace_run_id = ? AND package_id = ?",
+      )
+      .get(runId, packageId) as
+      | { digest: string; deps_json: string; payload_json: string }
+      | undefined;
+    if (!row) return undefined;
+    try {
+      return {
+        digest: row.digest,
+        deps: safeJsonArray(row.deps_json),
+        payload: JSON.parse(row.payload_json) as unknown,
+      };
+    } catch {
+      // Corrupt artifact: treat the package as changed and rebuild it.
+      return undefined;
+    }
+  }
+
+  public upsertPackageArtifact(data: {
+    id: string;
+    workspace_run_id: string;
+    package_id: string;
+    digest: string;
+    deps_json: string;
+    payload_json: string;
+  }) {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO package_run_artifacts
+         (id, workspace_run_id, package_id, digest, deps_json, payload_json)
+         VALUES (@id, @workspace_run_id, @package_id, @digest, @deps_json, @payload_json)`,
+      )
+      .run(data);
   }
 
   public upsertWorkspacePackage(data: {
