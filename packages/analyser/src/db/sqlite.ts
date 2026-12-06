@@ -180,14 +180,15 @@ export class SqliteDB extends BaseSqliteDB {
   private insertRenderStmt!: Database.Statement;
   private insertExportStmt!: Database.Statement;
   private insertFileStmt!: Database.Statement;
+  private selectFileIdStmt!: Database.Statement;
   private deleteRelationsByScopeStmt!: Database.Statement;
   private deleteRelationsByFileStmt!: Database.Statement;
   private deleteExportsStmt!: Database.Statement;
   private deleteRendersStmt!: Database.Statement;
   private deleteSymbolsStmt!: Database.Statement;
   private deleteScopesStmt!: Database.Statement;
-  private insertParentRelationStmt!: Database.Statement;
   private insertRelationStmt!: Database.Statement;
+  private upsertEdgeStmt!: Database.Statement;
 
   private insertFileRunStatusStmt!: Database.Statement;
   private insertFileBlobStmt!: Database.Statement;
@@ -227,9 +228,18 @@ export class SqliteDB extends BaseSqliteDB {
     `);
 
     this.insertFileStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO files (path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point)
+      INSERT INTO files (path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point)
       VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(path) DO UPDATE SET
+        package_id = excluded.package_id,
+        hash = excluded.hash,
+        fingerprint = excluded.fingerprint,
+        default_export = excluded.default_export,
+        star_exports_json = excluded.star_exports_json,
+        entry_point = excluded.entry_point
     `);
+
+    this.selectFileIdStmt = this.db.prepare("SELECT id FROM files WHERE path = ?");
 
     this.deleteRelationsByScopeStmt = this.db.prepare(
       "DELETE FROM relations WHERE from_id IN (SELECT e.id FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ?)",
@@ -255,13 +265,16 @@ export class SqliteDB extends BaseSqliteDB {
       "DELETE FROM scopes WHERE file_id = ?",
     );
 
-    this.insertParentRelationStmt = this.db.prepare(
-      "INSERT OR REPLACE INTO relations (file_id, from_id, to_id, kind) VALUES (?, ?, ?, ?)",
-    );
-
     this.insertRelationStmt = this.db.prepare(
       "INSERT OR REPLACE INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
+
+    this.upsertEdgeStmt = this.db.prepare(`
+      INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json)
+      VALUES (NULL, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(from_id, to_id, kind, line, column) DO UPDATE SET
+        data_json = COALESCE(excluded.data_json, relations.data_json)
+    `);
 
     this.insertFileRunStatusStmt = this.db.prepare(`
       INSERT OR REPLACE INTO file_run_status
@@ -308,7 +321,7 @@ export class SqliteDB extends BaseSqliteDB {
     }
 
     // 1. Insert/Update file
-    const info = this.insertFileStmt.run(
+    this.insertFileStmt.run(
       file.path,
       file.package_id || null,
       file.hash,
@@ -318,7 +331,7 @@ export class SqliteDB extends BaseSqliteDB {
       file.entryPoint ? JSON.stringify(file.entryPoint) : null,
     );
 
-    const fileId = info.lastInsertRowid as number;
+    const fileId = (this.selectFileIdStmt.get(file.path) as { id: number }).id;
 
     // Purge stale relations for this file before persisting fresh ones,
     // so relations removed from the current source aren't resurrected.
@@ -395,9 +408,10 @@ export class SqliteDB extends BaseSqliteDB {
     };
     const currentVersion = versionRow.user_version;
     // v11 stores exports.export_kind so the row fallback no longer has to force
-    // "value". Package DBs are rebuildable caches: an older DB is dropped and
-    // the package is re-analyzed once.
-    const targetVersion = 11;
+    // "value". v12 fixes relations file_id/data_json corruption and NULL-in-PK
+    // duplicate rows. Package DBs are rebuildable caches: an older DB is
+    // dropped and the package is re-analyzed once.
+    const targetVersion = 12;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -1077,11 +1091,38 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   private loadUsageRelations(fileId: number): RelationRow[] {
-    return this.db
+    // Parent-child edges are emitted as a denormalized view of the var tree:
+    // the analyser's own `file.relations` never contains them (scope nesting is
+    // rebuilt from `entities.scope_id` + `scopes.parent_id`). Only rows that the
+    // scope graph cannot explain are real, explicitly persisted relations, so
+    // skip the derived ones while restoring everything else.
+    const rows = this.db
       .prepare(
-        "SELECT * FROM relations WHERE file_id = ? AND kind <> 'parent-child' ORDER BY rowid",
+        `WITH RECURSIVE scope_owner(scope_id, owner_id) AS (
+           SELECT id, entity_id FROM scopes
+             WHERE file_id = ? AND entity_id IS NOT NULL
+           UNION
+           SELECT s.id, so.owner_id
+             FROM scopes s JOIN scope_owner so ON s.parent_id = so.scope_id
+         )
+         SELECT rel.* FROM relations rel
+         WHERE rel.file_id = ?
+           AND (
+             rel.kind <> 'parent-child'
+             OR NOT EXISTS (
+               SELECT 1 FROM entities e
+               JOIN scope_owner so ON so.scope_id = e.scope_id
+               WHERE e.id = rel.to_id AND so.owner_id = rel.from_id
+             )
+           )
+         ORDER BY rel.rowid`,
       )
-      .all(fileId) as RelationRow[];
+      .all(fileId, fileId) as RelationRow[];
+    return rows.map((rel) => ({
+      ...rel,
+      line: rel.line === 0 ? null : rel.line,
+      column: rel.column === -1 ? null : rel.column,
+    }));
   }
 
   public getFileErrorsForRun(runId: string, filePath?: string) {
@@ -1294,8 +1335,8 @@ export class SqliteDB extends BaseSqliteDB {
         rel.from_id,
         rel.to_id,
         rel.kind,
-        rel.line ?? null,
-        rel.column ?? null,
+        rel.line ?? 0,
+        rel.column ?? -1,
         rel.data_json ?? null,
       );
     }
@@ -1538,13 +1579,12 @@ export class SqliteDB extends BaseSqliteDB {
     const transaction = this.db.transaction(
       (edgeList: DataEdge[]) => {
         for (const edge of edgeList) {
-          this.insertRelationStmt.run(
-            null,
+          this.upsertEdgeStmt.run(
             edge.from,
             edge.to,
             edge.label,
             edge.line ?? 0,
-            edge.column ?? 0,
+            edge.column ?? -1,
             null,
           );
         }

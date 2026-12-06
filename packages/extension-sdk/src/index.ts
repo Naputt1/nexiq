@@ -762,7 +762,7 @@ export function getTaskData(context: TaskContext): DatabaseData {
             `SELECT 
               '${pkgPrefix}' || from_id as from_id,
               '${pkgPrefix}' || to_id as to_id,
-              kind, line, "column", data_json
+              kind, NULLIF(line, 0) AS line, NULLIF("column", -1) AS "column", data_json
             FROM relations`,
           )
           .all() as RelationRow[];
@@ -833,7 +833,14 @@ export function getTaskData(context: TaskContext): DatabaseData {
     exports: hasExports
       ? (db.prepare("SELECT * FROM exports").all() as ExportRow[])
       : [],
-    relations: db.prepare("SELECT * FROM relations").all() as RelationRow[],
+    relations: db
+      .prepare(
+        `SELECT file_id, from_id, to_id, kind,
+                NULLIF(line, 0) AS line, NULLIF("column", -1) AS "column",
+                data_json
+         FROM relations`,
+      )
+      .all() as RelationRow[],
     routes: hasRoutes
       ? (db.prepare("SELECT * FROM routes").all() as RouteRow[])
       : [],
