@@ -20,13 +20,11 @@ import type {
   SymbolRow,
   ScopeRow,
   VariableNamePattern,
-  VarOccurrenceRow,
 } from "@nexiq/shared";
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import type { FileRunStatus } from "../types.ts";
 import {
-  getVarSkeletonKey,
   PersistedVarSkeletons,
   toVarSkeleton,
 } from "./variable/variable.ts";
@@ -38,35 +36,10 @@ function collectVarSkeletons(
   out: PersistedVarSkeletons,
 ): void {
   for (const v of Object.values(vars)) {
-    out.addSkeleton(getVarSkeletonKey(v.id, v.loc), toVarSkeleton(v));
+    out.set(v.id, toVarSkeleton(v));
     const nested = (v as { var?: Record<string, ComponentFileVar> }).var;
     if (nested) collectVarSkeletons(nested, out);
   }
-}
-
-function countVarOccurrences(
-  occurrences: VarOccurrenceRow[],
-): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const row of occurrences) {
-    counts.set(row.var_id, (counts.get(row.var_id) ?? 0) + 1);
-  }
-  return counts;
-}
-
-/**
- * Body scope of a function/class variable occurrence. Shadowed declarations
- * can share a variable id, so duplicates carry the declaration location, the
- * same form Scope.toDBRow writes.
- */
-function bodyScopeId(
-  row: VarOccurrenceRow,
-  node: { loc?: { line: number; column: number } },
-  idCounts: Map<string, number>,
-): string {
-  const base = `scope:block:${row.var_id}`;
-  if ((idCounts.get(row.var_id) ?? 0) < 2 || !node.loc) return base;
-  return `${base}@${node.loc.line}:${node.loc.column}`;
 }
 
 /**
@@ -92,7 +65,6 @@ interface FileVarRows {
   entities: EntityRow[];
   scopes: ScopeRow[];
   renders: RenderRow[];
-  occurrences: VarOccurrenceRow[];
 }
 
 interface CachedVarBackfill {
@@ -216,7 +188,7 @@ export class SqliteDB extends BaseSqliteDB {
   private deleteScopesStmt!: Database.Statement;
   private insertParentRelationStmt!: Database.Statement;
   private insertRelationStmt!: Database.Statement;
-  private insertVarOccurrenceStmt!: Database.Statement;
+
   private insertFileRunStatusStmt!: Database.Statement;
   private insertFileBlobStmt!: Database.Statement;
   private loadFileBlobStmt!: Database.Statement;
@@ -289,10 +261,6 @@ export class SqliteDB extends BaseSqliteDB {
 
     this.insertRelationStmt = this.db.prepare(
       "INSERT OR REPLACE INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
-    );
-
-    this.insertVarOccurrenceStmt = this.db.prepare(
-      "INSERT OR REPLACE INTO var_occurrences (file_id, scope_id, position, var_id, data_json) VALUES (?, ?, ?, ?, ?)",
     );
 
     this.insertFileRunStatusStmt = this.db.prepare(`
@@ -378,7 +346,6 @@ export class SqliteDB extends BaseSqliteDB {
       renders: new Set(),
       exports: new Set(),
       relations: new Set(),
-      varOccurrences: new Set(),
     };
     file.toDBRow(batch, skeletons);
     this.processBatch(fileId, batch);
@@ -602,20 +569,6 @@ export class SqliteDB extends BaseSqliteDB {
         kind TEXT NOT NULL, -- 'module', 'block'
         entity_id TEXT, -- the entity that owns this scope (if kind is 'block')
         data_json TEXT, -- e.g. return variable info
-        FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE
-      );
-
-      -- Entity rows are keyed by variable id, but the analyser can hold two
-      -- distinct shadowing variables with the same deterministic id in
-      -- different scopes. One occurrence row per variable per scope, in
-      -- declaration order, is the lossless source the var tree is rebuilt from.
-      CREATE TABLE IF NOT EXISTS var_occurrences (
-        file_id INTEGER NOT NULL,
-        scope_id TEXT NOT NULL,
-        position INTEGER NOT NULL,
-        var_id TEXT NOT NULL,
-        data_json TEXT NOT NULL,
-        PRIMARY KEY (file_id, scope_id, position),
         FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE
       );
 
@@ -866,7 +819,7 @@ export class SqliteDB extends BaseSqliteDB {
       const rowsFor = (id: number): FileVarRows => {
         let rows = byFile.get(id);
         if (!rows) {
-          rows = { entities: [], scopes: [], renders: [], occurrences: [] };
+          rows = { entities: [], scopes: [], renders: [] };
           byFile.set(id, rows);
         }
         return rows;
@@ -894,13 +847,6 @@ export class SqliteDB extends BaseSqliteDB {
         .all() as RenderRow[];
       for (const row of renders) rowsFor(row.file_id).renders.push(row);
 
-      const occurrences = this.db
-        .prepare(
-          "SELECT file_id, scope_id, position, var_id, data_json FROM var_occurrences ORDER BY file_id, scope_id, position",
-        )
-        .all() as VarOccurrenceRow[];
-      for (const row of occurrences) rowsFor(row.file_id).occurrences.push(row);
-
       this.varRowsByFile = byFile;
     }
 
@@ -909,7 +855,6 @@ export class SqliteDB extends BaseSqliteDB {
         entities: [],
         scopes: [],
         renders: [],
-        occurrences: [],
       }
     );
   }
@@ -965,14 +910,6 @@ export class SqliteDB extends BaseSqliteDB {
       .all(fileId) as EntityRow[];
   }
 
-  private loadVarOccurrences(fileId: number): VarOccurrenceRow[] {
-    return this.db
-      .prepare(
-        "SELECT file_id, scope_id, position, var_id, data_json FROM var_occurrences WHERE file_id = ? ORDER BY scope_id, position",
-      )
-      .all(fileId) as VarOccurrenceRow[];
-  }
-
   /**
    * Build the serialized `var` record from rows. The scope graph is the
    * canonical nesting source: a variable belongs to the scope named by
@@ -984,37 +921,9 @@ export class SqliteDB extends BaseSqliteDB {
     entities: EntityRow[],
     scopes: ScopeRow[],
     renders?: Map<string, ComponentInfoRender>,
-    occurrences?: VarOccurrenceRow[],
   ): Record<string, ComponentFileVar> {
     const moduleScope = scopes.find((scope) => scope.kind === "module");
     if (!moduleScope) return {};
-
-    if (occurrences && occurrences.length > 0) {
-      const byScope = new Map<string, VarOccurrenceRow[]>();
-      for (const row of occurrences) {
-        const list = byScope.get(row.scope_id);
-        if (list) list.push(row);
-        else byScope.set(row.scope_id, [row]);
-      }
-      const idCounts = countVarOccurrences(occurrences);
-
-      const buildFromOccurrences = (
-        scopeId: string,
-      ): Record<string, ComponentFileVar> => {
-        const vars: Record<string, ComponentFileVar> = {};
-        for (const row of byScope.get(scopeId) ?? []) {
-          const node = this.parseVarSkeleton(row.data_json, renders);
-          if ("var" in node) {
-            (node as { var: Record<string, ComponentFileVar> }).var =
-              buildFromOccurrences(bodyScopeId(row, node, idCounts));
-          }
-          vars[row.var_id] = node;
-        }
-        return vars;
-      };
-
-      return buildFromOccurrences(moduleScope.id);
-    }
 
     const entitiesByScope = this.groupVarEntitiesByScope(entities);
 
@@ -1022,7 +931,7 @@ export class SqliteDB extends BaseSqliteDB {
       const vars: Record<string, ComponentFileVar> = {};
       for (const e of entitiesByScope.get(scopeId) ?? []) {
         const node = this.parseVarEntity(e, renders);
-        if (node.type === "function" || node.kind === "class") {
+        if ("var" in node) {
           (node as { var: Record<string, ComponentFileVar> }).var = build(
             `scope:block:${e.id}`,
           );
@@ -1125,15 +1034,8 @@ export class SqliteDB extends BaseSqliteDB {
   private buildBlockScopesFromRows(
     entities: EntityRow[],
     scopes: ScopeRow[],
-    occurrences: VarOccurrenceRow[],
   ): ComponentFileBlockScope[] {
-    const occurrencesByScope = new Map<string, VarOccurrenceRow[]>();
-    for (const row of occurrences) {
-      const list = occurrencesByScope.get(row.scope_id);
-      if (list) list.push(row);
-      else occurrencesByScope.set(row.scope_id, [row]);
-    }
-    const idCounts = countVarOccurrences(occurrences);
+    const entitiesByScope = this.groupVarEntitiesByScope(entities);
     const blocksByParent = new Map<string, ScopeRow[]>();
     for (const scope of scopes) {
       if (scope.kind !== "block" || !scope.parent_id) continue;
@@ -1145,24 +1047,12 @@ export class SqliteDB extends BaseSqliteDB {
     const out: ComponentFileBlockScope[] = [];
     const walk = (scopeId: string) => {
       // Nested function/class bodies first, in variable insertion order.
-      for (const row of occurrencesByScope.get(scopeId) ?? []) {
-        const node = JSON.parse(row.data_json) as {
-          loc?: { line: number; column: number };
-          var?: unknown;
-        };
-        if ("var" in node) {
-          walk(bodyScopeId(row, node, idCounts));
-        }
+      for (const e of entitiesByScope.get(scopeId) ?? []) {
+        const node = JSON.parse(e.data_json || "{}") as { var?: unknown };
+        if ("var" in node) walk(`scope:block:${e.id}`);
       }
       for (const block of blocksByParent.get(scopeId) ?? []) {
-        let parentId: string | undefined;
-        if (block.parent_ref) {
-          // Function/class body scope ids may carry a location suffix for
-          // shadowed declarations; getBlockScopes uses the bare variable id.
-          parentId = block.parent_ref.startsWith("scope:block:")
-            ? block.parent_ref.split("@")[0]
-            : block.parent_ref;
-        }
+        const parentId = block.parent_ref ?? undefined;
         out.push({
           id: block.id,
           parentId,
@@ -1389,15 +1279,6 @@ export class SqliteDB extends BaseSqliteDB {
     for (const exp of batch.exports) {
       this.insertExport(exp);
     }
-    for (const occurrence of batch.varOccurrences) {
-      this.insertVarOccurrenceStmt.run(
-        fileId,
-        occurrence.scope_id,
-        occurrence.position,
-        occurrence.var_id,
-        occurrence.data_json,
-      );
-    }
     for (const rel of batch.relations) {
       this.insertRelationStmt.run(
         fileId,
@@ -1523,18 +1404,15 @@ export class SqliteDB extends BaseSqliteDB {
             varTree = memo.var;
             blockScopes = memo.blockScopes;
           } else {
-            const occurrences = varRows?.occurrences ?? [];
             const renderMap = this.buildRenderMap(varRows?.renders ?? []);
             varTree = this.buildVarTreeFromRows(
               ensureEntities(),
               ensureScopes(),
               renderMap,
-              occurrences,
             );
             const rebuiltBlockScopes = this.buildBlockScopesFromRows(
               ensureEntities(),
               ensureScopes(),
-              occurrences,
             );
             blockScopes =
               rebuiltBlockScopes.length > 0 ? rebuiltBlockScopes : undefined;
@@ -1593,18 +1471,8 @@ export class SqliteDB extends BaseSqliteDB {
       .all(fileId) as ExportRow[];
 
     const renderMap = this.buildRenderMap(varRows.renders);
-    const occurrences = varRows.occurrences;
-    const varTree = this.buildVarTreeFromRows(
-      entities,
-      scopes,
-      renderMap,
-      occurrences,
-    );
-    const blockScopes = this.buildBlockScopesFromRows(
-      entities,
-      scopes,
-      occurrences,
-    );
+    const varTree = this.buildVarTreeFromRows(entities, scopes, renderMap);
+    const blockScopes = this.buildBlockScopesFromRows(entities, scopes);
 
     const result: ComponentFile = {
       path: fileRow.path,

@@ -774,15 +774,15 @@
           "kind": "component",
           "type": "class",
           "file": "/src/StaticComponents.tsx",
-          "hash": "69b25a5e039d5041",
+          "hash": "a4386832fce2a284",
           "dependencies": {},
           "loc": {
             "line": 9,
             "column": 13
           },
           "var": {
-            "67ab56c21d437e71": {
-              "id": "67ab56c21d437e71",
+            "bc4d8a9de42581f7": {
+              "id": "bc4d8a9de42581f7",
               "name": {
                 "type": "identifier",
                 "name": "Header",
@@ -805,8 +805,8 @@
               "isStatic": true,
               "memberKind": "property"
             },
-            "f7066f914897672a": {
-              "id": "f7066f914897672a",
+            "7bec916c3f1a39ea": {
+              "id": "7bec916c3f1a39ea",
               "name": {
                 "type": "identifier",
                 "name": "Body",
@@ -829,8 +829,8 @@
               "isStatic": true,
               "memberKind": "property"
             },
-            "356f4e007a7b8c08": {
-              "id": "356f4e007a7b8c08",
+            "9cce86429d4a282f": {
+              "id": "9cce86429d4a282f",
               "name": {
                 "type": "identifier",
                 "name": "Footer",
@@ -867,7 +867,7 @@
               "kind": "method",
               "type": "function",
               "file": "/src/StaticComponents.tsx",
-              "hash": "88a127cf7b705308",
+              "hash": "fe6f869db053b25a",
               "declarationKind": "const",
               "dependencies": {},
               "loc": {
@@ -891,7 +891,7 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/StaticComponents.tsx",
-                  "hash": "ed2bbdd9a9fc82fa",
+                  "hash": "e482523217c2f093",
                   "dependencies": {
                     "e838f970512bd026": {
                       "id": "e838f970512bd026",
@@ -938,7 +938,7 @@
                     "children": {
                       "25b93242080d9880": {
                         "id": "25b93242080d9880",
-                        "srcId": "67ab56c21d437e71",
+                        "srcId": "bc4d8a9de42581f7",
                         "instanceId": "25b93242080d9880",
                         "tag": "StaticComponents.Header",
                         "dependencies": [
@@ -981,7 +981,7 @@
                       },
                       "d09de9db795356ce": {
                         "id": "d09de9db795356ce",
-                        "srcId": "f7066f914897672a",
+                        "srcId": "7bec916c3f1a39ea",
                         "instanceId": "d09de9db795356ce",
                         "tag": "StaticComponents.Body",
                         "dependencies": [
@@ -1011,7 +1011,7 @@
                       },
                       "bd2be4b971a64ad2": {
                         "id": "bd2be4b971a64ad2",
-                        "srcId": "356f4e007a7b8c08",
+                        "srcId": "9cce86429d4a282f",
                         "instanceId": "bd2be4b971a64ad2",
                         "tag": "StaticComponents.Footer",
                         "dependencies": [
@@ -1057,14 +1057,14 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/StaticComponents.tsx",
-                  "hash": "9b0083b4cc031ed6",
+                  "hash": "aba6c88390d91661",
                   "dependencies": {},
                   "loc": {
                     "line": 20,
                     "column": 8
                   },
                   "render": null,
-                  "srcId": "67ab56c21d437e71"
+                  "srcId": "bc4d8a9de42581f7"
                 },
                 "5bd270f39d92e2ae": {
                   "id": "5bd270f39d92e2ae",
@@ -1080,14 +1080,14 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/StaticComponents.tsx",
-                  "hash": "8435fb674d7878f7",
+                  "hash": "dcf82fd1e88b8330",
                   "dependencies": {},
                   "loc": {
                     "line": 21,
                     "column": 8
                   },
                   "render": null,
-                  "srcId": "f7066f914897672a"
+                  "srcId": "7bec916c3f1a39ea"
                 },
                 "82b89e686b11572a": {
                   "id": "82b89e686b11572a",
@@ -1103,14 +1103,14 @@
                   "kind": "normal",
                   "type": "jsx",
                   "file": "/src/StaticComponents.tsx",
-                  "hash": "fb89e36139a97ef1",
+                  "hash": "2497d933fd8f0585",
                   "dependencies": {},
                   "loc": {
                     "line": 22,
                     "column": 8
                   },
                   "render": null,
-                  "srcId": "356f4e007a7b8c08"
+                  "srcId": "9cce86429d4a282f"
                 }
               },
               "scope": {
@@ -1170,7 +1170,7 @@
               "children": {
                 "25b93242080d9880": {
                   "id": "25b93242080d9880",
-                  "srcId": "67ab56c21d437e71",
+                  "srcId": "bc4d8a9de42581f7",
                   "instanceId": "25b93242080d9880",
                   "tag": "StaticComponents.Header",
                   "dependencies": [
@@ -1213,7 +1213,7 @@
                 },
                 "d09de9db795356ce": {
                   "id": "d09de9db795356ce",
-                  "srcId": "f7066f914897672a",
+                  "srcId": "7bec916c3f1a39ea",
                   "instanceId": "d09de9db795356ce",
                   "tag": "StaticComponents.Body",
                   "dependencies": [
@@ -1243,7 +1243,7 @@
                 },
                 "bd2be4b971a64ad2": {
                   "id": "bd2be4b971a64ad2",
-                  "srcId": "356f4e007a7b8c08",
+                  "srcId": "9cce86429d4a282f",
                   "instanceId": "bd2be4b971a64ad2",
                   "tag": "StaticComponents.Footer",
                   "dependencies": [
@@ -1308,7 +1308,7 @@
       "relations": [
         {
           "from_id": "df67c87f23fed77c",
-          "to_id": "67ab56c21d437e71",
+          "to_id": "bc4d8a9de42581f7",
           "kind": "usage-read",
           "line": 20,
           "column": 8,
@@ -1337,7 +1337,7 @@
         },
         {
           "from_id": "df67c87f23fed77c",
-          "to_id": "f7066f914897672a",
+          "to_id": "7bec916c3f1a39ea",
           "kind": "usage-read",
           "line": 21,
           "column": 8,
@@ -1366,7 +1366,7 @@
         },
         {
           "from_id": "df67c87f23fed77c",
-          "to_id": "356f4e007a7b8c08",
+          "to_id": "9cce86429d4a282f",
           "kind": "usage-read",
           "line": 22,
           "column": 8,
@@ -4945,21 +4945,21 @@
       "column": 6
     },
     {
-      "from": "67ab56c21d437e71",
+      "from": "bc4d8a9de42581f7",
       "to": "df67c87f23fed77c",
       "label": "render",
       "line": 20,
       "column": 8
     },
     {
-      "from": "f7066f914897672a",
+      "from": "7bec916c3f1a39ea",
       "to": "df67c87f23fed77c",
       "label": "render",
       "line": 21,
       "column": 8
     },
     {
-      "from": "356f4e007a7b8c08",
+      "from": "9cce86429d4a282f",
       "to": "df67c87f23fed77c",
       "label": "render",
       "line": 22,

@@ -50,7 +50,7 @@ export class CallHookVariable extends ReactVariable<"data", "hook"> {
     _skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({ call: this.call } as CallHookMetadata);
+    row.data_json = JSON.stringify(this.getSkeleton(_skeletons) ?? ({ call: this.call } as CallHookMetadata));
     batch.entities.add(row);
   }
 }

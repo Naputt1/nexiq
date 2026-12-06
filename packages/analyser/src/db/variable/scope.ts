@@ -7,12 +7,9 @@ import type {
   VarKind,
   DBBatch,
 } from "@nexiq/shared";
-import {
-  getBodyScopeIdForVariable,
-  getVarSkeletonKey,
-  toVarSkeleton,
-  type PersistedVarSkeletons,
-  type Variable,
+import type {
+  PersistedVarSkeletons,
+  Variable,
 } from "./variable.ts";
 import {
   getRenderParentEntityId,
@@ -281,13 +278,11 @@ export class Scope {
     scopeId: string,
     _parentScopeId: string | null,
     skeletons?: PersistedVarSkeletons,
-    positions?: Map<string, number>,
   ): void {
     // 1. Process variables in this scope. Parent-child edges are emitted for
     // relational consumers, but the canonical nesting source for rebuilding
     // the var tree is the scope graph (`entities.scope_id` + `scopes.parent_id`):
     // it also covers block-scoped variables, which have no parent entity.
-    const positionByScope = positions ?? new Map<string, number>();
     const owner = this.getOwnerVariable();
     for (const v of this.variables.values()) {
       v.toDBRow(batch, scopeId, skeletons);
@@ -304,18 +299,6 @@ export class Scope {
           }
         }
       }
-      const position = positionByScope.get(scopeId) ?? 0;
-      positionByScope.set(scopeId, position + 1);
-      batch.varOccurrences.add({
-        file_id: 0, // Placeholder, filled in by SqliteDB
-        scope_id: scopeId,
-        position,
-        var_id: v.id,
-        data_json: JSON.stringify(
-          skeletons?.get(getVarSkeletonKey(v.id, v.loc)) ??
-            toVarSkeleton(v.getData()),
-        ),
-      });
       if (owner) {
         batch.relations.add({
           from_id: owner.id,
@@ -356,7 +339,7 @@ export class Scope {
         if (parent?.blockId) {
           parentRef = parent.blockId;
         } else if (parent?.owner) {
-          parentRef = getBodyScopeIdForVariable(parent.owner, skeletons);
+          parentRef = `scope:block:${parent.owner.id}`;
         }
         batch.scopes.add({
           id: childScope.blockId,
@@ -372,17 +355,10 @@ export class Scope {
           childScope.blockId,
           scopeId,
           skeletons,
-          positionByScope,
         );
       } else {
         // Nested scope without blockId (shouldn't happen often but let's be safe)
-        childScope.toDBRow(
-          batch,
-          scopeId,
-          _parentScopeId,
-          skeletons,
-          positionByScope,
-        );
+        childScope.toDBRow(batch, scopeId, _parentScopeId, skeletons);
       }
     }
   }

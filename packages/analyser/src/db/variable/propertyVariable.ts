@@ -41,7 +41,9 @@ export class PropertyVariable extends Variable<"data", "property"> {
     _skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({});
+    row.data_json = JSON.stringify(
+      this.getSkeleton(_skeletons) ?? {},
+    );
     batch.entities.add(row);
   }
 }

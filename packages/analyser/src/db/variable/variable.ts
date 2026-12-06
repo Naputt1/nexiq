@@ -15,46 +15,13 @@ import { Scope } from "./scope.ts";
 import { getVariableNameKey } from "../../analyzer/pattern.ts";
 
 /**
- * Serialized getData() skeletons keyed by id + location, built once per file
+ * Serialized getData() skeletons keyed by variable id, built once per file
  * write from the already-serialized file tree. A skeleton carries every
  * non-recursive field verbatim (`var`/`children`/`render` are emptied) so the
  * row fallback can rebuild the exact tree without re-traversing nested vars.
- * The location is part of the key because the analyser can legitimately hold
- * two distinct variables with the same deterministic id in different scopes.
+ * Variable ids are unique per declaration site, so an id is a valid key.
  */
-export class PersistedVarSkeletons extends Map<string, ComponentFileVar> {
-  /**
-   * Variable ids that occur more than once in one file. Entity ids are derived
-   * from name+location, so shadowed declarations can collide; only those
-   * duplicates need a location-qualified body scope id.
-   */
-  public readonly duplicateIds = new Set<string>();
-  private readonly idCounts = new Map<string, number>();
-
-  public addSkeleton(key: string, skeleton: ComponentFileVar): void {
-    this.set(key, skeleton);
-    const count = (this.idCounts.get(skeleton.id) ?? 0) + 1;
-    this.idCounts.set(skeleton.id, count);
-    if (count === 2) this.duplicateIds.add(skeleton.id);
-  }
-}
-
-export function getVarSkeletonKey(
-  id: string,
-  loc: { line: number; column: number },
-): string {
-  return `${id}@${loc.line}:${loc.column}`;
-}
-
-export function getBodyScopeIdForVariable(
-  variable: Pick<Variable, "id" | "loc">,
-  skeletons?: PersistedVarSkeletons,
-): string {
-  const base = `scope:block:${variable.id}`;
-  return skeletons?.duplicateIds.has(variable.id) && variable.loc
-    ? `${base}@${variable.loc.line}:${variable.loc.column}`
-    : base;
-}
+export class PersistedVarSkeletons extends Map<string, ComponentFileVar> {}
 
 /**
  * A variable's serialized getData() form with its recursive fields emptied:
@@ -180,13 +147,20 @@ export abstract class Variable<
     skeletons?: PersistedVarSkeletons,
   ): void;
 
+  /** The lossless serialized form of this variable, when one was collected. */
+  protected getSkeleton(
+    skeletons?: PersistedVarSkeletons,
+  ): ComponentFileVar | undefined {
+    return skeletons?.get(this.id);
+  }
+
   /**
-   * Scope id owning a function/class body. Shadowed declarations can share a
-   * variable id, so those bodies get a location suffix. Unique ids keep the
-   * historical `scope:block:<id>` form that props and the server rely on.
+   * Scope id owning a function/class body. Variable ids are unique per
+   * declaration site, so the historical `scope:block:<id>` form stays stable
+   * and props/server queries keep relying on it.
    */
-  protected getBodyScopeId(skeletons?: PersistedVarSkeletons): string {
-    return getBodyScopeIdForVariable(this, skeletons);
+  protected getBodyScopeId(_skeletons?: PersistedVarSkeletons): string {
+    return `scope:block:${this.id}`;
   }
 
   protected getBaseRow(scopeId: string): EntityRow {

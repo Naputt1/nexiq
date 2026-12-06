@@ -58,10 +58,10 @@ export class DataVariable extends Variable<"data"> {
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
-    _skeletons?: PersistedVarSkeletons,
+    skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({ children: this.children });
+    row.data_json = JSON.stringify(this.getSkeleton(skeletons) ?? { children: this.children });
     batch.entities.add(row);
   }
 }

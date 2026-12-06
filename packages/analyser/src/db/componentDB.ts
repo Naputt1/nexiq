@@ -230,17 +230,17 @@ export class ComponentDB {
       file,
     );
 
-    this.files.addVariable(fileName, v);
+    const variableId = this.files.addVariable(fileName, v);
 
     if (component.propType) {
       this.resolveTasks.push({
         type: "comPropsTsType",
         fileName,
-        id,
+        id: variableId,
       });
     }
 
-    return id;
+    return variableId;
   }
 
   public addClassComponent(

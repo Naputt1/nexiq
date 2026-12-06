@@ -183,6 +183,11 @@ export class File {
   // key = loc.line + @ + loc.column val = variable
   private locIdsMap = new Map<string, Variable>();
 
+  // key = variable id val = declaration local id. Same-name declarations in
+  // different scopes can derive the same deterministic id; the later one gets
+  // a location-qualified id so entity rows stay one-per-declaration.
+  private idLocations = new Map<string, string>();
+
   // key = instanceId val = ComponentInfoRender
   private renderInstanceMap = new Map<string, ComponentInfoRender>();
 
@@ -685,6 +690,17 @@ export class File {
         `${variable.loc.line}:${variable.loc.column}`,
       );
     }
+
+    const localId = this.getLocalId(variable);
+    const idOwner = this.idLocations.get(variable.id);
+    if (idOwner !== undefined && idOwner !== localId) {
+      variable.id = getDeterministicId(
+        this.path,
+        nameKey,
+        `${variable.loc.line}:${variable.loc.column}`,
+      );
+    }
+    this.idLocations.set(variable.id, localId);
 
     const id = variable.id;
     const oldVar = scope.get(id);

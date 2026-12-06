@@ -71,7 +71,7 @@ export class ClassVariable extends Variable<"data", "class"> {
     skeletons?: PersistedVarSkeletons,
   ): void {
     const row = this.getBaseRow(scopeId);
-    row.data_json = JSON.stringify({ superClass: this.superClass } as ClassMetadata);
+    row.data_json = JSON.stringify(this.getSkeleton(skeletons) ?? ({ superClass: this.superClass } as ClassMetadata));
     batch.entities.add(row);
 
     const innerScopeId = this.getBodyScopeId(skeletons);

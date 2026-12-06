@@ -231,20 +231,6 @@ export interface ExportRow {
   export_kind?: string | null;
 }
 
-/**
- * One variable occurrence inside a scope, in declaration order. Entity rows are
- * keyed by variable id, so two shadowing variables that share a deterministic
- * id cannot both live there; occurrence rows are the lossless, per-scope source
- * the var tree is rebuilt from.
- */
-export interface VarOccurrenceRow {
-  file_id: number;
-  scope_id: string;
-  position: number;
-  var_id: string;
-  data_json: string;
-}
-
 export interface DBBatch {
   entities: Set<EntityRow>;
   scopes: Set<ScopeRow>;
@@ -252,7 +238,6 @@ export interface DBBatch {
   renders: Set<RenderRow>;
   exports: Set<ExportRow>;
   relations: Set<RelationRow>;
-  varOccurrences: Set<VarOccurrenceRow>;
 }
 
 export type DatabaseData = {
