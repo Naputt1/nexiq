@@ -27,11 +27,11 @@ read-back (#60), per-package scanner dispatch in workspace mode (#61),
       `tsc --noEmit -p tsconfig.app.json` (next stays a runtime dep for
       manifest detection, never executed). 34 tests green; typecheck/lint/
       build + `@nexiq/server` typecheck + fixture turbo build verified.
-- [ ] C. `@nexiq/tanstack-extension` — TanStack Router file-based routes
+- [x] C. `@nexiq/tanstack-extension` — TanStack Router file-based routes
       scanner + `sample-project/tanstack-app` fixture + own `get_routes` tool.
-- [ ] D. Workspace-aware `get_routes` (optional `subProject` param) and docs:
+- [x] D. Workspace-aware `get_routes` (optional `subProject` param) and docs:
       DOCS/EXTENSIONS.md loader section, README supported-frameworks table.
-- [ ] E. Full verification: pnpm test, typecheck, lint, integration probe with
+- [x] E. Full verification: pnpm test, typecheck, lint, integration probe with
       next-app + tanstack-app fixtures; PRs squash-merged in order.
 
 ## Conventions (unchanged)

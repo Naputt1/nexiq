@@ -463,6 +463,22 @@ describe("createGetRoutesTool", () => {
     expect(result.link_total).toBe(0);
   });
 
+  it("passes subProject through to getDatabaseData", async () => {
+    const tool = createGetRoutesTool("d");
+    const getDatabaseData = vi.fn(async (): Promise<DatabaseData> => ({}));
+    await tool.handler(
+      makeArgs({ projectManager: { getDatabaseData }, subProject: "pkg-a" }),
+    );
+    expect(getDatabaseData).toHaveBeenCalledWith("/proj", "pkg-a");
+  });
+
+  it("passes undefined subProject when omitted", async () => {
+    const tool = createGetRoutesTool("d");
+    const getDatabaseData = vi.fn(async (): Promise<DatabaseData> => ({}));
+    await tool.handler(makeArgs({ projectManager: { getDatabaseData } }));
+    expect(getDatabaseData).toHaveBeenCalledWith("/proj", undefined);
+  });
+
   it("defaults missing routes/route_links arrays to empty", async () => {
     const tool = createGetRoutesTool("d");
     const emptyData = {
