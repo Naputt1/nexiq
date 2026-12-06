@@ -26,6 +26,7 @@
     "@nexiq/extension-sdk": "workspace:*",
     "@nexiq/nextjs-extension": "workspace:*",
     "@nexiq/react-router-extension": "workspace:*",
+    "@nexiq/route-view-extension": "workspace:*",
     "@nexiq/shared": "workspace:*",
     "@nexiq/tanstack-extension": "workspace:*",
     "@parcel/watcher": "^2.5.6",
