@@ -6,7 +6,11 @@ import type {
   RouteLinkType,
   RouteType,
 } from "@nexiq/shared";
-import { analyzePath, computePriority, joinRoutePath } from "./paths.js";
+import {
+  analyzePath,
+  computePriority,
+  joinRoutePath,
+} from "@nexiq/extension-sdk";
 
 /** A route found in a single source file, before ids and db ids resolve. */
 export interface ExtractedRoute {

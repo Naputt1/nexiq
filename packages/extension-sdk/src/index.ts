@@ -1058,3 +1058,4 @@ export function initRouteTables(db: Database) {
 }
 
 export type * from "./db.js";
+export * from "./scannerUtils.js";
