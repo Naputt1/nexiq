@@ -1,6 +1,17 @@
-import * as parser from "@babel/parser";
 import * as t from "@babel/types";
 import type { RouteLinkType } from "@nexiq/shared";
+import {
+  findJsxAttribute,
+  isPrefix,
+  jsxTagName,
+  literalString,
+  nodePosition,
+  objectProperty,
+  parseSource,
+  propertyName,
+  unwrapExpression,
+  walkAst,
+} from "@nexiq/extension-sdk";
 
 /**
  * A navigation link detected in one source file, before entity and route
@@ -31,130 +42,12 @@ interface Bindings {
   redirects: string[];
 }
 
-type Visit = (node: t.Node, ancestors: t.Node[]) => void;
-
-function isNode(value: unknown): value is t.Node {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "type" in value &&
-    typeof (value as { type: unknown }).type === "string"
-  );
-}
-
-/** Depth-first walk over the full Babel AST, reporting every node with its ancestor chain. */
-function walk(node: t.Node, ancestors: t.Node[], visit: Visit): void {
-  visit(node, ancestors);
-  const keys = t.VISITOR_KEYS[node.type];
-  if (!keys) {
-    return;
-  }
-  for (const key of keys) {
-    const value = (node as unknown as Record<string, unknown>)[key];
-    if (Array.isArray(value)) {
-      for (const child of value) {
-        if (isNode(child)) {
-          walk(child, [...ancestors, node], visit);
-        }
-      }
-    } else if (isNode(value)) {
-      walk(value, [...ancestors, node], visit);
-    }
-  }
-}
-
-function unwrapExpression(node: t.Node): t.Node {
-  let current = node;
-  while (
-    t.isJSXExpressionContainer(current) ||
-    t.isParenthesizedExpression(current) ||
-    t.isTSAsExpression(current) ||
-    t.isTSSatisfiesExpression(current) ||
-    t.isTSNonNullExpression(current)
-  ) {
-    current = current.expression;
-  }
-  return current;
-}
-
-/**
- * String value of a literal href expression: string literals and template
- * literals without interpolation. Template literals with expressions resolve
- * to null (the target is dynamic), matching the sibling scanners.
- */
-function literalString(node: t.Node | null | undefined): string | null {
-  if (node === null || node === undefined) {
-    return null;
-  }
-  const unwrapped = unwrapExpression(node);
-  if (t.isStringLiteral(unwrapped)) {
-    return unwrapped.value;
-  }
-  if (t.isTemplateLiteral(unwrapped) && unwrapped.expressions.length === 0) {
-    return unwrapped.quasis[0]?.value.cooked ?? null;
-  }
-  return null;
-}
-
-function propertyName(key: t.Node): string | null {
-  if (t.isIdentifier(key)) {
-    return key.name;
-  }
-  if (t.isStringLiteral(key)) {
-    return key.value;
-  }
-  return null;
-}
-
-function objectProperty(node: t.ObjectExpression, name: string): t.Node | null {
-  for (const property of node.properties) {
-    if (
-      t.isObjectProperty(property) &&
-      (t.isIdentifier(property.key) || t.isStringLiteral(property.key)) &&
-      propertyName(property.key) === name
-    ) {
-      return property.value;
-    }
-  }
-  return null;
-}
-
-function findJsxAttribute(
-  openingElement: t.JSXOpeningElement,
-  name: string,
-): t.Node | null {
-  for (const attribute of openingElement.attributes) {
-    if (
-      t.isJSXAttribute(attribute) &&
-      t.isJSXIdentifier(attribute.name) &&
-      attribute.name.name === name
-    ) {
-      return attribute.value ?? null;
-    }
-  }
-  return null;
-}
-
-/** Tag name of a JSX element: `Link`, `Link.Button`, `ns:Link`. */
-function jsxTagName(openingElement: t.JSXOpeningElement): string | null {
-  const name = openingElement.name;
-  if (t.isJSXIdentifier(name)) {
-    return name.name;
-  }
-  if (t.isJSXMemberExpression(name)) {
-    const object = t.isJSXIdentifier(name.object) ? name.object.name : null;
-    return object === null ? null : `${object}.${name.property.name}`;
-  }
-  if (t.isJSXNamespacedName(name)) {
-    return `${name.namespace.name}:${name.name.name}`;
-  }
-  return null;
-}
-
 /**
  * Name of the nearest enclosing named function/property the node sits in, so
  * links inside anonymous callbacks still attribute to their component.
- * Returns null when no named ancestor exists.
+ * Unlike the shared function-scope walk, property and variable containers are
+ * attributed directly even without an enclosing function. Returns null when
+ * no named ancestor exists.
  */
 function enclosingEntityName(ancestors: readonly t.Node[]): string | null {
   for (let i = ancestors.length - 1; i >= 0; i--) {
@@ -184,21 +77,9 @@ function enclosingEntityName(ancestors: readonly t.Node[]): string | null {
   return null;
 }
 
-function isPrefix(prefix: readonly t.Node[], chain: readonly t.Node[]): boolean {
-  if (chain.length < prefix.length) {
-    return false;
-  }
-  for (let i = 0; i < prefix.length; i++) {
-    if (prefix[i] !== chain[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
 function importBindings(ast: t.File): Bindings {
   const bindings: Bindings = { linkTags: [], routerHooks: [], redirects: [] };
-  walk(ast, [], (node) => {
+  walkAst(ast, [], (node) => {
     if (!t.isImportDeclaration(node) || node.importKind === "type") {
       return;
     }
@@ -279,23 +160,25 @@ function pushLink(
   links.push({
     pathPattern,
     linkType,
-    line: node.loc?.start.line ?? 0,
-    column: node.loc?.start.column ?? 0,
+    ...nodePosition(node),
     entityName: enclosingEntityName(ancestors),
   });
 }
 
 /** href value of a next/link element: string, `{ pathname }` object or template. */
 function hrefPattern(openingElement: t.JSXOpeningElement): string | null {
-  const href = findJsxAttribute(openingElement, "href");
+  const attribute = findJsxAttribute(openingElement, "href");
+  if (attribute === null) {
+    return null;
+  }
+  const href = unwrapExpression(attribute.value);
   if (href === null) {
     return null;
   }
-  const unwrapped = unwrapExpression(href);
-  if (t.isObjectExpression(unwrapped)) {
-    return literalString(objectProperty(unwrapped, "pathname"));
+  if (t.isObjectExpression(href)) {
+    return literalString(objectProperty(href, "pathname"));
   }
-  return literalString(unwrapped);
+  return literalString(href);
 }
 
 /**
@@ -305,14 +188,8 @@ function hrefPattern(openingElement: t.JSXOpeningElement): string | null {
  * both from next/navigation. Returns null when the file does not parse.
  */
 export function extractLinks(code: string): ExtractedLinks | null {
-  let ast: t.File;
-  try {
-    ast = parser.parse(code, {
-      sourceType: "module",
-      plugins: ["typescript", "jsx"],
-      errorRecovery: true,
-    });
-  } catch {
+  const ast = parseSource(code);
+  if (!ast) {
     return null;
   }
 
@@ -320,7 +197,7 @@ export function extractLinks(code: string): ExtractedLinks | null {
   const routerBindings: RouterBinding[] = [];
   const links: ExtractedLink[] = [];
 
-  walk(ast, [], (node, ancestors) => {
+  walkAst(ast, [], (node, ancestors) => {
     if (
       t.isVariableDeclarator(node) &&
       node.init !== null &&
@@ -336,7 +213,7 @@ export function extractLinks(code: string): ExtractedLinks | null {
       return;
     }
     if (t.isJSXOpeningElement(node) && imported.linkTags.length > 0) {
-      const tag = jsxTagName(node);
+      const tag = jsxTagName(node.name);
       if (tag !== null && imported.linkTags.includes(tag)) {
         pushLink(links, hrefPattern(node), "Link", node, ancestors);
       }
