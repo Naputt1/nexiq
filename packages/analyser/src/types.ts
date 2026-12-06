@@ -194,6 +194,8 @@ export interface WorkerSessionConfig {
   runId?: string | undefined;
   tsConfigMap?: Record<string, boolean>;
   tsConfigBaseUrl?: string | undefined;
+  /** Analysed file keys (`/src/App.tsx`) for case-exact import probing. */
+  knownFilePaths?: string[] | undefined;
 }
 
 export interface FileBatchTask {

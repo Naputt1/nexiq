@@ -33,6 +33,7 @@ import { buildVisitors } from "./analyzer/visitors.ts";
 import { classifyFile } from "./analyzer/fileKind.ts";
 
 const sessionConfig = (workerData || {}) as WorkerSessionConfig;
+const knownFilePaths = new Set(sessionConfig.knownFilePaths ?? []);
 const gcState = { n: 0 };
 
 // Signal that the module graph (babel parser, analyser visitors) has finished
@@ -179,6 +180,7 @@ if (parentPort) {
           sqlite: undefined, // Workers don't write to SQLite
           tsConfigManager,
           tsConfigBaseUrl,
+          knownFilePaths,
         });
         const {
           fileData,
