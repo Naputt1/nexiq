@@ -46,3 +46,11 @@ Status: implemented, awaiting final verification + PR.
 - #60 DatabaseData.routes/route_links never populated by getAllData/getDatabaseData.
 - #61 workspace mode: scanners receive only the root package DB while SDK
   aggregation expects per-package routes tables.
+
+## Follow-ups shipped (this session)
+
+- fix/extension-loader-node-modules — resolves extensions from the analyzed project's node_modules (#59) — PR #66
+- fix/db-get-all-data-routes — getAllData reads routes/route_links, SqliteDB exported from @nexiq/shared (#60) — PR #67
+- fix/workspace-route-scanner-packages — scanners run per workspace package DB with writable handles (#61) — PR #68
+- feat/get-routes-mcp-tool — react-router-extension_get_routes MCP tool (routes + route_links + totals) — PR #69
+- Extension stays in-monorepo (matches component-extension/file-extension/extension-scaffold); revisit separate-repo split after #59 lands and the RouteScanner contract reaches v1.
