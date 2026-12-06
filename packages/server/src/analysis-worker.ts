@@ -25,7 +25,7 @@ export function resolveWorkerGraphOutput(
   return "memory";
 }
 
-async function main() {
+export async function main() {
   const inputJson = await new Promise<string>((resolve, reject) => {
     let data = "";
     process.stdin.setEncoding("utf8");

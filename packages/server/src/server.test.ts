@@ -1091,4 +1091,681 @@ describe("BackendServer", () => {
       vi.useRealTimers();
     });
   });
+
+  describe("coverage: tool dispatch", () => {
+    it("dispatches an extension tool with the project manager", async () => {
+      const handler = vi.fn().mockResolvedValue({ ok: true });
+      vi.mocked(mockProjectManager.getAllExtensions).mockReturnValue([
+        {
+          id: "ext",
+          mcpTools: [
+            { name: "thing", description: "d", inputSchema: {}, handler },
+          ],
+        },
+      ] as unknown as Extension[]);
+
+      const result = await server.handleCallTool({
+        name: "ext_thing",
+        args: { value: 1 },
+      });
+
+      expect(handler).toHaveBeenCalledWith({
+        value: 1,
+        projectManager: mockProjectManager,
+      });
+      expect(
+        (result as unknown as { structuredContent: Record<string, unknown> })
+          .structuredContent,
+      ).toEqual({ ok: true });
+    });
+
+    it("sanitizes props, strips usage locations and maps usages to definitions", async () => {
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            name: "App",
+            file: "a.ts",
+            loc: { line: 1, column: 1 },
+            props: [
+              {
+                name: "label",
+                kind: "prop",
+                type: "any",
+                defaultValue: "x",
+                props: [{ name: "nested", type: "string" }],
+              },
+            ],
+            usages: [
+              {
+                name: "App",
+                file: "b.ts",
+                loc: { line: 3, column: 2 },
+                usage_kind: "call",
+              },
+            ],
+          },
+        ],
+        references: [{ name: "App", file: "barrel.ts", loc: { line: 9, column: 1 } }],
+        externalUsages: [
+          { name: "App", file: "ext.ts", loc: { line: 4, column: 1 } },
+        ],
+        completeness: "partial",
+        partialReason: "index lag",
+      } as unknown as Awaited<ReturnType<ProjectManager["findSymbol"]>>);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: {
+          projectPath: "/test",
+          query: "App",
+          usages: true,
+          fields: ["usages", "references", "externalUsages"],
+        },
+      });
+
+      const data = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent as {
+        definitions: Array<{
+          props: Array<Record<string, unknown>>;
+          usages: Array<Record<string, unknown>>;
+        }>;
+        references: Array<Record<string, unknown>>;
+        externalUsages: Array<Record<string, unknown>>;
+        completeness: string;
+        partialReason: string;
+      };
+      expect(data.definitions[0]!.props[0]).toEqual({
+        name: "label",
+        kind: "prop",
+        defaultValue: "x",
+        props: [{ name: "nested", type: "string" }],
+      });
+      expect(data.definitions[0]!.usages[0]).not.toHaveProperty("loc");
+      expect(data.references).toHaveLength(1);
+      expect(data.externalUsages).toHaveLength(1);
+      expect(data.externalUsages[0]).not.toHaveProperty("loc");
+      expect(data.completeness).toBe("partial");
+      expect(data.partialReason).toBe("index lag");
+    });
+
+    it("adds a hint when get_symbol_info finds nothing", async () => {
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [],
+        references: [],
+      });
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "Ghost" },
+      });
+      const data = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(data.hint).toContain('Symbol "Ghost" not found');
+    });
+
+    it("forwards field access and prop definition queries", async () => {
+      vi.mocked(mockProjectManager.getFieldAccesses).mockResolvedValue({
+        symbol: "App",
+        fieldPath: "x",
+        results: [],
+        completeness: "partial",
+      });
+      vi.mocked(mockProjectManager.getPropDefinitions).mockResolvedValue({
+        component: "App",
+        definitions: [
+          { name: "App", props: [{ name: "any", type: "any" }] },
+        ],
+      } as unknown as Awaited<
+        ReturnType<ProjectManager["getPropDefinitions"]>
+      >);
+
+      await server.handleCallTool({
+        name: "get_field_accesses",
+        args: {
+          projectPath: "/test",
+          query: "App",
+          fieldPath: "x",
+          contextLines: 3,
+        },
+      });
+      expect(mockProjectManager.getFieldAccesses).toHaveBeenCalledWith(
+        "/test",
+        "App",
+        "x",
+        undefined,
+        3,
+      );
+
+      const result = await server.handleCallTool({
+        name: "get_prop_definitions",
+        args: { projectPath: "/test", componentName: "App" },
+      });
+      const data = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent as {
+        component: string;
+        items: Array<{ props: Array<Record<string, unknown>> }>;
+      };
+      expect(data.component).toBe("App");
+      expect(data.items[0]!.props).toEqual([{ name: "any" }]);
+    });
+
+    it("adds a hint when find_files has no matches", async () => {
+      vi.mocked(mockProjectManager.findFiles).mockResolvedValue([]);
+      const result = await server.handleCallTool({
+        name: "find_files",
+        args: { projectPath: "/test", pattern: "nope" },
+      });
+      const data = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(data.hint).toContain("No files matched pattern");
+    });
+
+    it("forwards imports, workspace info, workspace search and package imports", async () => {
+      vi.mocked(mockProjectManager.getFileImports).mockResolvedValue({
+        Button: { localName: "Button" },
+      });
+      vi.mocked(mockProjectManager.getWorkspaceInfo).mockResolvedValue({
+        lastRunAt: null,
+        stale: false,
+        isMonorepo: false,
+        packages: [],
+      });
+      vi.mocked(mockProjectManager.searchWorkspaceSymbol).mockResolvedValue({
+        found: false,
+        matches: [],
+        note: "none",
+      });
+      vi.mocked(mockProjectManager.getPackageImports).mockResolvedValue({
+        file: "/src/App.tsx",
+        totalImports: 0,
+        imports: [],
+      });
+
+      const imports = await server.handleCallTool({
+        name: "get_file_imports",
+        args: { projectPath: "/test", filePath: "/src/App.tsx" },
+      });
+      expect(
+        (imports as unknown as { structuredContent: Record<string, unknown> })
+          .structuredContent,
+      ).toEqual({ Button: { localName: "Button" } });
+
+      await server.handleCallTool({
+        name: "get_workspace_info",
+        args: { projectPath: "/test" },
+      });
+      expect(mockProjectManager.getWorkspaceInfo).toHaveBeenCalledWith(
+        "/test",
+        undefined,
+      );
+
+      await server.handleCallTool({
+        name: "search_workspace_symbol",
+        args: { projectPath: "/test", symbol: "Button", packageName: "@ui" },
+      });
+      expect(mockProjectManager.searchWorkspaceSymbol).toHaveBeenCalledWith(
+        "/test",
+        "Button",
+        undefined,
+        "@ui",
+      );
+
+      await server.handleCallTool({
+        name: "get_package_imports",
+        args: { projectPath: "/test", filePath: "/src/App.tsx" },
+      });
+      expect(mockProjectManager.getPackageImports).toHaveBeenCalledWith(
+        "/test",
+        "/src/App.tsx",
+        undefined,
+      );
+    });
+
+    it("returns full data when requested fields do not match", async () => {
+      vi.mocked(mockProjectManager.getFileImports).mockResolvedValue({
+        Button: { localName: "Button" },
+      });
+      const result = await server.handleCallTool({
+        name: "get_file_imports",
+        args: {
+          projectPath: "/test",
+          filePath: "/src/App.tsx",
+          fields: ["missing"],
+        },
+      });
+      expect(
+        (result as unknown as { structuredContent: Record<string, unknown> })
+          .structuredContent,
+      ).toEqual({ Button: { localName: "Button" } });
+    });
+
+    it("projects and strips ids from array results", async () => {
+      vi.mocked(mockProjectManager.getFileOutline).mockResolvedValue([
+        { id: "e1", name: "App", kind: "component", type: "function", line: 1 },
+      ]);
+      const result = await server.handleCallTool({
+        name: "get_file_outline",
+        args: { projectPath: "/test", filePath: "/src/App.tsx", fields: ["name"] },
+      });
+      expect(
+        (result as unknown as { structuredContent: Record<string, unknown> })
+          .structuredContent,
+      ).toEqual({ items: [{ name: "App" }] });
+    });
+
+    it("strips nested ids and keeps the completeness contract", async () => {
+      vi.mocked(mockProjectManager.getComponentHierarchy).mockResolvedValue({
+        id: "root",
+        name: "App",
+        children: [{ id: "child", name: "Button", children: [] }],
+        completeness: "partial",
+        partialReason: "depth budget",
+      } as unknown as Awaited<
+        ReturnType<ProjectManager["getComponentHierarchy"]>
+      >);
+
+      const result = await server.handleCallTool({
+        name: "get_component_hierarchy",
+        args: {
+          projectPath: "/test",
+          componentName: "App",
+          fields: ["name", "children"],
+        },
+      });
+      const data = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent as {
+        name: string;
+        children: Array<Record<string, unknown>>;
+        completeness: string;
+        partialReason: string;
+      };
+      expect(data.name).toBe("App");
+      expect(data.children[0]).not.toHaveProperty("id");
+      expect(data.completeness).toBe("partial");
+      expect(data.partialReason).toBe("depth budget");
+    });
+
+    it("forwards relation and data-flow queries", async () => {
+      vi.mocked(mockProjectManager.getRelations).mockResolvedValue({
+        symbolId: "s1",
+        symbolName: "App",
+        totalOutgoing: 0,
+        totalIncoming: 0,
+      } as unknown as Awaited<ReturnType<ProjectManager["getRelations"]>>);
+      vi.mocked(mockProjectManager.traceDataFlow).mockResolvedValue({
+        component: "App",
+        field: "x",
+      } as unknown as Awaited<ReturnType<ProjectManager["traceDataFlow"]>>);
+
+      await server.handleCallTool({
+        name: "get_relations",
+        args: { projectPath: "/test", symbolId: "s1", direction: "outgoing" },
+      });
+      expect(mockProjectManager.getRelations).toHaveBeenCalledWith(
+        "/test",
+        "s1",
+        undefined,
+        undefined,
+        "outgoing",
+      );
+
+      await server.handleCallTool({
+        name: "trace_data_flow",
+        args: { projectPath: "/test", componentName: "App", fieldPath: "x" },
+      });
+      expect(mockProjectManager.traceDataFlow).toHaveBeenCalledWith(
+        "/test",
+        "App",
+        "x",
+        undefined,
+        undefined,
+      );
+    });
+
+    it("resolves a relative project path to the first open project", async () => {
+      vi.mocked(mockProjectManager.getOpenProjectPaths).mockReturnValue([
+        "/open-project",
+      ]);
+      vi.mocked(mockProjectManager.getFileImports).mockResolvedValue({});
+
+      await server.handleCallTool({
+        name: "get_file_imports",
+        args: { projectPath: ".", filePath: "/src/App.tsx" },
+      });
+
+      expect(mockProjectManager.getFileImports).toHaveBeenCalledWith(
+        "/open-project",
+        "/src/App.tsx",
+        undefined,
+      );
+    });
+
+    it("lists files with their exports from the symbol index", async () => {
+      const prepare = vi.fn((sql: string) => ({
+        all: (arg?: string) => {
+          if (sql.includes("SELECT path FROM files")) {
+            return [{ path: "/src/App.tsx" }];
+          }
+          if (sql.includes("FROM entities e")) {
+            return [
+              { name: "App", kind: "component" },
+              { name: "jsx@div", kind: "component" },
+            ];
+          }
+          return arg ? [] : [];
+        },
+      }));
+      vi.mocked(mockProjectManager.openProject).mockResolvedValue({
+        projectPath: "/test",
+        sqlitePath: "/test/db.sqlite",
+        extensions: [],
+        db: { db: { prepare } },
+      } as unknown as Awaited<ReturnType<ProjectManager["openProject"]>>);
+
+      const result = await server.handleCallTool({
+        name: "list_files",
+        args: { projectPath: "/test" },
+      });
+      const data = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent as {
+        files: Array<{ path: string; exports?: Array<{ name: string }> }>;
+      };
+      expect(data.files[0]!.exports).toEqual([
+        { name: "App", kind: "component" },
+      ]);
+    });
+
+    it("adds a hint when a directory is empty", async () => {
+      vi.mocked(mockProjectManager.listDirectory).mockResolvedValue({
+        directories: [],
+        files: [],
+      });
+      const result = await server.handleCallTool({
+        name: "list_directory",
+        args: { projectPath: "/test", dirPath: "/empty" },
+      });
+      const data = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(data.hint).toContain("has no indexed files");
+    });
+
+    it("forwards file mutation tools", async () => {
+      vi.mocked(mockProjectManager.writeFile).mockResolvedValue(true);
+      vi.mocked(mockProjectManager.replaceFileContent).mockResolvedValue(true);
+      vi.mocked(mockProjectManager.multiReplaceFileContent).mockResolvedValue(
+        true,
+      );
+
+      expect(
+        (
+          (await server.handleCallTool({
+            name: "write_file",
+            args: { projectPath: "/test", filePath: "a.ts", content: "x" },
+          })) as unknown as { structuredContent: Record<string, unknown> }
+        ).structuredContent,
+      ).toEqual({ success: true });
+      expect(mockProjectManager.writeFile).toHaveBeenCalledWith(
+        "/test",
+        "a.ts",
+        "x",
+      );
+
+      await server.handleCallTool({
+        name: "replace_file_content",
+        args: {
+          projectPath: "/test",
+          filePath: "a.ts",
+          oldString: "a",
+          newString: "b",
+        },
+      });
+      expect(mockProjectManager.replaceFileContent).toHaveBeenCalledWith(
+        "/test",
+        "a.ts",
+        "a",
+        "b",
+      );
+
+      await server.handleCallTool({
+        name: "multi_replace_file_content",
+        args: {
+          projectPath: "/test",
+          filePath: "a.ts",
+          replacements: [{ oldString: "a", newString: "b" }],
+        },
+      });
+      expect(mockProjectManager.multiReplaceFileContent).toHaveBeenCalledWith(
+        "/test",
+        "a.ts",
+        [{ oldString: "a", newString: "b" }],
+      );
+    });
+  });
+
+  describe("coverage: websocket and lifecycle", () => {
+    const wsHarness = () => {
+      server.startWebSocketServer();
+      const wss = vi.mocked(WebSocketServer).mock.instances[0];
+      const connectionHandler = vi
+        .mocked(wss.on)
+        .mock.calls.find((args) => args[0] === "connection")![1] as (
+        ws: unknown,
+      ) => void;
+      const ws = { on: vi.fn(), send: vi.fn() };
+      connectionHandler(ws);
+      const messageHandler = ws.on.mock.calls.find(
+        (args) => args[0] === "message",
+      )![1] as (message: string) => Promise<void>;
+      return { wss, ws, messageHandler };
+    };
+
+    const sentMessages = (ws: { send: ReturnType<typeof vi.fn> }) =>
+      ws.send.mock.calls.map(
+        (call) => JSON.parse(String(call[0])) as Record<string, unknown>,
+      );
+
+    it("returns tool results through the MCP call handler", async () => {
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [],
+        references: [],
+      });
+      const callToolHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === CallToolRequestSchema,
+        )![1] as (req: {
+        params: { name: string; arguments: Record<string, unknown> };
+      }) => Promise<{ isError?: boolean }>;
+
+      const result = await callToolHandler({
+        params: {
+          name: "get_symbol_info",
+          arguments: { projectPath: "/test", query: "Ghost" },
+        },
+      });
+      expect(result.isError).toBeUndefined();
+    });
+
+    it("skips the exit countdown in development mode", async () => {
+      vi.useFakeTimers();
+      process.env.NODE_ENV = "development";
+      try {
+        const { wss, ws } = wsHarness();
+        const closeHandler = ws.on.mock.calls.find(
+          (args) => args[0] === "close",
+        )![1] as () => void;
+        closeHandler();
+        await vi.advanceTimersByTimeAsync(20000);
+        expect(process.exit).not.toHaveBeenCalled();
+        expect(wss).toBeDefined();
+      } finally {
+        vi.useRealTimers();
+        delete process.env.NODE_ENV;
+      }
+    });
+
+    it("answers project status, config, icon and git messages", async () => {
+      const { ws, messageHandler } = wsHarness();
+      vi.mocked(mockProjectManager.checkProjectStatus).mockResolvedValue({
+        hasConfig: false,
+        isMonorepo: false,
+        projectType: "unknown",
+        config: null,
+        subProjects: [],
+      });
+      vi.mocked(mockProjectManager.saveProjectConfig).mockResolvedValue(true);
+      vi.mocked(mockProjectManager.getProjectIcon).mockResolvedValue(
+        "data:image/png;base64,xx",
+      );
+      vi.mocked(mockProjectManager.gitStatus).mockResolvedValue({
+        current: "main",
+        tracking: null,
+        detached: false,
+        files: [],
+        staged: [],
+      });
+      vi.mocked(mockProjectManager.gitLog).mockResolvedValue([]);
+      vi.mocked(mockProjectManager.gitDiff).mockResolvedValue([]);
+
+      const requests = [
+        { type: "check_project_status", payload: { projectPath: "/test" } },
+        {
+          type: "save_project_config",
+          payload: { projectPath: "/test", config: { ignorePatterns: [] } },
+        },
+        { type: "get_project_icon", payload: { projectPath: "/test" } },
+        { type: "git_status", payload: { projectPath: "/test" } },
+        {
+          type: "git_log",
+          payload: { projectPath: "/test", options: { limit: 2 } },
+        },
+        {
+          type: "git_diff",
+          payload: { projectPath: "/test", options: { staged: true } },
+        },
+      ];
+      for (const request of requests) {
+        await messageHandler(
+          JSON.stringify({ ...request, requestId: request.type }),
+        );
+      }
+
+      expect(sentMessages(ws).map((m) => m["type"])).toEqual([
+        "project_status",
+        "config_saved",
+        "project_icon",
+        "git_status_data",
+        "git_log_data",
+        "git_diff_data",
+      ]);
+      expect(mockProjectManager.gitLog).toHaveBeenCalledWith("/test", {
+        limit: 2,
+      });
+      expect(mockProjectManager.gitDiff).toHaveBeenCalledWith("/test", {
+        staged: true,
+      });
+    });
+
+    it("ignores chunked_response messages from clients", async () => {
+      const { ws, messageHandler } = wsHarness();
+      await messageHandler(
+        JSON.stringify({ type: "chunked_response", payload: {} }),
+      );
+      expect(ws.send).not.toHaveBeenCalled();
+    });
+
+    it("connects MCP and counts down after the transport closes", async () => {
+      vi.useFakeTimers();
+      process.env.NODE_ENV = "production";
+      const mcp = (
+        server as unknown as {
+          mcpServer: {
+            connect: ReturnType<typeof vi.fn>;
+            close: ReturnType<typeof vi.fn>;
+          };
+        }
+      ).mcpServer;
+      mcp.connect.mockResolvedValue(undefined);
+      const transport = {
+        onclose: undefined as (() => void) | undefined,
+      } as unknown as Parameters<BackendServer["startMcpServer"]>[0];
+
+      try {
+        await server.startMcpServer(transport);
+        expect(mcp.connect).toHaveBeenCalledWith(transport);
+
+        transport.onclose!();
+        await vi.advanceTimersByTimeAsync(10000);
+
+        expect(mockProjectManager.closeAll).toHaveBeenCalled();
+        expect(process.exit).toHaveBeenCalledWith(0);
+      } finally {
+        vi.useRealTimers();
+        delete process.env.NODE_ENV;
+      }
+    });
+
+    it("cancels the exit countdown when a connection returns", async () => {
+      vi.useFakeTimers();
+      process.env.NODE_ENV = "production";
+      try {
+        const { wss, ws } = wsHarness();
+        const connectionHandler = vi
+          .mocked(wss.on)
+          .mock.calls.find((args) => args[0] === "connection")![1] as (
+          socket: unknown,
+        ) => void;
+        const closeHandler = ws.on.mock.calls.find(
+          (args) => args[0] === "close",
+        )![1] as () => void;
+        closeHandler();
+        connectionHandler(ws);
+
+        expect(console.error).toHaveBeenCalledWith(
+          "Connection restored. Cancelling exit countdown.",
+        );
+        await vi.advanceTimersByTimeAsync(10000);
+        expect(process.exit).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+        delete process.env.NODE_ENV;
+      }
+    });
+
+    it("closes the websocket server and MCP transport on stop", async () => {
+      const { wss } = wsHarness();
+      vi.mocked(wss.close).mockImplementation(((cb?: () => void) => {
+        cb?.();
+      }) as never);
+      const mcp = (
+        server as unknown as {
+          mcpServer: { close: ReturnType<typeof vi.fn> };
+        }
+      ).mcpServer;
+      mcp.close.mockResolvedValue(undefined);
+
+      await server.stop();
+
+      expect(wss.close).toHaveBeenCalled();
+      expect(mcp.close).toHaveBeenCalled();
+    });
+
+    it("logs and survives a websocket server construction failure", () => {
+      vi.mocked(WebSocketServer).mockImplementationOnce(
+        function () {
+          throw new Error("bind failed");
+        } as unknown as typeof WebSocketServer,
+      );
+      server.startWebSocketServer();
+      expect(console.error).toHaveBeenCalledWith(
+        "Failed to start WebSocket server: bind failed",
+      );
+    });
+  });
 });
