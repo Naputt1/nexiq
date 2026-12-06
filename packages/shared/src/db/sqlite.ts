@@ -73,8 +73,15 @@ export class SqliteDB {
     const exports = this.db
       .prepare("SELECT * FROM exports")
       .all() as ExportRow[];
+    // line/column use the storage sentinels 0/-1 for "absent"; map back to
+    // NULL here (0 is never a real Babel line, -1 never a real column).
     const relations = this.db
-      .prepare("SELECT * FROM relations")
+      .prepare(
+        `SELECT file_id, from_id, to_id, kind,
+                NULLIF(line, 0) AS line, NULLIF("column", -1) AS "column",
+                data_json
+         FROM relations`,
+      )
       .all() as RelationRow[];
     const analysis_runs = this.db
       .prepare("SELECT * FROM analysis_runs")

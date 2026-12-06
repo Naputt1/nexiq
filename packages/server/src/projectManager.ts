@@ -1237,7 +1237,8 @@ export class ProjectManager {
         definition.usages = [];
         // 2. Find usages via relations table (render edges)
         // Relations store use: from_id = rendered component's entity_id, to_id = parent component's entity_id
-        // file_id is null in relations, so we resolve the file through the entity's scope
+        // Resolve the file through the render target's scope; relation rows
+        // themselves may not carry a usable file_id for every edge kind.
         const usages = project
           .db!.db.prepare(
             `
@@ -1284,7 +1285,9 @@ export class ProjectManager {
     const reExports = project
       .db!.db.prepare(
         `
-        SELECT rel.from_id, rel.to_id, rel.line, rel.column, rel.data_json,
+        SELECT rel.from_id, rel.to_id,
+               NULLIF(rel.line, 0) AS line, NULLIF(rel.column, -1) AS column,
+               rel.data_json,
                f.path AS barrel_file,
                e.name AS target_name, e.kind AS target_kind,
                e.line AS target_line, e.column AS target_column,
@@ -1418,7 +1421,8 @@ export class ProjectManager {
       const results = project
         .db!.db.prepare(
           `
-        SELECT DISTINCT rel.line, rel.column, rel.data_json,
+        SELECT DISTINCT NULLIF(rel.line, 0) AS line, NULLIF(rel.column, -1) AS column,
+               rel.data_json,
                e_from.name as in_name,
                f.path as file
         FROM relations rel
@@ -1477,7 +1481,8 @@ export class ProjectManager {
       const callResults = project
         .db!.db.prepare(
           `
-        SELECT DISTINCT uc.line, uc.column, uc.data_json,
+        SELECT DISTINCT NULLIF(uc.line, 0) AS line, NULLIF(uc.column, -1) AS column,
+               uc.data_json,
                f.path as file
         FROM relations uc
         JOIN files f ON uc.file_id = f.id
@@ -1528,7 +1533,8 @@ export class ProjectManager {
       const referenceResults = project
         .db!.db.prepare(
           `
-        SELECT DISTINCT ur.line, ur.column, ur.data_json,
+        SELECT DISTINCT NULLIF(ur.line, 0) AS line, NULLIF(ur.column, -1) AS column,
+               ur.data_json,
                f.path as file
         FROM relations ur
         JOIN files f ON ur.file_id = f.id
@@ -1720,7 +1726,7 @@ export class ProjectManager {
     const accesses = project
       .db!.db.prepare(
         `
-      SELECT r.line, r.column, r.data_json
+      SELECT NULLIF(r.line, 0) AS line, NULLIF(r.column, -1) AS column, r.data_json
       FROM relations r
       WHERE r.kind = 'usage-read'
         AND (json_extract(r.data_json, '$.displayLabel') = ?
@@ -2446,7 +2452,8 @@ export class ProjectManager {
       project
         .db!.db.prepare(
           `
-        SELECT r.kind, r.line, r.column, r.data_json,
+        SELECT r.kind, NULLIF(r.line, 0) AS line, NULLIF(r.column, -1) AS column,
+               r.data_json,
                ${selectCols}.id as other_id,
                ${selectCols}.name as other_name,
                f.path as file,
