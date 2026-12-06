@@ -452,8 +452,21 @@ export class BackendServer {
         },
         {
           name: "get_workspace_info",
-          description: "List all workspace packages in the monorepo with their analysis status and file counts. Use when exploring a monorepo structure.",
-          outputSchema: { type: "object", properties: { packages: { type: "array" } } },
+          description: "List all workspace packages in the monorepo with their analysis status and file counts. Use when exploring a monorepo structure. Also reports freshness: lastRunAt is when the analysis last completed successfully, and stale is true while changes are waiting to be picked up by a re-analysis.",
+          outputSchema: {
+            type: "object",
+            properties: {
+              packages: { type: "array" },
+              lastRunAt: {
+                type: ["string", "null"],
+                description: "ISO timestamp of the last successful analysis in this server process; null when the project was not opened here.",
+              },
+              stale: {
+                type: "boolean",
+                description: "True when a relevant source change arrived after the last successful analysis (a re-analysis is pending or running). Treat results as potentially outdated until it becomes false.",
+              },
+            },
+          },
           inputSchema: {
             type: "object",
             properties: {

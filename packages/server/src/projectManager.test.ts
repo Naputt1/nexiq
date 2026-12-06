@@ -529,29 +529,39 @@ describe("ProjectManager", () => {
   });
 
   it("should re-analyze when watcher detects changes", async () => {
-    let watcherCallback: (err: Error | null, events: watcher.Event[]) => void;
-    vi.mocked(watcher.subscribe).mockImplementation(
-      (
-        _path: string,
-        cb: (err: Error | null, events: watcher.Event[]) => void,
-      ) => {
-        watcherCallback = cb;
-        return Promise.resolve({
-          unsubscribe: vi.fn(),
-        } as unknown as watcher.AsyncSubscription);
-      },
-    );
+    vi.useFakeTimers();
+    try {
+      let watcherCallback: (
+        err: Error | null,
+        events: watcher.Event[],
+      ) => void;
+      vi.mocked(watcher.subscribe).mockImplementation(
+        (
+          _path: string,
+          cb: (err: Error | null, events: watcher.Event[]) => void,
+        ) => {
+          watcherCallback = cb;
+          return Promise.resolve({
+            unsubscribe: vi.fn(),
+          } as unknown as watcher.AsyncSubscription);
+        },
+      );
 
-    await projectManager.openProject("/test/project");
+      await projectManager.openProject("/test/project");
 
-    // Trigger change
-    const events = [
-      { path: "/test/project/src/NewComp.tsx", type: "update" as const },
-    ];
-    await watcherCallback!(null, events);
+      // Trigger change
+      const events = [
+        { path: "/test/project/src/NewComp.tsx", type: "update" as const },
+      ];
+      await watcherCallback!(null, events);
+      await vi.advanceTimersByTimeAsync(250);
 
-    expect(analyzeProject).toHaveBeenCalledTimes(2);
-    expect(mockDb.close).toHaveBeenCalled();
+      expect(analyzeProject).toHaveBeenCalledTimes(2);
+      expect(mockDb.close).toHaveBeenCalled();
+    } finally {
+      await projectManager.closeAll();
+      vi.useRealTimers();
+    }
   });
 
   it("should handle watcher errors", async () => {
@@ -576,6 +586,334 @@ describe("ProjectManager", () => {
       expect.stringContaining("Watcher error"),
       expect.any(Error),
     );
+  });
+
+  describe("watcher hardening and freshness", () => {
+    const projectPath = "/test/project";
+    const graph = {
+      src: projectPath,
+      files: {},
+      edges: [],
+    } as unknown as JsonData;
+
+    interface WatcherHarness {
+      callback?: (err: Error | null, events: watcher.Event[]) => void;
+      subscriptions: { unsubscribe: ReturnType<typeof vi.fn> }[];
+    }
+
+    const captureWatcher = (): WatcherHarness => {
+      const harness: WatcherHarness = { subscriptions: [] };
+      vi.mocked(watcher.subscribe).mockImplementation(
+        (
+          _path: string,
+          cb: (err: Error | null, events: watcher.Event[]) => void,
+        ) => {
+          harness.callback = cb;
+          const subscription = { unsubscribe: vi.fn() };
+          harness.subscriptions.push(subscription);
+          return Promise.resolve(
+            subscription as unknown as watcher.AsyncSubscription,
+          );
+        },
+      );
+      return harness;
+    };
+
+    const event = (p: string): watcher.Event[] => [{ path: p, type: "update" }];
+
+    const deferredGraph = () => {
+      let resolve!: (value: JsonData) => void;
+      const promise = new Promise<JsonData>((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+
+    it("reports no freshness before the project is open", async () => {
+      const info = await projectManager.getWorkspaceInfo(projectPath);
+      expect(info.lastRunAt).toBeNull();
+      expect(info.stale).toBe(false);
+    });
+
+    it("keeps freshness when a workspace database is found", async () => {
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) =>
+          String(p).endsWith("workspace.sqlite"),
+      );
+      const workspace = await projectManager.getWorkspaceInfo(projectPath);
+      expect(workspace).toMatchObject({
+        isMonorepo: false,
+        packages: [],
+        lastRunAt: null,
+        stale: false,
+      });
+
+      vi.mocked(fs.existsSync).mockImplementation(
+        (p: string | fs.PathLike) => String(p).endsWith("central.sqlite"),
+      );
+      const central = await projectManager.getWorkspaceInfo(projectPath);
+      expect(central).toMatchObject({
+        isMonorepo: false,
+        packages: [],
+        lastRunAt: null,
+        stale: false,
+      });
+    });
+
+    it("finds freshness for a multi-package project record", async () => {
+      captureWatcher();
+      // A non-matching record first exercises the scan's skip branch.
+      await projectManager.openProject("/other");
+      await projectManager.openProject(projectPath, undefined, []);
+
+      const root = await projectManager.getWorkspaceInfo(projectPath);
+      expect(root.stale).toBe(false);
+      expect(typeof root.lastRunAt).toBe("string");
+
+      const missingSub = await projectManager.getWorkspaceInfo(
+        projectPath,
+        "missing",
+      );
+      expect(missingSub.lastRunAt).toBeNull();
+      expect(missingSub.stale).toBe(false);
+
+      await projectManager.closeAll();
+
+      captureWatcher();
+      await projectManager.openProject(projectPath, "pkg-a", ["pkg-a"]);
+      const pkg = await projectManager.getWorkspaceInfo(
+        projectPath,
+        "pkg-a",
+      );
+      expect(pkg.stale).toBe(false);
+      expect(typeof pkg.lastRunAt).toBe("string");
+
+      const missingRoot = await projectManager.getWorkspaceInfo(projectPath);
+      expect(missingRoot.lastRunAt).toBeNull();
+      expect(missingRoot.stale).toBe(false);
+    });
+
+    it("coalesces events and runs once, trailing the last one", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+        expect(analyzeProject).toHaveBeenCalledTimes(1);
+
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        await vi.advanceTimersByTimeAsync(100);
+        harness.callback!(null, event(`${projectPath}/src/B.ts`));
+
+        await vi.advanceTimersByTimeAsync(249);
+        expect(analyzeProject).toHaveBeenCalledTimes(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(analyzeProject).toHaveBeenCalledTimes(2);
+
+        const info = projectManager.getProject(projectPath)!;
+        expect(info.dirtyAt).toBeUndefined();
+        expect(info.lastRunAt).toBeDefined();
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("runs immediately when NEXIQ_WATCHER_DEBOUNCE_MS is 0", async () => {
+      vi.stubEnv("NEXIQ_WATCHER_DEBOUNCE_MS", "0");
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        expect(analyzeProject).toHaveBeenCalledTimes(2);
+      } finally {
+        await projectManager.closeAll();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it.each(["", "nonsense", "-1"])(
+      "falls back to the default debounce for %s",
+      async (value) => {
+        vi.useFakeTimers();
+        vi.stubEnv("NEXIQ_WATCHER_DEBOUNCE_MS", value);
+        try {
+          const harness = captureWatcher();
+          await projectManager.openProject(projectPath);
+
+          harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+          await vi.advanceTimersByTimeAsync(249);
+          expect(analyzeProject).toHaveBeenCalledTimes(1);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(analyzeProject).toHaveBeenCalledTimes(2);
+        } finally {
+          await projectManager.closeAll();
+          vi.unstubAllEnvs();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("ignores events that are not source files", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        harness.callback!(null, event(`${projectPath}/README.md`));
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(analyzeProject).toHaveBeenCalledTimes(1);
+        const info = await projectManager.getWorkspaceInfo(projectPath);
+        expect(info.stale).toBe(false);
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("runs one rerun when changes arrive during an in-flight analysis", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        const firstRerun = deferredGraph();
+        vi.mocked(analyzeProject).mockReturnValueOnce(firstRerun.promise);
+
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        await vi.advanceTimersByTimeAsync(250);
+        expect(analyzeProject).toHaveBeenCalledTimes(2);
+
+        const info = projectManager.getProject(projectPath)!;
+        expect(info.watchAnalysisInFlight).toBe(true);
+
+        // Two separate events while the run is in flight must collapse into
+        // exactly one queued rerun.
+        harness.callback!(null, event(`${projectPath}/src/B.ts`));
+        harness.callback!(null, event(`${projectPath}/src/C.ts`));
+        expect(info.watchRerunPending).toBe(true);
+
+        firstRerun.resolve(graph);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(analyzeProject).toHaveBeenCalledTimes(2);
+        expect(info.watchAnalysisInFlight).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(250);
+        expect(analyzeProject).toHaveBeenCalledTimes(3);
+        expect(info.watchRerunPending).toBe(false);
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("reports stale from an event until the rerun succeeds", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        const initial = await projectManager.getWorkspaceInfo(projectPath);
+        expect(initial.stale).toBe(false);
+        expect(typeof initial.lastRunAt).toBe("string");
+
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        const dirty = await projectManager.getWorkspaceInfo(projectPath);
+        expect(dirty.stale).toBe(true);
+        expect(dirty.lastRunAt).toBe(initial.lastRunAt);
+
+        await vi.advanceTimersByTimeAsync(250);
+        const fresh = await projectManager.getWorkspaceInfo(projectPath);
+        expect(fresh.stale).toBe(false);
+        expect(fresh.lastRunAt).not.toBe(initial.lastRunAt);
+
+        projectManager.getProject(projectPath)!.lastRunAt = undefined;
+        const unknown = await projectManager.getWorkspaceInfo(projectPath);
+        expect(unknown.lastRunAt).toBeNull();
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("stays stale after a failed rerun and recovers on the next event", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        vi.mocked(analyzeProject).mockRejectedValueOnce(
+          new Error("analysis failed"),
+        );
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        await vi.advanceTimersByTimeAsync(250);
+
+        expect(
+          (await projectManager.getWorkspaceInfo(projectPath)).stale,
+        ).toBe(true);
+
+        harness.callback!(null, event(`${projectPath}/src/B.ts`));
+        await vi.advanceTimersByTimeAsync(250);
+
+        expect(
+          (await projectManager.getWorkspaceInfo(projectPath)).stale,
+        ).toBe(false);
+        expect(analyzeProject).toHaveBeenCalledTimes(3);
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("clears a pending debounce timer when the project closes", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        expect(
+          projectManager.getProject(projectPath)!.watchTimer,
+        ).toBeDefined();
+
+        await projectManager.closeAll();
+        await vi.advanceTimersByTimeAsync(1000);
+        // A late callback from the (mocked) subscription must not re-arm work.
+        harness.callback!(null, event(`${projectPath}/src/B.ts`));
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(analyzeProject).toHaveBeenCalledTimes(1);
+        expect(harness.subscriptions[0]?.unsubscribe).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not apply a rerun that completes after close", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        const inFlight = deferredGraph();
+        vi.mocked(analyzeProject).mockReturnValueOnce(inFlight.promise);
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        await vi.advanceTimersByTimeAsync(250);
+        expect(analyzeProject).toHaveBeenCalledTimes(2);
+
+        await projectManager.closeAll();
+        const closeCallsAfterClose = mockDb.close.mock.calls.length;
+
+        inFlight.resolve(graph);
+        await vi.advanceTimersByTimeAsync(250);
+
+        expect(mockDb.close).toHaveBeenCalledTimes(closeCallsAfterClose);
+        expect(analyzeProject).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   describe("Labeling", () => {
