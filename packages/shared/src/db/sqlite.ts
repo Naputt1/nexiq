@@ -13,6 +13,8 @@ import type {
   ExportRow,
   PackageRow,
   PackageDependencyRow,
+  RouteRow,
+  RouteLinkRow,
 } from "../index.js";
 
 export class SqliteDB {
@@ -89,6 +91,15 @@ export class SqliteDB {
       .prepare("SELECT * FROM resolve_errors")
       .all() as ResolveErrorRow[];
 
+    // Route tables are created by route-scanner extensions, so they may not
+    // exist in a cache DB at all — only read them when present.
+    const routes = this.tableExists("routes")
+      ? (this.db.prepare("SELECT * FROM routes").all() as RouteRow[])
+      : undefined;
+    const route_links = this.tableExists("route_links")
+      ? (this.db.prepare("SELECT * FROM route_links").all() as RouteLinkRow[])
+      : undefined;
+
     return {
       packages,
       package_dependencies,
@@ -99,11 +110,23 @@ export class SqliteDB {
       renders,
       exports,
       relations,
+      routes,
+      route_links,
       analysis_runs,
       file_run_status,
       file_analysis_errors,
       resolve_errors,
     };
+  }
+
+  private tableExistsStmt?: Statement;
+  private tableExists(name: string): boolean {
+    if (!this.tableExistsStmt) {
+      this.tableExistsStmt = this.db.prepare(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+      );
+    }
+    return this.tableExistsStmt.get(name) !== undefined;
   }
 
   public close() {
