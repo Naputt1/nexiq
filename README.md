@@ -102,7 +102,7 @@ anti-patterns — see the [nexiq MCP skill](./DOCS/skills/nexiq-mcp.md).
 - Run an MCP-compatible backend server for project-aware tooling and editor or agent integrations.
 - Share common graph, data, and SQLite-backed utilities across packages with `@nexiq/shared`.
 - Build custom extensions that add graph tasks, UI sections, and MCP tools.
-- Scan framework routers into the graph with route scanner extensions (React Router, Next.js App Router, TanStack Router) and read them back over MCP via `*_get_routes` tools.
+- Scan framework routers into the graph with route scanner extensions (React Router v5/v6/v7, Next.js App Router, TanStack Router file-based and code-based) and read them back over MCP via `*_get_routes` tools.
 
 ## How The Packages Fit Together
 
