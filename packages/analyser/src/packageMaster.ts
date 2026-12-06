@@ -691,6 +691,9 @@ export class PackageMaster {
   private getWorkerCount(fileCount: number) {
     // Don't spawn `threads` workers for a project that only has a handful of
     // files — scale the pool down to roughly one worker per MIN_FILES_PER_WORKER.
+    // `threads` is also the hard ceiling: in monorepo mode centralMaster hands
+    // down each package's share of the budget (see planWorkers), so a nested
+    // pool can never exceed it however the per-file scaling works out.
     const { minPerWorker } = workerPoolThresholds();
     const scaled = Math.ceil(fileCount / minPerWorker);
     return Math.max(1, Math.min(this.threads, scaled));

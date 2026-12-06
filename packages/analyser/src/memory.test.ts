@@ -127,10 +127,46 @@ describe("planWorkers", () => {
     }
   });
 
-  it("lets explicit options win over the plan", () => {
+  it("treats explicit fileWorkerThreads as a per-package ceiling", () => {
+    // 10 packages, packageConcurrency 3, budget 4 → at most 1 thread/package.
     expect(
       planWorkers(10, { packageConcurrency: 3, fileWorkerThreads: 5 }),
-    ).toEqual({ packageConcurrency: 3, fileWorkerThreads: 5 });
+    ).toEqual({ packageConcurrency: 3, fileWorkerThreads: 1 });
+  });
+
+  it("divides an explicit thread count across packages", () => {
+    // Default packageConcurrency for 4 packages is 2 → 2 threads each.
+    expect(planWorkers(4, { fileWorkerThreads: 8 })).toEqual({
+      packageConcurrency: 2,
+      fileWorkerThreads: 2,
+    });
+    // More concurrent packages means a smaller share each.
+    expect(
+      planWorkers(4, { packageConcurrency: 4, fileWorkerThreads: 8 }),
+    ).toEqual({ packageConcurrency: 4, fileWorkerThreads: 1 });
+
+    for (const packageCount of [2, 3, 4, 8, 16]) {
+      const plan = planWorkers(packageCount, { fileWorkerThreads: 16 });
+      expect(plan.fileWorkerThreads).toBeGreaterThanOrEqual(1);
+      expect(
+        plan.packageConcurrency * plan.fileWorkerThreads,
+      ).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it("keeps a lower explicit thread count", () => {
+    expect(planWorkers(4, { fileWorkerThreads: 1 })).toEqual({
+      packageConcurrency: 2,
+      fileWorkerThreads: 1,
+    });
+  });
+
+  it("keeps an explicit thread count for a single package", () => {
+    // The CLI passes cpus.length for single-package analysis and expects it.
+    expect(planWorkers(1, { fileWorkerThreads: 8 })).toEqual({
+      packageConcurrency: 1,
+      fileWorkerThreads: 8,
+    });
   });
 
   it("honours a single explicit option", () => {

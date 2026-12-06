@@ -59,9 +59,29 @@ export function readMemoryBudget(): MemoryBudget {
 }
 
 /**
+ * Per-package share of the worker budget when `packageConcurrency` package
+ * pools run at the same time. At least one worker per package.
+ */
+function packageWorkerShare(
+  totalWorkers: number,
+  packageConcurrency: number,
+): number {
+  return Math.max(
+    1,
+    Math.floor(totalWorkers / Math.max(1, packageConcurrency)),
+  );
+}
+
+/**
  * Splits the worker budget across package-level and file-level parallelism.
- * The product never exceeds the total worker budget. Explicit options win
- * over the plan.
+ * The product never exceeds the total worker budget, unless the caller
+ * explicitly raises `packageConcurrency` above it.
+ *
+ * In a multi-package workspace an explicit `fileWorkerThreads` is a PER-PACKAGE
+ * CEILING, not a grant: it is clamped to the package's share of the budget so
+ * `packages × threads` cannot oversubscribe the machine. A single package keeps
+ * the caller's explicit value unchanged (the CLI passes `cpus.length` and
+ * expects full parallelism).
  */
 export function planWorkers(
   packageCount: number,
@@ -76,9 +96,11 @@ export function planWorkers(
   const packageConcurrency =
     options.packageConcurrency ??
     Math.min(packages, Math.max(1, Math.floor(totalWorkers / 2)));
+  const share = packageWorkerShare(totalWorkers, packageConcurrency);
   const fileWorkerThreads =
-    options.fileWorkerThreads ??
-    Math.max(1, Math.floor(totalWorkers / packageConcurrency));
+    options.fileWorkerThreads === undefined || packages === 1
+      ? (options.fileWorkerThreads ?? share)
+      : Math.max(1, Math.min(options.fileWorkerThreads, share));
 
   return { packageConcurrency, fileWorkerThreads };
 }
