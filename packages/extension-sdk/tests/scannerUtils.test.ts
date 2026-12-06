@@ -90,6 +90,26 @@ describe("collectSourceFiles", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it("ignores common build-output directories", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-sdk-outdirs-"));
+    const write = (relative: string, content: string): void => {
+      const file = path.join(root, relative);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, content);
+    };
+    write("src/app.tsx", "export const a = 1;");
+    write("out-build/bundle/app.tsx", "export const b = 1;");
+    write("out/main.js", "export const c = 1;");
+    write(".output/server/index.mjs.ts", "export const d = 1;");
+
+    const files = collectSourceFiles(root)
+      .map((file) => path.relative(root, file).split(path.sep).join("/"))
+      .sort();
+    expect(files).toEqual(["src/app.tsx"]);
+
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   it("accepts a single source file and returns empty for others or missing roots", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-sdk-walk2-"));
     fs.writeFileSync(path.join(root, "a.tsx"), "export const a = 1;");

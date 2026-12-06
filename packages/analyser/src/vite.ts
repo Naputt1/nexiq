@@ -64,7 +64,9 @@ export function getViteAliases(
               }
 
               if (argument == null || argument.length < 2) {
-                console.error("Invalid alias format", val);
+                console.error(
+                  `vite alias "${key}": unsupported value type, skipped`,
+                );
                 return;
               }
 
