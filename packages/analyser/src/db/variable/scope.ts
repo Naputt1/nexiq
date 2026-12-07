@@ -263,27 +263,17 @@ export class Scope {
     return data;
   }
 
-  /**
-   * The nearest variable that owns this scope, walking up the scope chain.
-   * Block scopes are created without an owner, so their variables belong to
-   * the enclosing function/class variable's scope.
-   */
-  private getOwnerVariable(): Variable | undefined {
-    if (this.owner) return this.owner;
-    return this.parent?.getOwnerVariable();
-  }
-
   public toDBRow(
     batch: DBBatch,
     scopeId: string,
     _parentScopeId: string | null,
     skeletons?: PersistedVarSkeletons,
   ): void {
-    // 1. Process variables in this scope. Parent-child edges are emitted for
-    // relational consumers, but the canonical nesting source for rebuilding
-    // the var tree is the scope graph (`entities.scope_id` + `scopes.parent_id`):
-    // it also covers block-scoped variables, which have no parent entity.
-    const owner = this.getOwnerVariable();
+    // 1. Process variables in this scope. Variable nesting is carried by the
+    // scope graph (`entities.scope_id` + `scopes.parent_id`), which also covers
+    // block-scoped variables that have no parent entity. No denormalized
+    // parent-child relation rows are written: no consumer reads them, and they
+    // could not be distinguished from scope-derived nesting on rehydration.
     for (const v of this.variables.values()) {
       v.toDBRow(batch, scopeId, skeletons);
       // JSX variables write their own render tree (including nested renders).
@@ -298,16 +288,6 @@ export class Scope {
             insertRenderTree(batch, render, null, parentEntityId);
           }
         }
-      }
-      if (owner) {
-        batch.relations.add({
-          from_id: owner.id,
-          to_id: v.id,
-          kind: "parent-child",
-          line: null,
-          column: null,
-          data_json: null,
-        });
       }
     }
 

@@ -24,12 +24,32 @@ import { getVariableNameKey } from "../../analyzer/pattern.ts";
 export class PersistedVarSkeletons extends Map<string, ComponentFileVar> {}
 
 /**
+ * Entity columns that duplicate the serialized getData() base fields. They are
+ * stripped from the persisted skeleton (entities.data_json) and replayed from
+ * the row on rehydration, in their canonical base-field order.
+ */
+const SLIM_BASE_FIELDS = [
+  "id",
+  "kind",
+  "type",
+  "file",
+  "declarationKind",
+  "loc",
+] as const;
+
+/**
  * A variable's serialized getData() form with its recursive fields emptied:
  * nested variables become `{}`, renders become `{}`/`null`, and the root render
  * id plus child render ids are kept so render rows can be attached again.
+ *
+ * Base fields already carried by the entity row (`id`, `kind`, `type`, `file`,
+ * `declarationKind`, `loc`) are dropped: they are replayed from columns in
+ * `SqliteDB.parseVarSkeleton`, which keeps the row-fallback tree byte-identical
+ * while writing ~17MB less on the mattermost fixture.
  */
 export function toVarSkeleton(v: ComponentFileVar): ComponentFileVar {
   const skeleton = { ...v } as Record<string, unknown>;
+  for (const field of SLIM_BASE_FIELDS) delete skeleton[field];
   if ("var" in skeleton) skeleton.var = {};
   if ("children" in skeleton) {
     skeleton.__childrenIds = Object.keys(

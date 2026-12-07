@@ -192,9 +192,8 @@ describe("MCP Tools Integration", () => {
         if (sql.includes("WHERE r.kind = 'usage-read'")) {
           s.all.mockReturnValue([
             {
-              line: 10, column: 5,
+              line: 10, column: 5, file: "/src/PostList.tsx",
               data_json: JSON.stringify({
-                filePath: "/src/PostList.tsx",
                 ownerId: postListEntityId,
                 ownerKind: "component",
                 accessPath: ["postListIds"],
@@ -202,9 +201,8 @@ describe("MCP Tools Integration", () => {
               }),
             },
             {
-              line: 20, column: 8,
+              line: 20, column: 8, file: "/src/ToastWrapper.tsx",
               data_json: JSON.stringify({
-                filePath: "/src/ToastWrapper.tsx",
                 ownerId: toastEntityId,
                 ownerKind: "component",
                 accessPath: ["postListIds"],
@@ -236,9 +234,8 @@ describe("MCP Tools Integration", () => {
         if (sql.includes("WHERE r.kind = 'usage-read'")) {
           s.all.mockReturnValue([
             {
-              line: 10, column: 5,
+              line: 10, column: 5, file: "/src/LoginForm.tsx",
               data_json: JSON.stringify({
-                filePath: "/src/LoginForm.tsx",
                 ownerId: "ent-loginform",
                 ownerKind: "component",
                 accessPath: ["user", "data", "role"],
@@ -246,9 +243,8 @@ describe("MCP Tools Integration", () => {
               }),
             },
             {
-              line: 20, column: 8,
+              line: 20, column: 8, file: "/src/Profile.tsx",
               data_json: JSON.stringify({
-                filePath: "/src/Profile.tsx",
                 ownerId: "ent-profile",
                 ownerKind: "component",
                 accessPath: ["user", "data", "role"],

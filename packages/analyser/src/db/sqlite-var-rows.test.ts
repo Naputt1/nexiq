@@ -108,7 +108,8 @@ describe("sqlite var rows fidelity", () => {
         expect(persistedPaths.length).toBe(Object.keys(graph.files).length);
 
         // #62: same-name declarations must become distinct entities, each in
-        // its own scope with its own parent-child edge.
+        // its own scope. Nesting is carried by the scope graph, not by
+        // denormalized parent-child relation rows (v15 stopped writing them).
         const sharedRows = db.db
           .prepare(
             "SELECT id, scope_id, line FROM entities WHERE name = 'shared' ORDER BY line",
@@ -116,6 +117,7 @@ describe("sqlite var rows fidelity", () => {
           .all() as Array<{ id: string; scope_id: string; line: number }>;
         expect(sharedRows).toHaveLength(3);
         expect(new Set(sharedRows.map((row) => row.id)).size).toBe(3);
+        expect(new Set(sharedRows.map((row) => row.scope_id)).size).toBe(3);
         for (const row of sharedRows) {
           expect(
             db.db
@@ -123,15 +125,12 @@ describe("sqlite var rows fidelity", () => {
               .get(row.scope_id),
           ).toBeDefined();
         }
-        const sharedParentEdges = db.db
+        const parentChildRows = db.db
           .prepare(
-            `SELECT COUNT(*) AS count FROM relations
-             WHERE kind = 'parent-child' AND to_id IN (${sharedRows
-               .map(() => "?")
-               .join(", ")})`,
+            "SELECT COUNT(*) AS count FROM relations WHERE kind = 'parent-child'",
           )
-          .get(...sharedRows.map((row) => row.id)) as { count: number };
-        expect(sharedParentEdges.count).toBeGreaterThanOrEqual(2);
+          .get() as { count: number };
+        expect(parentChildRows.count).toBe(0);
 
         // Fast path: the var tree and block scopes stay in the blob.
         const blobs = db.db

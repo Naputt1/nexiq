@@ -607,12 +607,16 @@ describe("analyser corner fixtures", () => {
     expect(relation).toBeDefined();
     expect(relation!.to_id).toBe("symbol:import:/src/HocCall.tsx:connect");
     expect(relation!.line).toBe(7);
-    expect(JSON.parse(relation!.data_json)).toMatchObject({
+    // v15 keeps `filePath`/`line`/`column` in the row columns instead of
+    // repeating them in the occurrence JSON; loadFileResults replays them.
+    const stored = JSON.parse(relation!.data_json) as Record<string, unknown>;
+    expect(stored).toMatchObject({
       displayLabel: "connect",
       ownerKind: "module",
-      filePath: "/src/HocCall.tsx",
-      line: 7,
     });
+    expect(stored).not.toHaveProperty("filePath");
+    expect(stored).not.toHaveProperty("line");
+    expect(stored).not.toHaveProperty("column");
     db.close();
   });
 
