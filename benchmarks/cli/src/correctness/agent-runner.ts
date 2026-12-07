@@ -205,14 +205,10 @@ export async function runAgent(options: {
         { ...(call.arguments as Record<string, unknown>) },
         declaredSubProjects,
       );
-      if (
-        call.name.startsWith("get_") ||
-        call.name.startsWith("list_") ||
-        call.name === "read_file" ||
-        call.name === "grep_search"
-      ) {
-        args.projectPath = options.projectRoot;
-      }
+      // Every nexiq MCP tool is project-scoped; force the canonical root so a
+      // hallucinated projectPath can never trigger an analysis of a wrong
+      // directory (observed: the model sent "/Users" on the large corpus).
+      args.projectPath = options.projectRoot;
       traceCalls.push({ name: call.name, args });
 
       let content: string;

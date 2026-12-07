@@ -602,3 +602,45 @@ for the new tools; no cost claim is made here.
   dependents on real analyzer data — the exact opposite of its contract.
 - Does not prove either tool saves tokens or calls versus grep; that requires
   the blocked agent run.
+
+## 2026-12-07 — 3-trial E/F slice after evidence + steering fixes
+
+Stack under test: #139 (candidate evidence + prompt trust), #138 (subProject
+sanitizer, negative bail-out), harness projectPath force, no-packageName
+scoping steering. Slice: large-E1..E6, large-F1..F4, both arms, 3 trials.
+
+Per-query nexiq arm vs the 2026-12-07 full-run baseline (mean tokens/trial):
+
+| query | baseline | slice | Δ | f1 base→slice | grep f1 slice |
+|---|---|---|---|---|---|
+| large-E1 | 38,500 | 49,546 | +29% | 1.00→1.00 | 1.00 |
+| large-E2 | 92,072 | 67,383 | −27% | 0.44→0.56 | 0.00 |
+| large-E3 | 33,685 | 42,188 | +25% | 1.00→1.00 | 1.00 |
+| large-E4 | 24,407 | 36,314 | +49% | 1.00→1.00 | 1.00 |
+| large-E5 | 46,258 | 38,945 | −16% | 1.00→1.00 | 1.00 |
+| large-E6 | 34,029 | 45,801 | +35% | 1.00→1.00 | 1.00 |
+| large-F1 | 1,890 | 3,657 | +93% | 1.00→1.00 | 1.00 |
+| large-F2 | 9,040 | 16,394 | +81% | 1.00→0.67 | 1.00 |
+| large-F3 | 41,022 | 42,262 | +3% | 1.00→0.33 | 0.67 |
+| large-F4 | 35,513 | 35,504 | 0% | 1.00→0.00 | 0.67 |
+
+Slice totals: nexiq 356,416 → 377,994 tokens (+6%, ~flat); calls −17%→ mixed.
+Slice macroF1: nexiq 0.944 → 0.756; grep 0.850 → 0.833.
+
+Findings:
+
+1. **E2 improved as designed** (0.44→0.56; grep collapsed 0.17→0.00): the
+   evidence + no-scoping steering works where the tool is trusted.
+2. **F-series regressed through a product gap, not steering**: #138's
+   sanitizer lets *declared* subProjects through; the model scopes
+   `find_unused_exports`/`get_symbol_info` to `packages/client` /
+   `packages/components`, the server analyses only that package (issue #147),
+   and the nexiq arm answers negatives wrongly — F4 1.00→0.00 (grep 0.67).
+   F2#1 also false-positived once (48 predictions).
+3. Net: the slice still ends nexiq 0.756 vs grep 0.833. Dead-code (E-series)
+   is at parity-or-better; the negative queries are the remaining leak and
+   they trace to #147, not to prompt behavior.
+
+No README claim updated. Next: fix #147 (suppress subProject scoping for
+find_unused_exports or return partial + unanalysed-sibling reason), then
+re-run the F-series only.
