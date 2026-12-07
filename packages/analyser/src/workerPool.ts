@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
-import { readMemoryBudget } from "./memory.ts";
+import { readWorkerHeapMB } from "./memory.ts";
 import type {
   AnalyzerWorkerMessage,
   AnalyzerWorkerRequest,
@@ -38,11 +38,14 @@ export function resolveWorkerScript(): string {
  * retired and, if any surviving workers remain, the task is retried once.
  */
 const TASK_TIMEOUT_MS = 60_000;
-/** Bound each analyzer thread so one huge file cannot balloon the process. */
-const WORKER_HEAP_MB = Number(
-  process.env.NEXIQ_WORKER_HEAP_MB || readMemoryBudget().workerHeapMB,
-);
 const isDev = process.env.MODE === "development";
+
+/**
+ * Analyzes files in the parent process when no worker could run them. Must be
+ * synchronous: it runs while the pool drains, and the batch's promise settles
+ * only after every file has been handled.
+ */
+export type SerialFallback = (filePaths: string[]) => void;
 
 function log(...args: unknown[]) {
   if (isDev) {
@@ -75,6 +78,7 @@ export class WorkerPool {
     }
   >();
   private isTerminating = false;
+  private readonly workerHeapMB: number;
   private configureWaiters = new Map<
     Worker,
     { resolve: () => void; reject: (err: Error) => void }
@@ -84,7 +88,9 @@ export class WorkerPool {
     private size: number,
     private workerScript: string,
     private workerData?: WorkerSessionConfig,
+    private serialFallback?: SerialFallback | undefined,
   ) {
+    this.workerHeapMB = readWorkerHeapMB(size);
     for (let i = 0; i < size; i++) {
       this.spawnWorker();
     }
@@ -136,7 +142,7 @@ export class WorkerPool {
       execArgv: this.buildExecArgv(),
       env: { ...process.env },
       workerData: this.workerData,
-      resourceLimits: { maxOldGenerationSizeMb: WORKER_HEAP_MB },
+      resourceLimits: { maxOldGenerationSizeMb: this.workerHeapMB },
     });
 
     worker.stdout.on("data", (data) => {
@@ -149,7 +155,7 @@ export class WorkerPool {
     worker.on("message", (msg: AnalyzerWorkerResponse) =>
       this.onWorkerMessage(worker, msg),
     );
-    worker.on("error", (err) => this.onWorkerDied(worker, err));
+    worker.on("error", (err: Error) => this.onWorkerDied(worker, err));
     worker.on("exit", (code) => {
       if (code !== 0) {
         this.onWorkerDied(
@@ -206,7 +212,7 @@ export class WorkerPool {
    * The in-flight task (if any) is rejected. Any tasks remaining in the
    * queue will still be served by the surviving workers.
    */
-  private onWorkerDied(worker: Worker, err: Error | unknown) {
+  private onWorkerDied(worker: Worker, err: Error) {
     const workerIndex = this.workers.findIndex((w) => w.worker === worker);
     if (workerIndex === -1) return; // already removed (duplicate event)
 
@@ -225,38 +231,94 @@ export class WorkerPool {
 
     const configureWaiter = this.configureWaiters.get(worker);
     this.configureWaiters.delete(worker);
-    configureWaiter?.reject(
-      err instanceof Error ? err : new Error(String(err)),
-    );
+    configureWaiter?.reject(err);
 
-    // Reject the in-flight task so its Promise settles
-    if (task) {
-      if (task.entry.timer) {
-        clearTimeout(task.entry.timer);
-      }
-      task.reject(err instanceof Error ? err : new Error(String(err)));
-    }
-
-    // If the pool is now completely empty and there are queued tasks,
-    // reject them all rather than hanging forever.
-    if (this.workers.length === 0 && this.taskQueue.length > 0) {
-      console.error(
-        `[WorkerPool] All workers have died. Rejecting ${this.taskQueue.length} queued task(s).`,
-      );
+    // The in-flight batch and every queued batch must still be analyzed. When
+    // the pool is empty there is nobody left to run them, so hand them to the
+    // serial fallback instead of rejecting (and silently dropping) the files.
+    if (this.workers.length === 0) {
       const drained = this.taskQueue.splice(0);
-      for (const queued of drained) {
-        if (queued.timer) {
-          clearTimeout(queued.timer);
+      const entries = task ? [task.entry, ...drained] : drained;
+      if (this.serialFallback && entries.length > 0) {
+        this.fallbackToSerial(err, entries);
+        return;
+      }
+
+      // No fallback: reject the in-flight task and queue rather than hanging.
+      if (task) {
+        if (task.entry.timer) {
+          clearTimeout(task.entry.timer);
         }
-        queued.reject(
-          new Error("WorkerPool exhausted: all workers have crashed"),
+        task.reject(err);
+      }
+      if (drained.length > 0) {
+        console.error(
+          `[WorkerPool] All workers have died. Rejecting ${drained.length} queued task(s).`,
         );
+        for (const queued of drained) {
+          if (queued.timer) {
+            clearTimeout(queued.timer);
+          }
+          queued.reject(
+            new Error("WorkerPool exhausted: all workers have crashed"),
+          );
+        }
       }
       return;
     }
 
-    // Otherwise let surviving workers pick up queued tasks
+    // Surviving workers take over the queue. The dead worker's in-flight
+    // batch is rejected so its caller can fall back to serial analysis.
+    if (task) {
+      if (task.entry.timer) {
+        clearTimeout(task.entry.timer);
+      }
+      task.reject(err);
+    }
     this.nextTask();
+  }
+
+  /**
+   * Run every batch the dead pool could not run in-process, then settle their
+   * promises. The caller sees a normal empty batch response marked
+   * `serialFallback`, so the files are never merged twice or counted failed.
+   */
+  private fallbackToSerial(err: Error, entries: TaskEntry[]) {
+    const filePaths = entries.flatMap((entry) => entry.task.filePaths);
+    for (const entry of entries) {
+      if (entry.timer) {
+        clearTimeout(entry.timer);
+      }
+    }
+
+    const code = (err as { code?: unknown }).code;
+    const reason =
+      typeof code === "string" && code.length > 0 ? code : err.message;
+    console.error(
+      `[WorkerPool] worker pool died (${reason}); falling back to serial analysis for ${filePaths.length} remaining files`,
+    );
+
+    try {
+      this.serialFallback!(filePaths);
+    } catch (fallbackError) {
+      const fallbackFailure =
+        fallbackError instanceof Error
+          ? fallbackError
+          : new Error(String(fallbackError));
+      for (const entry of entries) {
+        entry.reject(fallbackFailure);
+      }
+      return;
+    }
+
+    const response: AnalyzerWorkerResponse = {
+      type: "batch_result",
+      results: [],
+      serialFallback: true,
+    };
+    for (const entry of entries) {
+      entry.resolve(response);
+    }
   }
 
   private onTaskTimeout(entry: TaskEntry, worker: Worker) {
@@ -285,6 +347,19 @@ export class WorkerPool {
    * Worker startup latency, from spawn to "module graph loaded" signal.
    * `wall` is the max (loads happen concurrently), `total` is the summed CPU.
    */
+  /** True while at least one worker thread can still accept tasks. */
+  public get isAlive(): boolean {
+    return this.workers.length > 0;
+  }
+
+  /**
+   * Replace the in-process fallback for the package about to run. A workspace
+   * pool is reused across packages, so the callback must follow the session.
+   */
+  public setSerialFallback(fallback: SerialFallback | undefined): void {
+    this.serialFallback = fallback;
+  }
+
   public getStartupMs(): { wall: number; total: number } {
     const latencies = this.workers
       .map((w) => w.startupMs)
@@ -402,11 +477,23 @@ export class WorkspaceWorkerPool {
    */
   public async acquire(
     sessionConfig: WorkerSessionConfig,
+    serialFallback?: SerialFallback | undefined,
   ): Promise<{ pool: WorkerPool; reused: boolean }> {
+    // A pool that lost every worker cannot be reconfigured. Replace it so the
+    // next package still gets threads instead of failing outright.
+    if (this.pool && !this.pool.isAlive) {
+      this.pool = undefined;
+    }
     if (!this.pool) {
-      this.pool = new WorkerPool(this.size, this.workerScript, sessionConfig);
+      this.pool = new WorkerPool(
+        this.size,
+        this.workerScript,
+        sessionConfig,
+        serialFallback,
+      );
       return { pool: this.pool, reused: false };
     }
+    this.pool.setSerialFallback(serialFallback);
     await this.pool.configure(sessionConfig);
     return { pool: this.pool, reused: true };
   }

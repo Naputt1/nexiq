@@ -237,6 +237,11 @@ function createStatusId(runId: string, filePath: string) {
   return `${runId}:${filePath}`;
 }
 
+function workerFailureReason(error: Error): string {
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && code.length > 0 ? code : error.message;
+}
+
 export interface PackageMasterOptions {
   srcDir: string;
   viteConfigPath: string | null;
@@ -795,132 +800,15 @@ export class PackageMaster {
     let workerTraverseMainTotalMs = 0;
     let workerUsageTotalMs = 0;
     let mainMergeMs = 0;
+    let serialFallbackLogged = false;
 
-    await withPhaseAsync(this.onPhase, "analyze", async () => {
-      if (this.shouldUseWorkerPool(filesToAnalyze.length)) {
-        const workerScript = resolveWorkerScript();
-        const workerCount = this.getWorkerCount(filesToAnalyze.length);
-        const sessionConfig: WorkerSessionConfig = {
-          srcDir: this.srcDir,
-          viteAliases: this.viteAliases,
-          packageJsonData: this.packageJson.rawData,
-          runId: this.runId,
-          tsConfigMap: this.tsConfigManager.toJSON(),
-          tsConfigBaseUrl: this.tsConfigBaseUrl,
-          knownFilePaths: [...this.knownFilePaths],
-        };
-        let reusedPool = false;
-        if (this.workerPoolProvider) {
-          const acquired = await this.workerPoolProvider.acquire(sessionConfig);
-          workerPool = acquired.pool;
-          reusedPool = acquired.reused;
-        } else {
-          workerPool = new WorkerPool(workerCount, workerScript, sessionConfig);
-        }
-        const batchSize = this.getBatchSize(
-          filesToAnalyze.length,
-          workerCount,
-        );
-        const batches: string[][] = [];
-        for (
-          let index = 0;
-          index < filesToAnalyze.length;
-          index += batchSize
-        ) {
-          batches.push(filesToAnalyze.slice(index, index + batchSize));
-        }
-
-        const pending = batches.map(async (batch) => {
-          for (const filePath of batch) {
-            this.markFileStatus(filePath, "running");
-          }
-          try {
-            const ipcStart = performance.now();
-            const response = await workerPool!.runTask({
-              type: "analyze_files",
-              filePaths: batch,
-            });
-            ipcWaitMs += performance.now() - ipcStart;
-            workerCpuTotalMs += response.workerCpuMs || 0;
-            workerSerializeTotalMs += response.serializeMs || 0;
-            workerReadTotalMs += response.workerReadMs || 0;
-            workerParseTotalMs += response.workerParseMs || 0;
-            workerExtractTotalMs += response.workerExtractMs || 0;
-            workerTraverseMainTotalMs += response.workerTraverseMainMs || 0;
-            workerUsageTotalMs += response.workerUsageMs || 0;
-            const resultByFile = new Map(
-              response.results.map((item) => [item.filePath, item]),
-            );
-
-            const mergeStart = performance.now();
-            const processBatch = this.sqlite?.db.transaction(() => {
-              for (const filePath of batch) {
-                const message = resultByFile.get(filePath);
-                if (!message) {
-                  filesFailed++;
-                  this.recordFileError(
-                    filePath,
-                    "worker_runtime",
-                    "Worker batch did not return a result for file",
-                  );
-                  this.markFileStatus(filePath, "worker_crashed");
-                  continue;
-                }
-                if (
-                  this.processAnalyzedFileResult(
-                    filePath,
-                    message,
-                    succeededFiles,
-                  )
-                ) {
-                  filesFailed++;
-                }
-              }
-            });
-
-            if (processBatch) {
-              processBatch();
-            } else {
-              // Fallback if no sqlite (though unlikely in this path)
-              for (const filePath of batch) {
-                const message = resultByFile.get(filePath);
-                if (message) {
-                  this.processAnalyzedFileResult(
-                    filePath,
-                    message,
-                    succeededFiles,
-                  );
-                }
-              }
-            }
-            mainMergeMs += performance.now() - mergeStart;
-          } catch (error) {
-            const err =
-              error instanceof Error ? error : new Error(String(error));
-            for (const filePath of batch) {
-              filesFailed++;
-              this.recordFileError(filePath, "worker_runtime", err.message, {
-                stack: err.stack,
-              });
-              this.markFileStatus(filePath, "worker_crashed");
-            }
-          }
-        });
-      await Promise.all(pending);
-
-      const startupMs = workerPool.getStartupMs();
-      workerStartupWall = startupMs.wall;
-      workerStartupTotal = startupMs.total;
-      if (reusedPool) {
-        // Startup latency belongs to the package that spawned the pool.
-        workerStartupWall = 0;
-        workerStartupTotal = 0;
-      }
-      if (!this.workerPoolProvider) {
-        await workerPool.terminate();
-      }
-    } else {
-      for (const filePath of filesToAnalyze) {
+    /**
+     * Canonical in-process path. Used when no worker pool is wanted and as the
+     * fallback for files a dead pool could not analyze — every file goes
+     * through the same per-file success/error handling either way.
+     */
+    const analyzeSerially = (filePaths: string[]) => {
+      for (const filePath of filePaths) {
         this.markFileStatus(filePath, "running");
         try {
           const result = this.runSingleThreadedAnalysis(filePath);
@@ -968,6 +856,149 @@ export class PackageMaster {
         }
         maybeGc(this.gcState);
       }
+    };
+
+    await withPhaseAsync(this.onPhase, "analyze", async () => {
+      if (this.shouldUseWorkerPool(filesToAnalyze.length)) {
+        const workerScript = resolveWorkerScript();
+        const workerCount = this.getWorkerCount(filesToAnalyze.length);
+        const sessionConfig: WorkerSessionConfig = {
+          srcDir: this.srcDir,
+          viteAliases: this.viteAliases,
+          packageJsonData: this.packageJson.rawData,
+          runId: this.runId,
+          tsConfigMap: this.tsConfigManager.toJSON(),
+          tsConfigBaseUrl: this.tsConfigBaseUrl,
+          knownFilePaths: [...this.knownFilePaths],
+        };
+        let reusedPool = false;
+        if (this.workerPoolProvider) {
+          const acquired = await this.workerPoolProvider.acquire(
+            sessionConfig,
+            analyzeSerially,
+          );
+          workerPool = acquired.pool;
+          reusedPool = acquired.reused;
+        } else {
+          workerPool = new WorkerPool(
+            workerCount,
+            workerScript,
+            sessionConfig,
+            analyzeSerially,
+          );
+        }
+        const batchSize = this.getBatchSize(
+          filesToAnalyze.length,
+          workerCount,
+        );
+        const batches: string[][] = [];
+        for (
+          let index = 0;
+          index < filesToAnalyze.length;
+          index += batchSize
+        ) {
+          batches.push(filesToAnalyze.slice(index, index + batchSize));
+        }
+
+        const pending = batches.map(async (batch) => {
+          for (const filePath of batch) {
+            this.markFileStatus(filePath, "running");
+          }
+          try {
+            const ipcStart = performance.now();
+            const response = await workerPool!.runTask({
+              type: "analyze_files",
+              filePaths: batch,
+            });
+            ipcWaitMs += performance.now() - ipcStart;
+            if (response.serialFallback) {
+              // The pool analyzed this batch in-process before settling the
+              // task; its files are already merged and statused.
+              return;
+            }
+            workerCpuTotalMs += response.workerCpuMs || 0;
+            workerSerializeTotalMs += response.serializeMs || 0;
+            workerReadTotalMs += response.workerReadMs || 0;
+            workerParseTotalMs += response.workerParseMs || 0;
+            workerExtractTotalMs += response.workerExtractMs || 0;
+            workerTraverseMainTotalMs += response.workerTraverseMainMs || 0;
+            workerUsageTotalMs += response.workerUsageMs || 0;
+            const resultByFile = new Map(
+              response.results.map((item) => [item.filePath, item]),
+            );
+
+            const mergeStart = performance.now();
+            const missingFiles: string[] = [];
+            const processBatch = this.sqlite?.db.transaction(() => {
+              for (const filePath of batch) {
+                const message = resultByFile.get(filePath);
+                if (!message) {
+                  // A worker returned an incomplete batch. Do not mark the
+                  // file failed for an infrastructure hiccup; analyze it
+                  // in-process below.
+                  missingFiles.push(filePath);
+                  continue;
+                }
+                if (
+                  this.processAnalyzedFileResult(
+                    filePath,
+                    message,
+                    succeededFiles,
+                  )
+                ) {
+                  filesFailed++;
+                }
+              }
+            });
+
+            if (processBatch) {
+              processBatch();
+            } else {
+              // Fallback if no sqlite (though unlikely in this path)
+              for (const filePath of batch) {
+                const message = resultByFile.get(filePath);
+                if (!message) {
+                  missingFiles.push(filePath);
+                  continue;
+                }
+                this.processAnalyzedFileResult(
+                  filePath,
+                  message,
+                  succeededFiles,
+                );
+              }
+            }
+            if (missingFiles.length > 0) {
+              analyzeSerially(missingFiles);
+            }
+            mainMergeMs += performance.now() - mergeStart;
+          } catch (error) {
+            const err =
+              error instanceof Error ? error : new Error(String(error));
+            if (!serialFallbackLogged) {
+              serialFallbackLogged = true;
+              console.error(
+                `[WorkerPool] worker pool died (${workerFailureReason(err)}); falling back to serial analysis for ${batch.length} remaining files`,
+              );
+            }
+            analyzeSerially(batch);
+          }
+        });
+      await Promise.all(pending);
+
+      const startupMs = workerPool.getStartupMs();
+      workerStartupWall = startupMs.wall;
+      workerStartupTotal = startupMs.total;
+      if (reusedPool) {
+        // Startup latency belongs to the package that spawned the pool.
+        workerStartupWall = 0;
+        workerStartupTotal = 0;
+      }
+      if (!this.workerPoolProvider) {
+        await workerPool.terminate();
+      }
+    } else {
+      analyzeSerially(filesToAnalyze);
     }
     });
 
