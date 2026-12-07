@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   WorkerPool,
   WorkspaceWorkerPool,
+  taskTimeoutMs,
   type SerialFallback,
 } from "./workerPool.ts";
 import type { WorkerSessionConfig } from "./types.ts";
@@ -33,6 +34,40 @@ const tasks = (filePaths: string[]) =>
     type: "analyze_files" as const,
     filePaths: [filePath],
   }));
+
+describe("taskTimeoutMs", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("defaults to a 60s base plus 2s per file", () => {
+    expect(taskTimeoutMs(0)).toBe(60_000);
+    expect(taskTimeoutMs(1)).toBe(62_000);
+    expect(taskTimeoutMs(32)).toBe(124_000);
+    // A 500-file batch a 60s constant would kill.
+    expect(taskTimeoutMs(500)).toBe(1_060_000);
+  });
+
+  it("uses NEXIQ_TASK_TIMEOUT_S as the base", () => {
+    vi.stubEnv("NEXIQ_TASK_TIMEOUT_S", "120");
+    expect(taskTimeoutMs(0)).toBe(120_000);
+    expect(taskTimeoutMs(10)).toBe(140_000);
+  });
+
+  it("disables the watchdog when NEXIQ_TASK_TIMEOUT_S is 0", () => {
+    vi.stubEnv("NEXIQ_TASK_TIMEOUT_S", "0");
+    expect(taskTimeoutMs(0)).toBe(0);
+    expect(taskTimeoutMs(500)).toBe(0);
+  });
+
+  it.each(["", "abc", "-1", "1.5", "Infinity", "NaN"])(
+    "falls back to the default for %j",
+    (raw) => {
+      vi.stubEnv("NEXIQ_TASK_TIMEOUT_S", raw);
+      expect(taskTimeoutMs(10)).toBe(80_000);
+    },
+  );
+});
 
 describe("WorkerPool serial fallback", () => {
   const tempDirs: string[] = [];
@@ -318,7 +353,7 @@ setTimeout(() => process.exit(0), 300);`,
         (task) => pool.runTask(task),
       );
 
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(62_000);
 
       // Red-first: pre-fix the retried entry is requeued with no dispatcher.
       expect(fallbackCalls).toEqual([
@@ -343,7 +378,7 @@ setTimeout(() => process.exit(0), 300);`,
       );
       const outcomes = observe(promises);
 
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(62_000);
 
       // Bounded check: pre-fix nothing settles and this length is 0.
       expect(outcomes).toEqual([
@@ -368,9 +403,9 @@ setTimeout(() => process.exit(0), 300);`,
 
       // First timeout retires worker 0 and retries on worker 1; the second
       // retires worker 1 with retriesLeft 0 while worker 2 is still alive.
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(62_000);
       expect(outcomes).toEqual([]);
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(62_000);
 
       expect(outcomes).toEqual(["rejected:0:Task timed out"]);
       expect(fallback).not.toHaveBeenCalled();
@@ -388,7 +423,7 @@ setTimeout(() => process.exit(0), 300);`,
         type: "analyze_files",
         filePaths: ["/src/A.tsx"],
       });
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(62_000);
       expect(fallbackCalls).toEqual([]);
 
       // The exhausted retry now runs on the surviving worker; a new batch
@@ -397,7 +432,7 @@ setTimeout(() => process.exit(0), 300);`,
         type: "analyze_files",
         filePaths: ["/src/B.tsx"],
       });
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(62_000);
 
       expect(fallbackCalls).toEqual([["/src/A.tsx", "/src/B.tsx"]]);
       const responses = await Promise.all([first, second]);
@@ -425,7 +460,7 @@ setTimeout(() => process.exit(0), 300);`,
       });
       const outcomes = observe([first, second]);
 
-      await vi.advanceTimersByTimeAsync(60_000);
+      await vi.advanceTimersByTimeAsync(62_000);
 
       expect(outcomes).toEqual([
         "rejected:1:Task timed out",
@@ -435,6 +470,109 @@ setTimeout(() => process.exit(0), 300);`,
     } finally {
       await pool.terminate();
     }
+  });
+});
+
+describe("WorkerPool task timeout", () => {
+  const tempDirs: string[] = [];
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    errorSpy.mockClear();
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("scales the watchdog with batch size instead of the fixed 60s", async () => {
+    const dir = createTempDir("nexiq-worker-timeout-scaled-");
+    tempDirs.push(dir);
+    const hangWorker = writeCrashWorker(
+      dir,
+      `parentPort.on("message", () => {});`,
+    );
+    vi.useFakeTimers();
+    const pool = new WorkerPool(2, hangWorker);
+    const pending = pool.runTask({
+      type: "analyze_files",
+      filePaths: Array.from(
+        { length: 10 },
+        (_, index) => `/src/Large${index}.tsx`,
+      ),
+    });
+    const settled = pending.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      // 10 files => 60s base + 20s per-file allowance. The old 60s constant
+      // would already have retired this worker.
+      await vi.advanceTimersByTimeAsync(79_999);
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Task timed out on Worker"),
+      );
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining("retries left: 1"),
+      );
+
+      // The retry on the surviving worker gets the same scaled bound.
+      await vi.advanceTimersByTimeAsync(79_999);
+      expect(
+        errorSpy.mock.calls.some((call) =>
+          String(call[0]).includes("retries left: 0"),
+        ),
+      ).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(
+        errorSpy.mock.calls.some((call) =>
+          String(call[0]).includes("retries left: 0"),
+        ),
+      ).toBe(true);
+      expect(pool.isAlive).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await pool.terminate();
+    }
+
+    const error = await settled;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Task timed out");
+  });
+
+  it("leaves a task unattended when the watchdog is disabled", async () => {
+    vi.stubEnv("NEXIQ_TASK_TIMEOUT_S", "0");
+    const dir = createTempDir("nexiq-worker-timeout-disabled-");
+    tempDirs.push(dir);
+    const hangWorker = writeCrashWorker(
+      dir,
+      `parentPort.on("message", () => {});`,
+    );
+    vi.useFakeTimers();
+    const pool = new WorkerPool(1, hangWorker);
+    const pending = pool.runTask({
+      type: "analyze_files",
+      filePaths: ["/src/Huge.tsx"],
+    });
+    const settled = pending.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await pool.terminate();
+    }
+
+    const error = await settled;
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("WorkerPool terminated");
   });
 });
 
