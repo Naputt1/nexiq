@@ -13,6 +13,8 @@ pub struct TaskContext {
     pub view_type: String,
     pub cache_db_path: Option<String>,
     pub sqlite_buffer: Option<Buffer>,
+    pub lazy: Option<bool>,
+    pub expanded_ids: Option<Vec<String>>,
 }
 
 #[napi]
@@ -407,6 +409,54 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             map.entry(symbol.entity_id.as_str()).or_insert(symbol);
             map
         });
+    let symbol_scope: HashMap<&str, &str> = symbols
+        .iter()
+        .map(|symbol| (symbol.id.as_str(), symbol.scope_id.as_str()))
+        .collect();
+    let render_scope: HashMap<&str, &str> = renders
+        .iter()
+        .filter_map(|render| {
+            scope_by_entity
+                .get(render.parent_entity_id.as_str())
+                .map(|scope| (render.id.as_str(), scope.id.as_str()))
+        })
+        .collect();
+    let mut scope_top_level: HashMap<String, String> = HashMap::new();
+    for scope in &scopes {
+        if scope.kind == "module" {
+            continue;
+        }
+        let mut current = scope.id.as_str();
+        loop {
+            let Some(parent) = scope_by_id
+                .get(current)
+                .and_then(|s| s.parent_id.as_deref())
+            else {
+                break;
+            };
+            let Some(parent_scope) = scope_by_id.get(parent).copied() else {
+                break;
+            };
+            if parent_scope.kind == "module" {
+                break;
+            }
+            current = parent;
+        }
+        scope_top_level.insert(scope.id.clone(), current.to_string());
+    }
+
+    let lazy = context.lazy.unwrap_or(false);
+    let mut expanded_ids: HashSet<String> = context
+        .expanded_ids
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    for id in expanded_ids.clone() {
+        if let Some(top) = scope_top_level.get(&id) {
+            expanded_ids.insert(top.clone());
+        }
+    }
 
     for sym in &symbols {
         if let Some(entity) = entity_by_id.get(sym.entity_id.as_str()).copied() {
@@ -458,6 +508,15 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // --- Pre-processing: Effect Scopes ---
     let mut effect_scopes: Vec<(String, i32, i32, i32, i32, i32)> = Vec::new();
     for entity in &entities {
+        if lazy {
+            let top = scope_top_level
+                .get(&entity.scope_id)
+                .map(String::as_str)
+                .unwrap_or(entity.scope_id.as_str());
+            if !expanded_ids.contains(top) && !expanded_ids.contains(entity.scope_id.as_str()) {
+                continue;
+            }
+        }
         let prefix = if entity.id.starts_with("workspace:") {
             let parts: Vec<&str> = entity.id.split(':').collect();
             if parts.len() >= 3 {
@@ -494,6 +553,44 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     }
 
     let use_package_combos = packages.len() > 1;
+    let top_level_scope_id = |scope_id: &str| -> String {
+        scope_top_level
+            .get(scope_id)
+            .cloned()
+            .unwrap_or_else(|| scope_id.to_string())
+    };
+    let package_combo_for_scope = |scope_id: &str| -> Option<String> {
+        scope_by_id
+            .get(scope_id)
+            .and_then(|scope| file_info_map.get(&scope.file_id))
+            .and_then(|file| file.package_id.as_ref())
+            .map(|package_id| format!("package:{}", package_id))
+    };
+    let is_scope_content_visible = |scope_id: &str| -> bool {
+        if !lazy {
+            return true;
+        }
+        let top = top_level_scope_id(scope_id);
+        expanded_ids.contains(top.as_str()) || expanded_ids.contains(scope_id)
+    };
+    let is_scope_combo_visible = |scope_id: &str, is_top_level: bool| -> bool {
+        if !lazy {
+            return true;
+        }
+        let top = top_level_scope_id(scope_id);
+        if !is_top_level {
+            return expanded_ids.contains(top.as_str());
+        }
+        if expanded_ids.contains(top.as_str()) {
+            return true;
+        }
+        if !use_package_combos {
+            return true;
+        }
+        package_combo_for_scope(scope_id)
+            .map(|package_combo| expanded_ids.contains(package_combo.as_str()))
+            .unwrap_or(true)
+    };
     let mut added_combos = HashSet::new();
     let mut added_nodes = HashSet::new();
 
@@ -649,10 +746,17 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         if scope.kind == "module" {
             continue;
         }
+        let is_top_level = scope_top_level
+            .get(&scope.id)
+            .map(|top| top == &scope.id)
+            .unwrap_or(true);
+        if !is_scope_combo_visible(&scope.id, is_top_level) {
+            continue;
+        }
         let mut parent_id = scope.parent_id.clone().and_then(|pid| {
-            scopes
-                .iter()
-                .find(|s| s.id == pid && s.kind != "module")
+            scope_by_id
+                .get(pid.as_str())
+                .filter(|parent| parent.kind != "module")
                 .map(|_| pid)
         });
         if parent_id.is_none() && use_package_combos {
@@ -734,6 +838,13 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         }
 
         let scope = scope_by_id.get(symbol.scope_id.as_str()).copied();
+        if lazy
+            && !scope
+                .map(|s| is_scope_content_visible(&s.id))
+                .unwrap_or(false)
+        {
+            continue;
+        }
         let file_info = scope.and_then(|s| file_info_map.get(&s.file_id));
         let block_scope = scope_by_entity.get(entity.id.as_str()).copied();
 
@@ -1013,9 +1124,16 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // 3. Renders
     for render in &renders {
         let file_info = file_info_map.get(&render.file_id);
-        let parent_scope = scopes
-            .iter()
-            .find(|s| s.entity_id == Some(render.parent_entity_id.clone()));
+        let parent_scope = scope_by_entity
+            .get(render.parent_entity_id.as_str())
+            .copied();
+        if lazy
+            && !parent_scope
+                .map(|s| is_scope_content_visible(&s.id))
+                .unwrap_or(false)
+        {
+            continue;
+        }
 
         let mut pc_id = render
             .parent_render_id
@@ -1138,6 +1256,15 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
 
     // Hook metadata: Effects and ReactDeps
     for entity in &entities {
+        if lazy {
+            let top = scope_top_level
+                .get(&entity.scope_id)
+                .map(String::as_str)
+                .unwrap_or(entity.scope_id.as_str());
+            if !expanded_ids.contains(top) && !expanded_ids.contains(entity.scope_id.as_str()) {
+                continue;
+            }
+        }
         // Find the prefix for monorepos
         let prefix = if entity.id.starts_with("workspace:") {
             let parts: Vec<&str> = entity.id.split(':').collect();
@@ -1286,6 +1413,78 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 edge_map.insert(e_id, (source, target, kind, count, usages));
             }
         }
+    }
+
+    // In lazy mode, edges whose endpoints are not loaded are aggregated onto
+    // the nearest visible combo instead of being dropped.
+    if lazy {
+        let visible_endpoint = |id: &str| -> Option<String> {
+            if added_nodes.contains(id) || added_combos.contains(id) {
+                return Some(id.to_string());
+            }
+            let scope_id = if scope_top_level.contains_key(id) {
+                Some(id)
+            } else if let Some(scope) = symbol_scope.get(id) {
+                Some(*scope)
+            } else if let Some(entity) = entity_by_id.get(id) {
+                Some(entity.scope_id.as_str())
+            } else if let Some(scope) = render_scope.get(id) {
+                Some(*scope)
+            } else {
+                None
+            };
+            let scope_id = scope_id?;
+            let top = top_level_scope_id(scope_id);
+            if added_combos.contains(&top) {
+                return Some(top);
+            }
+            if use_package_combos {
+                if let Some(package_combo) = package_combo_for_scope(scope_id) {
+                    if added_combos.contains(&package_combo) {
+                        return Some(package_combo);
+                    }
+                }
+            }
+            if added_combos.contains(scope_id) {
+                return Some(scope_id.to_string());
+            }
+            None
+        };
+
+        let mut exact: HashMap<String, (String, String, String, i32, Vec<serde_json::Value>)> =
+            HashMap::new();
+        let mut aggregated: HashMap<
+            (String, String, String),
+            (i32, Vec<serde_json::Value>),
+        > = HashMap::new();
+        for (id, (source, target, kind, count, usages)) in edge_map.drain() {
+            let Some(visible_source) = visible_endpoint(&source) else {
+                continue;
+            };
+            let Some(visible_target) = visible_endpoint(&target) else {
+                continue;
+            };
+            if visible_source == visible_target {
+                continue;
+            }
+            if visible_source == source && visible_target == target {
+                exact.insert(
+                    id,
+                    (visible_source, visible_target, kind, count, usages),
+                );
+            } else {
+                let entry = aggregated
+                    .entry((visible_source, visible_target, kind))
+                    .or_insert_with(|| (0, Vec::new()));
+                entry.0 += count;
+                entry.1.extend(usages);
+            }
+        }
+        for ((source, target, kind), (count, usages)) in aggregated {
+            let id = format!("agg:{}:{}:{}", source, target, kind);
+            exact.insert(id, (source, target, kind, count, usages));
+        }
+        edge_map = exact;
     }
 
     // Flush Edges

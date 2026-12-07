@@ -515,6 +515,14 @@ export interface TaskContext {
    * Serialized SQLite database buffer containing both input data and output tables.
    */
   sqliteBuffer?: Uint8Array;
+  /**
+   * Generate a skeleton that can be expanded on demand instead of the full graph.
+   */
+  lazy?: boolean;
+  /**
+   * Combo or package ids whose children should be included in a lazy view.
+   */
+  expandedIds?: string[];
 }
 
 /**

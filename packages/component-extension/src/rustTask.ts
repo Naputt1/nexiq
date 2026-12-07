@@ -15,6 +15,8 @@ export const componentTask: GraphViewTask = {
       viewType: context.viewType || "component",
       cacheDbPath: context.cacheDbPath,
       sqliteBuffer: context.sqliteBuffer,
+      lazy: context.lazy,
+      expandedIds: context.expandedIds,
     };
 
     // This calls into rust lib.rs > run_component_task_sqlite

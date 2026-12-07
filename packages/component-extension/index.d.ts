@@ -8,5 +8,7 @@ export interface TaskContext {
   viewType: string
   cacheDbPath?: string
   sqliteBuffer?: Buffer
+  lazy?: boolean
+  expandedIds?: Array<string>
 }
 export declare function runComponentTaskSqlite(context: TaskContext): Buffer
