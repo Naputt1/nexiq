@@ -121,6 +121,7 @@ export function aggregate(scores: ScoredResult[]): AggregateScore {
         ? 0
         : scores.filter((score) => score.silentMiss).length / scores.length,
     hardMacroF1: mean(hard, "f1"),
+    hardCount: hard.length,
   };
 }
 
@@ -185,6 +186,8 @@ export function runScorerSelftest(): void {
     },
   ]);
   assert(agg.hardMacroF1 === 0, "hard subset excludes direct");
+  assert(agg.hardCount === 1, "hard subset count tracks non-direct queries");
+  assert(aggregate([]).hardCount === 0, "empty subset has no hard queries");
   assert(agg.silentMissRate === 0.5, "silent miss rate");
 
   assert(
