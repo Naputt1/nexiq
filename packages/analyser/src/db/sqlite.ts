@@ -470,9 +470,11 @@ export class SqliteDB extends BaseSqliteDB {
     // v11 stores exports.export_kind so the row fallback no longer has to force
     // "value". v12 fixes relations file_id/data_json corruption and NULL-in-PK
     // duplicate rows. v13 adds dynamic-import relations, so cached graphs must
-    // be rebuilt to persist them. Package DBs are rebuildable caches: an older
+    // be rebuilt to persist them. v14 drops idx_relations_from: the relations
+    // primary key (from_id, to_id, kind, line, column) autoindex already serves
+    // every from_id-prefix lookup. Package DBs are rebuildable caches: an older
     // DB is dropped and the package is re-analyzed once.
-    const targetVersion = 13;
+    const targetVersion = 14;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -710,7 +712,9 @@ export class SqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_renders_hierarchy ON renders (parent_render_id);
       CREATE INDEX IF NOT EXISTS idx_renders_file ON renders (file_id);
       CREATE INDEX IF NOT EXISTS idx_exports_scope ON exports (scope_id);
-      CREATE INDEX IF NOT EXISTS idx_relations_from ON relations (from_id);
+      -- No idx_relations_from: the PRIMARY KEY autoindex on
+      -- (from_id, to_id, kind, line, column) already covers from_id-prefix
+      -- lookups, and a second b-tree on every insert is pure write cost.
       CREATE INDEX IF NOT EXISTS idx_relations_to ON relations (to_id);
       CREATE INDEX IF NOT EXISTS idx_relations_file ON relations (file_id);
       CREATE INDEX IF NOT EXISTS idx_files_package ON files (package_id);
