@@ -371,6 +371,29 @@ impl<'a> Collector<'a> {
         self.ts_types.get(name).cloned()
     }
 
+    /// `File.getVariableID` returns the variable's own id (`getByName(name).id`),
+    /// not the pattern-suffix id registered in the scope name map.
+    fn base_variable_id(&self, name: &str) -> Option<String> {
+        let parts: Vec<&str> = name.split('.').collect();
+        let mut scope = 0usize;
+        for (index, part) in parts.iter().enumerate() {
+            let candidate = self.arena.var_maps[scope].get(*part).copied()?;
+            if index + 1 == parts.len() {
+                return Some(self.arena.ids[candidate].clone());
+            }
+            let entry = &self.arena.candidates[candidate];
+            if !matches!(
+                entry.kind,
+                "component" | "hook" | "class" | "normal" | "memo" | "callback"
+            ) || entry.type_ != "function"
+            {
+                return Some(self.arena.ids[candidate].clone());
+            }
+            scope = self.arena.var_scope[candidate]?;
+        }
+        None
+    }
+
     fn deepest_scope(&self, scope: usize, loc: LocFact) -> usize {
         for child in &self.arena.scopes[scope].block_children {
             if let Some(block) = self.arena.scopes[*child].block {
@@ -495,7 +518,7 @@ impl<'a> Collector<'a> {
         if target.starts_with("symbol:import:") {
             return Some(self.import_display(name));
         }
-        if self.variable_id(name).as_deref() == Some(target) {
+        if self.base_variable_id(name).as_deref() == Some(target) {
             return Some(name.to_string());
         }
         None
@@ -624,6 +647,9 @@ impl<'a> Collector<'a> {
             .collect();
         for node_id in node_ids {
             match self.nodes.kind(node_id) {
+                AstKind::CallExpression(call) => {
+                    self.origin_prop(node_id, call);
+                }
                 AstKind::StaticMemberExpression(member) => {
                     let loc = self.loc(member.span.start);
                     let chain = chain_from_static(member);
@@ -644,6 +670,53 @@ impl<'a> Collector<'a> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `JSXElement.resolveOrigin` for `{expr.map(...)}`: unwrap intermediate
+    /// calls and report a prop access for the receiver, before the member
+    /// visitor can report the full chain.
+    fn origin_prop(&mut self, node_id: oxc_syntax::node::NodeId, call: &CallExpression<'a>) {
+        if !matches!(
+            self.nodes.kind(self.nodes.parent_id(node_id)),
+            AstKind::JSXExpressionContainer(_)
+        ) {
+            return;
+        }
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return;
+        };
+        if member.property.name.as_str() != "map" {
+            return;
+        }
+        let loc = self.loc(call.span.start);
+        let Some(component) = react_function_at(self.arena, loc) else {
+            return;
+        };
+        if !self.is_component(component) {
+            return;
+        }
+        let mut target = &member.object;
+        while let Expression::CallExpression(inner) = target {
+            let Expression::StaticMemberExpression(callee) = &inner.callee else {
+                return;
+            };
+            target = &callee.object;
+        }
+        let Some(chain) = expression_chain(target) else {
+            return;
+        };
+        let prop_name = self.prop_name(component);
+        if let Some((prop, access_path)) = props_access(&chain, prop_name.as_deref()) {
+            self.mark_usage_prop(component, &prop);
+            self.emit_prop(
+                component,
+                &prop,
+                self.loc(target.span().start),
+                &access_path,
+                Some(chain.optional),
+                &prop,
+            );
         }
     }
 
@@ -1845,12 +1918,13 @@ fn member_chain_tolerant<'a>(
     nodes: &'a AstNodes<'a>,
     node_id: oxc_syntax::node::NodeId,
 ) -> Option<Chain<'a>> {
-    let (base, segments, optional, computed) = match nodes.kind(node_id) {
+    let (base, segments, optional, computed, outer_optional) = match nodes.kind(node_id) {
         AstKind::StaticMemberExpression(member) => (
             &member.object,
             vec![member.property.name.to_string()],
             member.optional,
             false,
+            member.optional,
         ),
         AstKind::ComputedMemberExpression(member) => {
             let Expression::StringLiteral(literal) = &member.expression else {
@@ -1867,11 +1941,12 @@ fn member_chain_tolerant<'a>(
                 vec![literal.value.as_str().unwrap_or("").to_string()],
                 member.optional,
                 true,
+                member.optional,
             )
         }
         _ => return None,
     };
-    Some(tolerant_walk(base, segments, optional, computed))
+    Some(tolerant_walk(base, segments, optional, computed, outer_optional))
 }
 
 fn tolerant_walk<'a>(
@@ -1879,6 +1954,7 @@ fn tolerant_walk<'a>(
     mut segments: Vec<String>,
     mut optional: bool,
     outer_computed: bool,
+    outer_optional: bool,
 ) -> Chain<'a> {
     loop {
         match current {
@@ -1896,7 +1972,7 @@ fn tolerant_walk<'a>(
                             base: current,
                             segments,
                             optional,
-                            outer_optional: optional,
+                            outer_optional,
                             outer_computed,
                         };
                     };
@@ -1909,7 +1985,7 @@ fn tolerant_walk<'a>(
                         base: current,
                         segments,
                         optional,
-                        outer_optional: optional,
+                        outer_optional,
                         outer_computed,
                     };
                 }
@@ -1926,7 +2002,7 @@ fn tolerant_walk<'a>(
                         base: current,
                         segments,
                         optional,
-                        outer_optional: optional,
+                        outer_optional,
                         outer_computed,
                     };
                 };
@@ -1938,7 +2014,7 @@ fn tolerant_walk<'a>(
                     base: current,
                     segments,
                     optional,
-                    outer_optional: optional,
+                    outer_optional,
                     outer_computed,
                 };
             }
