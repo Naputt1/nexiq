@@ -1426,6 +1426,9 @@ impl<'a> Collector<'a> {
                     .get("state")
                     .cloned()
                     .or_else(|| {
+                        if !self.class_assigns_state_key(class, "state") {
+                            return None;
+                        }
                         self.extras.state_vars[class]
                             .iter()
                             .find(|state| state.name == "state")
@@ -1442,6 +1445,61 @@ impl<'a> Collector<'a> {
             }
         }
         None
+    }
+
+    /// `ClassVariable.addStateVariable` only puts a `state` child into the
+    /// class scope when the constructor actually assigns that key on
+    /// `this.state`; state members harvested from a TS `type State` live in the
+    /// tree but are not name-resolvable there.
+    fn class_assigns_state_key(&self, class: usize, key: &str) -> bool {
+        let class_loc = self.arena.candidates[class].loc;
+        let span = self
+            .nodes
+            .iter()
+            .find_map(|node| match node.kind() {
+                AstKind::Class(class_node)
+                    if class_node
+                        .id
+                        .as_ref()
+                        .is_some_and(|id| self.loc(id.span.start) == class_loc) =>
+                {
+                    Some(class_node.span())
+                }
+                _ => None,
+            });
+        let Some(span) = span else {
+            return false;
+        };
+        self.nodes.iter().any(|node| {
+            let node_span = node.kind().span();
+            if node_span.start < span.start || node_span.end > span.end {
+                return false;
+            }
+            let AstKind::AssignmentExpression(assignment) = node.kind() else {
+                return false;
+            };
+            let Some(SimpleAssignmentTarget::StaticMemberExpression(member)) =
+                assignment.left.as_simple_assignment_target()
+            else {
+                return false;
+            };
+            if !matches!(member.object, Expression::ThisExpression(_))
+                || member.property.name != "state"
+            {
+                return false;
+            }
+            let Expression::ObjectExpression(object) = &assignment.right else {
+                return false;
+            };
+            object.properties.iter().any(|property| {
+                matches!(
+                    property,
+                    ObjectPropertyKind::ObjectProperty(property)
+                        if !property.computed
+                            && matches!(&property.key, PropertyKey::StaticIdentifier(name) if name.name == key)
+                )
+            })
+        })
     }
 
     fn class_for(&self, node_id: oxc_syntax::node::NodeId) -> Option<usize> {
