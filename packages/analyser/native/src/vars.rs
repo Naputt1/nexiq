@@ -3629,12 +3629,18 @@ pub(crate) fn base_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> 
 /// `File.getReactFunctionFromLoc`: exact loc variable when it is function-like,
 /// else the deepest variable, then the nearest React function ancestor.
 pub(crate) fn react_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
-    let exact = arena
-        .loc_map
-        .get(&(loc.line, loc.column))
-        .copied()
-        .filter(|&index| matches!(arena.candidates[index].type_, "function" | "class"));
-    let mut current = exact.or_else(|| deepest_variable_at(arena, loc));
+    // `File.getVariable(loc)` wins over the deepest variable and can be a
+    // block-hidden local whose `parent` is unset, which stops the walk.
+    let exact = arena.loc_map.get(&(loc.line, loc.column)).copied();
+    let mut current = match exact {
+        Some(index) => {
+            if hidden_from_variable_tree(arena, index) {
+                return None;
+            }
+            Some(index)
+        }
+        None => deepest_variable_at(arena, loc),
+    };
     while let Some(index) = current {
         if is_react_variable(&arena.candidates[index]) {
             return Some(index);

@@ -940,8 +940,20 @@ impl<'a> Collector<'a> {
             }
         }
         let name = identifier.name.as_str();
-        let loc = self.loc(identifier.span.start);
-        let Some(owner) = self.get_owner(node_id, identifier.span) else {
+        self.emit_binding_read(node_id, name, identifier.span);
+    }
+
+    /// Babel treats a shorthand object property as a referenced identifier even
+    /// inside an assignment target (`({a, b} = x)`), and usage collection reads
+    /// its binding.
+    fn emit_binding_read(
+        &mut self,
+        node_id: oxc_syntax::node::NodeId,
+        name: &str,
+        span: oxc_span::Span,
+    ) {
+        let loc = self.loc(span.start);
+        let Some(owner) = self.get_owner(node_id, span) else {
             return;
         };
         let Some(target) = self.resolve_identifier_target(Some(&owner), name, loc) else {
@@ -1429,6 +1441,14 @@ impl<'a> Collector<'a> {
                 let chain = chain_from_computed(member);
                 self.write_member_target(node_id, &owner, &chain, loc);
             }
+            AssignmentTarget::ObjectAssignmentTarget(target) => {
+                for property in &target.properties {
+                    if let AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(binding) = property {
+                        let name = binding.binding.name.as_str();
+                        self.emit_binding_read(node_id, name, binding.binding.span);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1624,7 +1644,7 @@ impl<'a> Collector<'a> {
                     .get("state")
                     .cloned()
                     .or_else(|| {
-                        if !self.class_has_state_assignment(class) {
+                        if !self.class_state_object_assignment(class) {
                             return None;
                         }
                         self.extras.state_vars[class]
