@@ -284,7 +284,7 @@ export async function runDump(options: DumpOptions): Promise<DumpResult> {
   let totalBytes = 0;
   for (const ref of selected) {
     const dump = loadDumpFromDatabase(ref, memoryFiles);
-    const entry = writeDumpFile(out, ref.canonical, dump);
+    const entry = writeDumpFile(out, ref.canonical, dump, ref.filePath);
     totalBytes += fs.statSync(path.join(out, entry.dump)).size;
     manifestFiles.push(entry);
   }

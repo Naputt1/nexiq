@@ -83,12 +83,92 @@ enum FnNode<'ast, 'node> {
     Function(&'node Function<'ast>),
 }
 
-pub(crate) fn extract_vars(
+/// One `fileData.blockScopes` entry. Ids are derived on the JS side from the
+/// analyser `fileName` and this span (`getDeterministicId(path, "block-scope",
+/// ...)`); the crate deliberately has no hash dependency.
+#[napi(object)]
+#[derive(Clone, Copy)]
+pub struct ScopeSpanFact {
+    pub start: LocFact,
+    pub end: LocFact,
+}
+
+/// Identity of the variable whose scope owns a block, for `parentId`
+/// derivation (`scope:block:<varId>`).
+#[napi(object)]
+pub struct ScopeOwnerFact {
+    pub kind: String,
+    #[napi(js_name = "type")]
+    pub type_: String,
+    pub name: String,
+    pub line: u32,
+    pub column: u32,
+}
+
+#[napi(object)]
+pub struct ScopeParentFact {
+    /// `block` when the parent is another block scope, `variable` when it is
+    /// the var scope owned by a function/class variable.
+    pub kind: String,
+    pub start: Option<LocFact>,
+    pub end: Option<LocFact>,
+    pub owner: Option<ScopeOwnerFact>,
+}
+
+#[napi(object)]
+pub struct BlockScopeFact {
+    pub start: LocFact,
+    pub end: LocFact,
+    /// `None` when the block sits directly in the file scope.
+    pub parent: Option<ScopeParentFact>,
+}
+
+/// A variable attached to a block scope (serialized under
+/// `fileData.blockedVars[blockId]`).
+#[napi(object)]
+pub struct BlockedVarFact {
+    pub block_start: LocFact,
+    pub block_end: LocFact,
+    pub kind: String,
+    pub name_type: String,
+    pub name: String,
+    #[napi(js_name = "type")]
+    pub type_: String,
+    pub line: u32,
+    pub column: u32,
+    /// Direct children the model derives (report-only until M4).
+    pub child_count: u32,
+}
+
+pub(crate) struct VariableModel {
+    pub vars: Vec<VarFact>,
+    pub block_scopes: Vec<BlockScopeFact>,
+    pub blocked_vars: Vec<BlockedVarFact>,
+}
+
+/// One node in the scope tree mirroring `db/variable/scope.ts`:
+/// `block` scopes are registered by `addBlockScope`, variable scopes are
+/// created by `addVariable` for function/class variables.
+struct ScopeNode {
+    parent: Option<usize>,
+    owner: Option<usize>,
+    block: Option<SpanLoc>,
+    block_children: Vec<usize>,
+    vars: Vec<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum BuildEvent {
+    Variable(usize),
+    Block(usize),
+}
+
+pub(crate) fn extract_variable_model(
     nodes: &AstNodes<'_>,
     lines: &Lines<'_>,
     imports: &[crate::ImportFact],
     scan_react: bool,
-) -> Vec<VarFact> {
+) -> VariableModel {
     let mut import_map: HashMap<String, ImportInfo> = HashMap::new();
     for import in imports {
         for specifier in &import.specifiers {
@@ -168,14 +248,36 @@ pub(crate) fn extract_vars(
             AstKind::TSGlobalDeclaration(declaration) => {
                 candidates.push(ctx.ts_global(declaration));
             }
+            AstKind::CatchClause(clause) => {
+                // `analyzer/blockScope.ts` registers one `normal`/`data`/`let`
+                // variable per caught binding (per property/element for
+                // destructuring patterns) right after adding the catch scope.
+                if let Some(parameter) = &clause.param {
+                    ctx.catch_params(&parameter.pattern, &mut candidates);
+                }
+            }
             _ => {}
+        }
+    }
+
+    let normal_len = candidates.len();
+
+    // `useMemo`/`useCallback` declarators do not create a variable in their
+    // lexical scope: `ReactFunctionVariable.addMemo/addCallback` stores one in
+    // the nearest React function variable's own scope. They still own scopes,
+    // which can parent blocks in their callback body.
+    for (node_id, node) in nodes.iter_enumerated() {
+        if let AstKind::VariableDeclarator(declarator) = node.kind() {
+            if let Some(candidate) = ctx.memo_callback(node_id, declarator) {
+                candidates.push(candidate);
+            }
         }
     }
 
     // Block scopes registered by `analyzer/blockScope.ts`. Function bodies are
     // `FunctionBody` nodes in oxc (not `BlockStatement`), so every
     // `BlockStatement` here is a real block scope.
-    let block_scopes: Vec<SpanLoc> = nodes
+    let block_spans: Vec<SpanLoc> = nodes
         .iter()
         .filter_map(|node| match node.kind() {
             AstKind::BlockStatement(block) => Some(ctx.span_loc(block.span)),
@@ -191,15 +293,14 @@ pub(crate) fn extract_vars(
         })
         .collect();
 
-    compute_child_counts(&mut candidates, &block_scopes);
+    compute_child_counts(&mut candidates[..normal_len], &block_spans);
 
     let mut top_level = Vec::new();
-    for index in 0..candidates.len() {
-        let candidate = &candidates[index];
-        let in_block = block_scopes
+    for candidate in &candidates[..normal_len] {
+        let in_block = block_spans
             .iter()
             .any(|scope| scope_contains(scope, candidate.loc));
-        let in_variable_scope = candidates.iter().any(|other| {
+        let in_variable_scope = candidates[..normal_len].iter().any(|other| {
             other.span != candidate.span
                 && other
                     .scope
@@ -208,19 +309,247 @@ pub(crate) fn extract_vars(
         if in_block || in_variable_scope {
             continue;
         }
-        top_level.push(VarFact {
-            kind: candidate.kind.to_string(),
-            name_type: candidate.name_type.to_string(),
-            name: candidate.name.clone(),
-            type_: candidate.type_.to_string(),
-            loc: candidate.loc,
-            child_count: candidate.child_count,
-            declaration_kind: candidate.declaration_kind.map(str::to_string),
-        });
+        top_level.push(var_fact(candidate));
     }
-    top_level
+
+    let (block_scopes, blocked_vars) =
+        build_scopes(&ctx, &candidates, normal_len, &block_spans);
+
+    VariableModel {
+        vars: top_level,
+        block_scopes,
+        blocked_vars,
+    }
 }
 
+fn var_fact(candidate: &Candidate) -> VarFact {
+    VarFact {
+        kind: candidate.kind.to_string(),
+        name_type: candidate.name_type.to_string(),
+        name: candidate.name.clone(),
+        type_: candidate.type_.to_string(),
+        loc: candidate.loc,
+        child_count: candidate.child_count,
+        declaration_kind: candidate.declaration_kind.map(str::to_string),
+    }
+}
+
+/// Replay the analyser's enter order (source order, outermost node first) to
+/// rebuild the `Scope` tree, then read the block scopes and their variables.
+fn build_scopes(
+    ctx: &Ctx<'_, '_, '_>,
+    candidates: &[Candidate],
+    normal_len: usize,
+    block_spans: &[SpanLoc],
+) -> (Vec<BlockScopeFact>, Vec<BlockedVarFact>) {
+    let mut scopes = vec![ScopeNode {
+        parent: None,
+        owner: None,
+        block: None,
+        block_children: Vec::new(),
+        vars: Vec::new(),
+    }];
+    let mut var_scopes: Vec<Option<usize>> = vec![None; candidates.len()];
+
+    // Babel's depth-first enter order is source order; for equal starts the
+    // outer (longer) node is entered first.
+    let mut events: Vec<(LocFact, std::cmp::Reverse<LocFact>, BuildEvent)> =
+        Vec::with_capacity(candidates.len() + block_spans.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        let span = ctx.span_loc(candidate.span);
+        events.push((
+            span.start,
+            std::cmp::Reverse(span.end),
+            BuildEvent::Variable(index),
+        ));
+    }
+    for (index, span) in block_spans.iter().enumerate() {
+        events.push((
+            span.start,
+            std::cmp::Reverse(span.end),
+            BuildEvent::Block(index),
+        ));
+    }
+    events.sort_by_key(|(start, end, _)| ((start.line, start.column), (end.0.line, end.0.column)));
+
+    for (_, _, event) in events {
+        match event {
+            BuildEvent::Variable(index) => {
+                let candidate = &candidates[index];
+                let placement = if index < normal_len {
+                    find_deepest_scope(&scopes, &var_scopes, candidates, 0, candidate.loc)
+                } else {
+                    // `addMemo`/`addCallback` only attach to a React function
+                    // variable found by `getHookInfoFromLoc`.
+                    let Some(owner) =
+                        find_deepest_variable(&scopes, &var_scopes, candidates, 0, candidate.loc)
+                    else {
+                        continue;
+                    };
+                    if !is_react_scope_owner(&candidates[owner]) {
+                        continue;
+                    }
+                    var_scopes[owner].expect("react variable owns a scope")
+                };
+                scopes[placement].vars.push(index);
+                if candidate.scope.is_some() {
+                    let scope_index = scopes.len();
+                    scopes.push(ScopeNode {
+                        parent: Some(placement),
+                        owner: Some(index),
+                        block: None,
+                        block_children: Vec::new(),
+                        vars: Vec::new(),
+                    });
+                    var_scopes[index] = Some(scope_index);
+                }
+            }
+            BuildEvent::Block(index) => {
+                let span = block_spans[index];
+                let parent =
+                    find_deepest_scope(&scopes, &var_scopes, candidates, 0, span.start);
+                // `addChildScope` dedupes by block id (= span).
+                if scopes[parent].block_children.iter().any(|child| {
+                    scopes[*child]
+                        .block
+                        .is_some_and(|block| block.start == span.start && block.end == span.end)
+                }) {
+                    continue;
+                }
+                let scope_index = scopes.len();
+                scopes.push(ScopeNode {
+                    parent: Some(parent),
+                    owner: None,
+                    block: Some(span),
+                    block_children: Vec::new(),
+                    vars: Vec::new(),
+                });
+                scopes[parent].block_children.push(scope_index);
+            }
+        }
+    }
+
+    let mut block_scopes = Vec::new();
+    let mut blocked_vars = Vec::new();
+    for index in 0..scopes.len() {
+        let Some(span) = scopes[index].block else {
+            continue;
+        };
+        let parent_index = scopes[index].parent.expect("block scopes have a parent");
+        let parent = if let Some(block) = scopes[parent_index].block {
+            Some(ScopeParentFact {
+                kind: "block".to_string(),
+                start: Some(block.start),
+                end: Some(block.end),
+                owner: None,
+            })
+        } else if let Some(owner) = scopes[parent_index].owner {
+            let candidate = &candidates[owner];
+            Some(ScopeParentFact {
+                kind: "variable".to_string(),
+                start: None,
+                end: None,
+                owner: Some(ScopeOwnerFact {
+                    kind: candidate.kind.to_string(),
+                    type_: candidate.type_.to_string(),
+                    name: candidate.name.clone(),
+                    line: candidate.loc.line,
+                    column: candidate.loc.column,
+                }),
+            })
+        } else {
+            None
+        };
+
+        block_scopes.push(BlockScopeFact {
+            start: span.start,
+            end: span.end,
+            parent,
+        });
+
+        for &var in &scopes[index].vars {
+            let candidate = &candidates[var];
+            let child_count = var_scopes[var]
+                .map_or(0, |scope| scopes[scope].vars.len() as u32);
+            blocked_vars.push(BlockedVarFact {
+                block_start: span.start,
+                block_end: span.end,
+                kind: candidate.kind.to_string(),
+                name_type: candidate.name_type.to_string(),
+                name: candidate.name.clone(),
+                type_: candidate.type_.to_string(),
+                line: candidate.loc.line,
+                column: candidate.loc.column,
+                child_count,
+            });
+        }
+    }
+
+    (block_scopes, blocked_vars)
+}
+
+fn is_react_scope_owner(candidate: &Candidate) -> bool {
+    match candidate.kind {
+        "component" | "memo" | "callback" => true,
+        "hook" => candidate.type_ == "function",
+        _ => false,
+    }
+}
+
+/// `Scope.findDeepestScope`: child block scopes first, then variables whose
+/// scope contains the location.
+fn find_deepest_scope(
+    scopes: &[ScopeNode],
+    var_scopes: &[Option<usize>],
+    candidates: &[Candidate],
+    scope: usize,
+    loc: LocFact,
+) -> usize {
+    for &child in &scopes[scope].block_children {
+        if let Some(block) = scopes[child].block {
+            if scope_contains(&block, loc) {
+                return find_deepest_scope(scopes, var_scopes, candidates, child, loc);
+            }
+        }
+    }
+    for &var in &scopes[scope].vars {
+        if let Some(span) = candidates[var].scope {
+            if scope_contains(&span, loc) {
+                if let Some(child) = var_scopes[var] {
+                    return find_deepest_scope(scopes, var_scopes, candidates, child, loc);
+                }
+            }
+        }
+    }
+    scope
+}
+
+/// `Scope.findDeepestVariable`: variables only (no child block scopes); the
+/// last containing variable wins when no nested match is found.
+fn find_deepest_variable(
+    scopes: &[ScopeNode],
+    var_scopes: &[Option<usize>],
+    candidates: &[Candidate],
+    scope: usize,
+    loc: LocFact,
+) -> Option<usize> {
+    let mut deepest = None;
+    for &var in &scopes[scope].vars {
+        let Some(span) = candidates[var].scope else {
+            continue;
+        };
+        if !scope_contains(&span, loc) {
+            continue;
+        }
+        if let Some(child) = var_scopes[var] {
+            if let Some(inner) = find_deepest_variable(scopes, var_scopes, candidates, child, loc) {
+                return Some(inner);
+            }
+        }
+        deepest = Some(var);
+    }
+    deepest
+}
 struct Ctx<'ast, 'borrow, 'src> {
     nodes: &'borrow AstNodes<'ast>,
     lines: &'borrow Lines<'src>,
@@ -254,7 +583,8 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
             match self.nodes.kind(current) {
                 AstKind::Program(_) => return ScopeBlock::Program,
                 AstKind::Function(function)
-                    if function.r#type == FunctionType::FunctionDeclaration =>
+                    if function.r#type == FunctionType::FunctionDeclaration
+                        && function.id.is_some() =>
                 {
                     return ScopeBlock::FunctionDeclaration;
                 }
@@ -280,6 +610,128 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
             }
             current = parent;
         }
+    }
+
+    /// `registerCatchParam` in `analyzer/blockScope.ts`: one variable per
+    /// caught binding. Destructuring patterns are registered per property or
+    /// element (the whole pattern is not a variable).
+    fn catch_params(&self, pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>) {
+        // Mirror `registerCatchParam`: an identifier parameter registers as one
+        // `let`; object/array parameters register each supported element (and
+        // rest argument) once, but a nested pattern is registered whole, and a
+        // default (`AssignmentPattern`) is skipped.
+        let register_element = |pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>| {
+            match pattern {
+                BindingPattern::BindingIdentifier(_)
+                | BindingPattern::ObjectPattern(_)
+                | BindingPattern::ArrayPattern(_) => self.catch_param(pattern, out),
+                BindingPattern::AssignmentPattern(_) => {}
+            }
+        };
+        match pattern {
+            BindingPattern::ObjectPattern(object) => {
+                for property in &object.properties {
+                    register_element(&property.value, out);
+                }
+                if let Some(rest) = &object.rest {
+                    self.catch_param(&rest.argument, out);
+                }
+            }
+            BindingPattern::ArrayPattern(array) => {
+                for element in array.elements.iter().flatten() {
+                    register_element(element, out);
+                }
+                if let Some(rest) = &array.rest {
+                    self.catch_param(&rest.argument, out);
+                }
+            }
+            _ => self.catch_param(pattern, out),
+        }
+    }
+
+    fn catch_param(&self, pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>) {
+        let Some((name_type, name)) = binding_display(pattern) else {
+            return;
+        };
+        let span = pattern.span();
+        out.push(Candidate {
+            kind: "normal",
+            name_type,
+            name,
+            type_: "data",
+            // `registerCatchParam` passes declarationKind "let".
+            declaration_kind: Some("let"),
+            loc: self.loc(span.start),
+            scope: None,
+            span,
+            child_count: 0,
+        });
+    }
+
+    /// `useMemo`/`useCallback` declarators. The variable belongs to the
+    /// nearest React function variable's scope, but its own scope (the
+    /// callback body) can parent block scopes. `None` also covers the cases
+    /// where the analyser creates nothing (non-React hook, `useMemo` without a
+    /// callback); the caller filters non-React owners when attaching.
+    fn memo_callback(
+        &self,
+        node_id: NodeId,
+        declarator: &VariableDeclarator<'_>,
+    ) -> Option<Candidate> {
+        let call = declarator.init.as_ref().and_then(as_call)?;
+        let (hook, is_react) = react_hook_info_split(self.imports, call)?;
+        if !is_react || (hook != "useMemo" && hook != "useCallback") {
+            return None;
+        }
+        let (name_type, name) = binding_display(&declarator.id)?;
+        let kind = if hook == "useMemo" { "memo" } else { "callback" };
+
+        let mut target = first_argument_function(call);
+        if target.is_none() {
+            if let Some(Argument::CallExpression(inner)) = call.arguments.first() {
+                for argument in &inner.arguments {
+                    match argument {
+                        Argument::ArrowFunctionExpression(arrow) => {
+                            target = Some(FnNode::Arrow(arrow));
+                            break;
+                        }
+                        Argument::FunctionExpression(function) => {
+                            target = Some(FnNode::Function(function));
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        let scope = match target {
+            Some(function) => Some(self.body_span(&function)),
+            // `useCallback` without a callback argument gets a zero span;
+            // `useMemo` without one creates no variable at all.
+            None if kind == "callback" => Some(SpanLoc {
+                start: LocFact { line: 0, column: 0 },
+                end: LocFact { line: 0, column: 0 },
+            }),
+            None => return None,
+        };
+
+        let declaration_kind = match self.nodes.parent_kind(node_id) {
+            AstKind::VariableDeclaration(declaration) => Some(declaration_kind(declaration.kind)),
+            _ => None,
+        };
+
+        Some(Candidate {
+            kind,
+            name_type,
+            name,
+            type_: "function",
+            declaration_kind,
+            loc: self.loc(declarator.id.span().start),
+            scope,
+            span: declarator.span,
+            child_count: 0,
+        })
     }
 
     fn variable_declarator(
@@ -482,6 +934,11 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
                     child_count: 0,
                 });
             }
+            // `processPattern` has no data fallback for arrow initializers
+            // outside a function declaration/arrow scope: the analyser creates
+            // no variable (the `else` belongs to the function-expression
+            // chain, not to the arrow branch).
+            return None;
         }
 
         Some(self.data_candidate(name, loc, declaration_kind, declarator.span))
@@ -817,7 +1274,7 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
     }
 
     fn method(&self, method: &MethodDefinition<'_>) -> Option<Candidate> {
-        let name = key_name(&method.key)?;
+        let name = key_name(&method.key).unwrap_or_else(|| "unknown".to_string());
         let loc = self.loc(method.key.span().start);
         let scope = method.value.body.as_ref().map_or_else(
             || self.span_loc(method.value.span),
@@ -837,7 +1294,7 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
     }
 
     fn property(&self, property: &PropertyDefinition<'_>) -> Option<Candidate> {
-        let name = key_name(&property.key)?;
+        let name = key_name(&property.key).unwrap_or_else(|| "unknown".to_string());
         let loc = self.loc(property.key.span().start);
         let is_state = name == "state";
         Some(Candidate {
@@ -1119,6 +1576,15 @@ fn react_hook_info(
     imports: &HashMap<String, ImportInfo>,
     call: &CallExpression<'_>,
 ) -> Option<String> {
+    react_hook_info_split(imports, call).map(|(name, _)| name)
+}
+
+/// `getReactHookInfo` in `src/utils.ts`: the hook name plus whether it came
+/// from `react` (only those create memo/callback/state variables).
+fn react_hook_info_split(
+    imports: &HashMap<String, ImportInfo>,
+    call: &CallExpression<'_>,
+) -> Option<(String, bool)> {
     match strip_parens(&call.callee) {
         Expression::Identifier(identifier) => {
             let local_name = identifier.name.as_str();
@@ -1130,16 +1596,19 @@ fn react_hook_info(
                         local_name.to_string()
                     };
                     if imported_name.starts_with("use") || local_name.starts_with("use") {
-                        return Some(if imported_name.is_empty() {
-                            local_name.to_string()
-                        } else {
-                            imported_name
-                        });
+                        return Some((
+                            if imported_name.is_empty() {
+                                local_name.to_string()
+                            } else {
+                                imported_name
+                            },
+                            true,
+                        ));
                     }
                 }
             }
             if local_name.starts_with("use") {
-                return Some(local_name.to_string());
+                return Some((local_name.to_string(), false));
             }
             None
         }
@@ -1152,15 +1621,15 @@ fn react_hook_info(
                         && (import.type_ == "default" || import.type_ == "namespace")
                         && property.starts_with("use")
                     {
-                        return Some(property);
+                        return Some((property, true));
                     }
                 }
                 if object_name == "React" && property.starts_with("use") {
-                    return Some(property);
+                    return Some((property, true));
                 }
             }
             if property.starts_with("use") {
-                return Some(property);
+                return Some((property, false));
             }
             None
         }
@@ -1178,14 +1647,14 @@ fn react_hook_info(
                     && (import.type_ == "default" || import.type_ == "namespace")
                     && property.starts_with("use")
                 {
-                    return Some(property.to_string());
+                    return Some((property.to_string(), true));
                 }
             }
             if object_name == "React" && property.starts_with("use") {
-                return Some(property.to_string());
+                return Some((property.to_string(), true));
             }
             if property.starts_with("use") {
-                return Some(property.to_string());
+                return Some((property.to_string(), false));
             }
             None
         }
@@ -1406,6 +1875,18 @@ fn key_name(key: &PropertyKey<'_>) -> Option<String> {
     }
 }
 
+fn binding_display(pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
+    match pattern {
+        BindingPattern::BindingIdentifier(identifier) => {
+            Some(("identifier", identifier.name.to_string()))
+        }
+        BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {
+            pattern_display(pattern)
+        }
+        _ => None,
+    }
+}
+
 fn pattern_display(pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
     match pattern {
         BindingPattern::ObjectPattern(_) => Some(("object", generate_pattern(pattern, 0))),
@@ -1423,7 +1904,14 @@ fn generate_pattern(pattern: &BindingPattern<'_>, indent: usize) -> String {
             for property in &object.properties {
                 let key = key_name(&property.key).unwrap_or_else(|| "computed".to_string());
                 if property.shorthand {
-                    parts.push(format!("{pad}{key}"));
+                    if let BindingPattern::AssignmentPattern(assignment) = &property.value {
+                        parts.push(format!(
+                            "{pad}{key} = {}",
+                            generate_expression(&assignment.right)
+                        ));
+                    } else {
+                        parts.push(format!("{pad}{key}"));
+                    }
                 } else {
                     parts.push(format!(
                         "{pad}{key}: {}",
@@ -1471,6 +1959,91 @@ fn generate_expression(expression: &Expression<'_>) -> String {
         Expression::BooleanLiteral(literal) => literal.value.to_string(),
         Expression::NullLiteral(_) => "null".to_string(),
         Expression::Identifier(identifier) => identifier.name.to_string(),
+        Expression::ThisExpression(_) => "this".to_string(),
+        Expression::ArrayExpression(array) => {
+            let mut parts: Vec<String> = Vec::new();
+            for element in &array.elements {
+                parts.push(match element {
+                    ArrayExpressionElement::SpreadElement(spread) => {
+                        format!("...{}", generate_expression(&spread.argument))
+                    }
+                    ArrayExpressionElement::Elision(_) => String::new(),
+                    _ => element
+                        .as_expression()
+                        .map_or_else(String::new, generate_expression),
+                });
+            }
+            format!("[{}]", parts.join(", "))
+        }
+        Expression::ObjectExpression(object) => {
+            let mut parts: Vec<String> = Vec::new();
+            for property in &object.properties {
+                match property {
+                    ObjectPropertyKind::SpreadProperty(spread) => {
+                        parts.push(format!("...{}", generate_expression(&spread.argument)));
+                    }
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        let key =
+                            key_name(&property.key).unwrap_or_else(|| "computed".to_string());
+                        if property.shorthand {
+                            parts.push(key);
+                        } else {
+                            parts.push(format!("{key}: {}", generate_expression(&property.value)));
+                        }
+                    }
+                }
+            }
+            format!("{{{}}}", parts.join(", "))
+        }
+        Expression::StaticMemberExpression(member) => format!(
+            "{}.{}",
+            generate_expression(&member.object),
+            member.property.name
+        ),
+        Expression::ComputedMemberExpression(member) => format!(
+            "{}[{}]",
+            generate_expression(&member.object),
+            generate_expression(&member.expression)
+        ),
+        Expression::ConditionalExpression(conditional) => format!(
+            "{} ? {} : {}",
+            generate_expression(&conditional.test),
+            generate_expression(&conditional.consequent),
+            generate_expression(&conditional.alternate)
+        ),
+        Expression::CallExpression(call) => {
+            let mut arguments: Vec<String> = Vec::new();
+            for argument in &call.arguments {
+                arguments.push(match argument {
+                    Argument::SpreadElement(spread) => {
+                        format!("...{}", generate_expression(&spread.argument))
+                    }
+                    _ => argument
+                        .as_expression()
+                        .map_or_else(String::new, generate_expression),
+                });
+            }
+            format!(
+                "{}({})",
+                generate_expression(&call.callee),
+                arguments.join(", ")
+            )
+        }
+        Expression::UnaryExpression(unary) => format!(
+            "{}{}",
+            unary.operator.as_str(),
+            generate_expression(&unary.argument)
+        ),
+        Expression::TSAsExpression(expression) => generate_expression(&expression.expression),
+        Expression::TSSatisfiesExpression(expression) => {
+            generate_expression(&expression.expression)
+        }
+        Expression::TSNonNullExpression(expression) => {
+            generate_expression(&expression.expression)
+        }
+        Expression::ParenthesizedExpression(expression) => {
+            generate_expression(&expression.expression)
+        }
         _ => String::new(),
     }
 }

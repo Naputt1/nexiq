@@ -1,9 +1,9 @@
-# Native analyser facts (M2/M3a)
+# Native analyser facts (M2/M3a/M3b)
 
 An optional, oxc-backed Rust addon that extracts per-file analyser facts
 (`imports`, `exports`, `starExports`, `declarations`, `flags`, `diagnostics`)
-and top-level variable records (`vars`, M3a), plus CLIs that dump and gate
-them. It is **not wired into the analysis pipeline yet** (that is M6) and it is
+top-level variable records (`vars`, M3a), and the block-scope model
+(`blockScopes` + `blockedVars`, M3b), plus CLIs that dump and gate them. It is **not wired into the analysis pipeline yet** (that is M6) and it is
 **not needed to build, test, lint, typecheck or run the analyser**.
 
 - Crate: [`native/`](../../native) (standalone Cargo crate, not a pnpm
@@ -47,6 +47,8 @@ const facts = extractFileFacts(source, "/abs/path/App.tsx");
 | `flags` | `{ hasJSX, hasJSXLike, hasUseLike, hasClass, isEntryLike, mayReact }` |
 | `diagnostics` | `{ message, loc }` |
 | `vars` | `{ kind, nameType, name, type, loc, childCount, declarationKind }` (top-level only, M3a) |
+| `blockScopes` | `{ start, end, parent: { kind: "block" \| "variable" \| "root", start?, end?, owner? } }` (M3b) |
+| `blockedVars` | `{ blockStart, blockEnd, kind, nameType, name, type, line, column, childCount }[]` (direct entries, M3b) |
 
 Field names are the persisted analyser names: `type` is
 `ComponentFileImport.type` / `ComponentFileExport.type`, `exportKind` is
@@ -87,8 +89,41 @@ Two behaviours are easy to get wrong:
 Not produced in M3a: ids (they depend on resolution/merging), nested
 variables (`var` bodies), and render/children metadata. `childCount` is the
 best-effort count of directly nested entries the native walk can see and is
-**report-only**; state, memo, callback, ref, context, call-hook, effect,
-method, property and render children arrive with M3b/M4.
+**report-only**; state, memo, callback, ref, context, call-hook, effect and
+render children arrive with M4.
+
+## Block scopes (M3b)
+
+`blockScopes` mirrors `fileData.blockScopes`: every scope that
+`analyzer/blockScope.ts` registers (non-function `BlockStatement`, `switch`,
+loops, `catch`, static blocks), with its span. `parent` describes where the
+scope attaches in the analyser's `Scope` tree: `block` carries the enclosing
+block span, `variable` carries the owning variable's identity
+(`kind`/`type`/`name`/`line`/`column`), and `root` means it attaches to the
+file scope.
+
+`blockedVars` mirrors `fileData.blockedVars`: the variables placed **directly**
+in a block scope, keyed here by the block span. Two analyser details are easy
+to miss:
+
+- **Catch parameters are variables.** `registerCatchParam` adds a
+  `normal`/`data` `let` entry per identifier, per supported object/array
+  element, and per rest argument. A nested pattern becomes one entry; a
+  default (`{ a = 1 }`) creates nothing.
+- **A block shadows the enclosing function for declarator classification.**
+  An arrow initializer inside a block creates no function variable at all
+  (Babel's `scope.block` is the block, and that branch has no data fallback);
+  a plain initializer in the same place is still `data`.
+
+Ids are deterministic but not computed in Rust. The id is
+`getDeterministicId(analyserFilePath, "block-scope",
+"<startLine>:<startColumn>:<endLine>:<endColumn>")`; the gate derives it from
+the dump's `sourcePath` (the package-local analyser path, not the canonical
+manifest key). Dump format v2 records `sourcePath` for that reason.
+
+Not produced in M3b: nested children of blocked variables (state/memo/ref/
+call-hook variables, JSX message/loop/attribute entries) and ids. `childCount`
+on blocked entries is report-only.
 
 ## Facts CLI
 
@@ -155,18 +190,46 @@ On the large fixture (3,931 files, 11,004 top-level vars) the gate is exact:
 `native:vars` dumps the same records as NDJSON (`{ path, vars }`) for probes,
 with single-threaded read/extract throughput.
 
+## Blocks gate (M3b)
+
+```sh
+pnpm --filter @nexiq/analyser native:blocks-gate -- \
+  --dump /tmp/golden/large --root benchmarks/projects/large
+```
+
+Per file the gate compares the native block model against the dump:
+
+- `blockScopes` — exact set of `(id, parentId, scope.start/end)`, including
+  ids, with `parentId` resolved through the expected variable trees
+  (`scope:block:<varId>`) and compared by variable identity;
+- present block keys — exact set of block ids with a `blockedVars` entry
+  (empty entries included);
+- blocked entries — per block multiset equality of
+  `(kind, nameType, name, line, column)`;
+- `childCount` of direct entries and nested children — reported only.
+
+On the large fixture (3,931 files, 14,445 blocks, 8,165 direct entries) the
+gate is exact: 0 missing, 0 extra, 0 parent mismatches. Categories:
+`normal/identifier` 7,864, `normal/object` 184, `hook/identifier` 92,
+`normal/array` 21, `component/identifier` 4. Parent kinds: variable 9,756,
+block 4,677, root 12. Direct `childCount` is exact on 100% of entries in every
+category. 360 blocked variables have nested children (648 entries), which are
+deferred to M4.
+
+`native:blocks` dumps `{ path, blockScopes, blockedVars }` NDJSON for probes.
+
 ## Tests and CI
 
-`scripts/native/native.test.ts` (facts and vars suites) skips itself when the
+`scripts/native/native.test.ts` (facts, vars and block-scope suites) skips itself when the
 addon is absent (`isNativeAvailable()`), so `pnpm test:analyze`,
 `pnpm typecheck` and `pnpm lint` pass on a machine without Rust. CI must not
 install cargo and must not run `native:build`.
 
 ## Measured on the large fixture (3,931 files, 23.6 MiB)
 
-Single-threaded facts extraction on the M3a gate: 0.33 s for parse + semantic
-+ facts + vars; end-to-end 0.4-0.7 s depending on page cache (5,512-9,405
-files/s, 31.5-53.8 MiB/s).
-Addon size: 1,313,776 bytes (1.25 MiB) vs 1,280,624 bytes (1.22 MiB) at M2,
-+33,152 bytes. See the M2 PR body for the Babel parse baseline (472.8 ms for
+Single-threaded extraction: 0.33 s at M3a (facts + top-level vars); 0.36-0.45 s
+at M3b (plus block model), 5,310-8,636 files/s, 30.4-49.4 MiB/s depending on
+page cache.
+Addon size: 1,346,848 bytes (1.28 MiB) at M3b vs 1,313,776 bytes (1.25 MiB) at
+M3a (+33,072) and 1,280,624 bytes (1.22 MiB) at M2. See the M2 PR body for the Babel parse baseline (472.8 ms for
 the whole fixture).

@@ -97,6 +97,48 @@ export type NativeVar = {
   declarationKind: string | null;
 };
 
+/** Source span shared by `fileData.blockScopes` entries. */
+export type NativeScopeSpan = {
+  start: NativeLoc;
+  end: NativeLoc;
+};
+
+/** Identity of the variable whose scope owns a block scope. */
+export type NativeScopeOwner = {
+  kind: string;
+  /** `function` | `data` | `jsx` | `class`. */
+  type: string;
+  name: string;
+  line: number;
+  column: number;
+};
+
+export type NativeScopeParent = {
+  /** `block` when the parent is a block scope, `variable` otherwise. */
+  kind: "block" | "variable";
+  start: NativeLoc | null;
+  end: NativeLoc | null;
+  owner: NativeScopeOwner | null;
+};
+
+export type NativeBlockScope = NativeScopeSpan & {
+  /** `null` when the block sits directly in the file scope. */
+  parent: NativeScopeParent | null;
+};
+
+/** A variable attached to a block scope (an entry of `fileData.blockedVars`). */
+export type NativeBlockedVar = {
+  blockStart: NativeLoc;
+  blockEnd: NativeLoc;
+  kind: string;
+  nameType: string;
+  name: string;
+  type: string;
+  line: number;
+  column: number;
+  childCount: number;
+};
+
 export type FileFacts = {
   path: string;
   imports: NativeImport[];
@@ -106,6 +148,8 @@ export type FileFacts = {
   flags: NativeFlags;
   diagnostics: NativeDiagnostic[];
   vars: NativeVar[];
+  blockScopes: NativeBlockScope[];
+  blockedVars: NativeBlockedVar[];
 };
 
 type Addon = {
@@ -163,6 +207,14 @@ export function extractFileFacts(source: string, filePath: string): FileFacts {
   }
   for (const variable of facts.vars) {
     variable.declarationKind ??= null;
+  }
+  for (const scope of facts.blockScopes) {
+    scope.parent ??= null;
+    if (scope.parent) {
+      scope.parent.start ??= null;
+      scope.parent.end ??= null;
+      scope.parent.owner ??= null;
+    }
   }
   return facts;
 }

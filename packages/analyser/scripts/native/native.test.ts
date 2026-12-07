@@ -321,6 +321,124 @@ describe.skipIf(!available)("native analyser variables", () => {
   });
 });
 
+describe.skipIf(!available)("native analyser block scopes", () => {
+  const factsOf = (source: string) => extractFileFacts(source, "/a.tsx");
+  const blockParent = (
+    scope: ReturnType<typeof factsOf>["blockScopes"][number],
+  ) => {
+    const parent = scope.parent;
+    if (!parent) return "root";
+    if (parent.kind === "block" && parent.start && parent.end) {
+      return `block ${parent.start.line}:${parent.start.column}`;
+    }
+    if (parent.kind === "variable" && parent.owner) {
+      const owner = parent.owner;
+      return `variable ${owner.kind}/${owner.type} ${owner.name}`;
+    }
+    return "root";
+  };
+
+  it("emits every analyser block scope with its variable or block parent", () => {
+    const facts = factsOf(`function outer(a) {
+  if (a) {
+    for (const item of a) {
+      consume(item);
+    }
+  }
+  switch (a) {
+    case 1: break;
+  }
+  try { return 1; } catch ({ message }) { const msg = message; }
+}
+`);
+
+    expect(
+      facts.blockScopes.map((scope) => ({
+        span: `${scope.start.line}:${scope.start.column}-${scope.end.line}:${scope.end.column}`,
+        parent: blockParent(scope),
+      })),
+    ).toEqual([
+      { span: "2:9-6:3", parent: "variable normal/function outer" },
+      { span: "3:4-5:5", parent: "block 2:9" },
+      { span: "3:26-5:5", parent: "block 3:4" },
+      { span: "7:2-9:3", parent: "variable normal/function outer" },
+      { span: "10:6-10:19", parent: "variable normal/function outer" },
+      { span: "10:20-10:64", parent: "variable normal/function outer" },
+      { span: "10:40-10:64", parent: "block 10:20" },
+    ]);
+  });
+
+  it("places catch parameters and entries in the catch block", () => {
+    const facts = factsOf(`function outer() {
+  try { run(); } catch (err) { const msg = err; }
+  try { run(); } catch ({ message, code = 1, ...rest }) { const copy = message; }
+}
+`);
+
+    expect(
+      facts.blockedVars.map((entry) => [
+        `${entry.blockStart.line}:${entry.blockStart.column}`,
+        entry.kind,
+        entry.type,
+        entry.name,
+        `${entry.line}:${entry.column}`,
+      ]),
+    ).toEqual([
+      ["2:17", "normal", "data", "err", "2:24"],
+      ["2:29", "normal", "data", "msg", "2:37"],
+      ["3:17", "normal", "data", "message", "3:26"],
+      ["3:17", "normal", "data", "rest", "3:48"],
+      ["3:56", "normal", "data", "copy", "3:64"],
+    ]);
+  });
+
+  it("parents blocks inside a memo callback to the memo variable", () => {
+    const facts = factsOf(`import { useMemo } from "react";
+function C() {
+  const value = useMemo(() => {
+    if (ok) {
+      const inner = 1;
+    }
+    return inner;
+  }, []);
+  return <div>{value}</div>;
+}
+`);
+
+    expect(facts.blockScopes).toHaveLength(1);
+    expect(facts.blockScopes[0]).toMatchObject({
+      start: { line: 4, column: 12 },
+      end: { line: 6, column: 5 },
+      parent: {
+        kind: "variable",
+        owner: {
+          kind: "memo",
+          type: "function",
+          name: "value",
+          line: 3,
+          column: 8,
+        },
+      },
+    });
+    expect(facts.blockedVars.map((entry) => entry.name)).toEqual(["inner"]);
+  });
+
+  it("does not create arrow variables inside a block scope", () => {
+    const facts = factsOf(`function outer() {
+  if (ok) {
+    const helper = () => 1;
+    const data = helper();
+  }
+}
+`);
+
+    expect(facts.vars.map((variable) => variable.name)).toEqual(["outer"]);
+    expect(facts.blockedVars.map((entry) => [entry.kind, entry.type, entry.name])).toEqual([
+      ["normal", "data", "data"],
+    ]);
+  });
+});
+
 if (!available) {
   describe("native analyser facts", () => {
     it.skip("skipped: run `pnpm --filter @nexiq/analyser native:build`", () => {});

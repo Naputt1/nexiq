@@ -4,7 +4,7 @@ import path from "node:path";
 import type { ComponentFile, ComponentFileVar } from "@nexiq/shared";
 
 /** Bumped whenever the dump layout or manifest shape changes. */
-export const DUMP_FORMAT_VERSION = 1;
+export const DUMP_FORMAT_VERSION = 2;
 
 export type GoldenOutputMode = "sqlite" | "memory";
 
@@ -23,6 +23,12 @@ export type GoldenDumpFile = {
 export type ManifestFile = {
   /** Source path as the analyser reports it (root-relative, leading slash). */
   path: string;
+  /**
+   * `fileName` the analyser used for this file (package-local for files in
+   * nested workspace packages). Deterministic ids hash this string, so gates
+   * that recompute ids need it; `path` is a canonical cross-package path.
+   */
+  sourcePath: string;
   /** Dump file path relative to the dump root. */
   dump: string;
   /** Content hash from `fileData.hash`, or null when absent. */
@@ -158,6 +164,7 @@ export function writeDumpFile(
   dumpRoot: string,
   sourcePath: string,
   dump: GoldenDumpFile,
+  analyserSourcePath: string = sourcePath,
 ): ManifestFile {
   const relativePath = encodeSourcePath(sourcePath);
   const absolutePath = path.join(dumpRoot, relativePath);
@@ -169,6 +176,7 @@ export function writeDumpFile(
   const hash = dump.fileData.hash;
   return {
     path: sourcePath,
+    sourcePath: analyserSourcePath,
     dump: relativePath,
     hash: typeof hash === "string" ? hash : null,
     dumpChecksum: sha256(bytes),

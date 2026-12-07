@@ -18,10 +18,12 @@ use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{SourceType, Span};
 
-pub use vars::VarFact;
+pub use vars::{
+    BlockScopeFact, BlockedVarFact, ScopeOwnerFact, ScopeParentFact, ScopeSpanFact, VarFact,
+};
 
 #[napi(object)]
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LocFact {
     /// 1-based line.
     pub line: u32,
@@ -107,6 +109,8 @@ pub struct FileFacts {
     pub flags: FlagsFact,
     pub diagnostics: Vec<DiagnosticFact>,
     pub vars: Vec<VarFact>,
+    pub block_scopes: Vec<BlockScopeFact>,
+    pub blocked_vars: Vec<BlockedVarFact>,
 }
 
 /// Map byte offsets to Babel-style locations (1-based line, 0-based UTF-16
@@ -732,7 +736,7 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
         extractor.visit_statement(statement);
     }
 
-    let vars = vars::extract_vars(
+    let variables = vars::extract_variable_model(
         semantic.nodes(),
         &lines,
         &extractor.imports,
@@ -747,6 +751,8 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
         declarations: extractor.declarations,
         flags,
         diagnostics,
-        vars,
+        vars: variables.vars,
+        block_scopes: variables.block_scopes,
+        blocked_vars: variables.blocked_vars,
     })
 }

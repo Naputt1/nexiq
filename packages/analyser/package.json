@@ -28,6 +28,8 @@
     "native:gate": "tsx scripts/native/gate.ts",
     "native:vars": "tsx scripts/native/vars.ts",
     "native:vars-gate": "tsx scripts/native/varsGate.ts",
+    "native:blocks": "tsx scripts/native/blocks.ts",
+    "native:blocks-gate": "tsx scripts/native/blocksGate.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
