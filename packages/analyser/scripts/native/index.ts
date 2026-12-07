@@ -106,6 +106,14 @@ export type NativeRender = {
   children: NativeRender[];
 };
 
+export type NativeEffect = {
+  id: string;
+  name: string;
+  scope: NativeScopeSpan;
+  loc: NativeLoc;
+  reactDeps: Array<{ id: string; name: string }>;
+};
+
 export type NativeVar = {
   /** Deterministic analyser id (`getDeterministicId(path, nameKey, ...)`). */
   id: string;
@@ -121,6 +129,37 @@ export type NativeVar = {
   /** Direct children the native walk can derive (M3b/M4 may add more). */
   childCount: number;
   declarationKind: string | null;
+  /** `ComponentFileVarDependency` map, keyed by id. */
+  dependencies: Record<string, { id: string; name: string }>;
+  /** `ReactFunctionVariable.states` / `refs` / `hooks`. */
+  states?: string[] | undefined;
+  refs?: string[] | undefined;
+  hooks?: string[] | undefined;
+  /** `ReactFunctionVariable.effects`, keyed by effect id. */
+  effects?: Record<string, NativeEffect> | undefined;
+  /** `ReactWithCallbackVariable.reactDeps`. */
+  reactDeps?: Array<{ id: string; name: string }> | undefined;
+  /** `CallHookVariable.call`. */
+  call?: { id: string; name: string } | undefined;
+  /** `RefVariable.defaultData`. */
+  defaultData?: unknown | undefined;
+  /** `ContextVariable.context`. */
+  context?: string | undefined;
+  /** `BaseFunctionVariable.async` when the analyser serializes it. */
+  async?: boolean | undefined;
+  /** `BaseFunctionVariable.return`. */
+  return?: unknown | undefined;
+  /** `BaseFunctionVariable.scope`. */
+  scope?: NativeScopeSpan | undefined;
+  /** `ReactFunctionVariable.propName`. */
+  propName?: string | undefined;
+  /** `ReactFunctionVariable.props` (contents owned by M4c). */
+  props?: unknown[] | undefined;
+  /** `ComponentVariable.componentType` / `contexts`. */
+  componentType?: string | undefined;
+  contexts?: string[] | undefined;
+  /** `JSXVariable.srcId`. */
+  srcId?: string | undefined;
   /** Root render tree (`ComponentFileVarJSX.render`). */
   render: NativeRender | null;
   /** Renders attached to the variable's `children` map (components). */
@@ -221,7 +260,26 @@ type RawRender = Omit<NativeRender, "dependencies" | "children"> & {
   children: RawRender[];
 };
 
-type RawVar = Omit<NativeVar, "render" | "children" | "var"> & {
+type RawVar = Omit<
+  NativeVar,
+  | "render"
+  | "children"
+  | "var"
+  | "dependencies"
+  | "effects"
+  | "return"
+  | "defaultData"
+  | "call"
+  | "reactDeps"
+  | "props"
+> & {
+  dependenciesJson: string;
+  effectsJson?: string;
+  returnJson?: string;
+  defaultDataJson?: string;
+  callJson?: string;
+  reactDepsJson?: string;
+  propsJson?: string;
   render: RawRender | null | undefined;
   children: RawRender[];
   var: RawVar[];
@@ -342,13 +400,39 @@ function toNativeRender(raw: RawRender): NativeRender {
 }
 
 function toNativeVar(raw: RawVar): NativeVar {
-  return {
-    ...raw,
+  const {
+    dependenciesJson,
+    effectsJson,
+    returnJson,
+    defaultDataJson,
+    callJson,
+    reactDepsJson,
+    propsJson,
+    ...rest
+  } = raw;
+  const variable: NativeVar = {
+    ...rest,
     declarationKind: raw.declarationKind ?? null,
+    dependencies: JSON.parse(dependenciesJson || "{}") as NativeVar["dependencies"],
+    effects: effectsJson ? (JSON.parse(effectsJson) as NativeVar["effects"]) : undefined,
+    return: returnJson ? (JSON.parse(returnJson) as NativeVar["return"]) : undefined,
+    defaultData: defaultDataJson
+      ? (JSON.parse(defaultDataJson) as NativeVar["defaultData"])
+      : undefined,
+    call: callJson ? (JSON.parse(callJson) as NativeVar["call"]) : undefined,
+    reactDeps: reactDepsJson
+      ? (JSON.parse(reactDepsJson) as NativeVar["reactDeps"])
+      : undefined,
+    props: propsJson ? (JSON.parse(propsJson) as NativeVar["props"]) : undefined,
     render: raw.render ? toNativeRender(raw.render) : null,
     children: raw.children.map(toNativeRender),
     var: raw.var.map(toNativeVar),
   };
+  if (variable.effects && Object.keys(variable.effects).length === 0) {
+    delete variable.effects;
+  }
+  if (variable.srcId === "") delete variable.srcId;
+  return variable;
 }
 
 function missingAddonError(): Error {

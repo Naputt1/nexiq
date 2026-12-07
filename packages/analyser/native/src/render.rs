@@ -67,6 +67,8 @@ impl Dep {
 pub(crate) struct RenderNode {
     id: String,
     src_id: String,
+    /// `srcId` as computed for `File.addRender` before the component-target
+    /// fallback; `JSXVariable.srcId` keeps this value.
     instance_id: String,
     tag: String,
     dependencies: Vec<Dep>,
@@ -102,11 +104,27 @@ pub(crate) struct RenderData {
     index: HashMap<String, usize>,
     roots: HashMap<usize, usize>,
     children: HashMap<usize, Vec<usize>>,
+    /// `JSXVariable.srcId`, set by `File.addRender` when a render starts at
+    /// the JSX variable's location.
+    jsx_src: HashMap<usize, String>,
+    /// `ComponentFileVarDependency` entries a JSX variable accumulates from
+    /// `addJSXVariable` child linking and `JSXExpressionContainer` refs.
+    jsx_deps: HashMap<usize, Vec<(String, String, Option<Vec<String>>)>>,
 }
 
 impl RenderData {
     pub(crate) fn root(&self, candidate: usize) -> Option<RenderFact> {
         self.roots.get(&candidate).map(|&index| self.fact(index))
+    }
+
+    pub(crate) fn jsx_src(&self, candidate: usize) -> Option<String> {
+        self.jsx_src.get(&candidate).cloned()
+    }
+
+    pub(crate) fn jsx_deps(&self, candidate: usize) -> &[(String, String, Option<Vec<String>>)] {
+        self.jsx_deps
+            .get(&candidate)
+            .map_or(&[], |dependencies| dependencies.as_slice())
     }
 
     pub(crate) fn children(&self, candidate: usize) -> Vec<RenderFact> {
@@ -174,6 +192,8 @@ struct Sim<'a> {
     render_children: HashMap<usize, Vec<usize>>,
     candidate_children: HashMap<usize, Vec<usize>>,
     pending: Vec<PendingRender>,
+    jsx_src: HashMap<usize, String>,
+    jsx_deps: HashMap<usize, Vec<(String, String, Option<Vec<String>>)>>,
 }
 
 struct ImportEntry {
@@ -291,6 +311,8 @@ pub(crate) fn extract_render_model(
         render_children: HashMap::new(),
         candidate_children: HashMap::new(),
         pending: Vec::new(),
+        jsx_src: HashMap::new(),
+        jsx_deps: HashMap::new(),
     };
 
     let mut enters: Vec<Event> = Vec::new();
@@ -392,7 +414,79 @@ pub(crate) fn extract_render_model(
         index: sim.index,
         roots: sim.roots,
         children: sim.candidate_children,
+        jsx_src: sim.jsx_src,
+        jsx_deps: sim.jsx_deps,
     }
+}
+
+/// Standalone printer for the variable model: `getExpressionData` and the
+/// Babel-style payload printer only read the source text, so a scratch `Sim`
+/// with no render state is enough.
+fn scratch_sim<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+) -> Sim<'a> {
+    let mut import_map = HashMap::new();
+    for import in imports {
+        for specifier in &import.specifiers {
+            import_map.insert(
+                specifier.local_name.clone(),
+                ImportEntry {
+                    source: import.source.clone(),
+                    type_: specifier.type_.clone(),
+                },
+            );
+        }
+    }
+    Sim {
+        path: "",
+        source,
+        lines,
+        nodes,
+        imports: import_map,
+        workspace_imports: None,
+        workspace_exports: HashMap::new(),
+        wrapped_components: HashSet::new(),
+        traversal_loc: LocFact { line: 0, column: 0 },
+        replaying: true,
+        arena,
+        jsx_stack: Vec::new(),
+        render_stack: Vec::new(),
+        param_scopes: Vec::new(),
+        nodes_out: Vec::new(),
+        index: HashMap::new(),
+        roots: HashMap::new(),
+        render_children: HashMap::new(),
+        candidate_children: HashMap::new(),
+        pending: Vec::new(),
+        jsx_src: HashMap::new(),
+        jsx_deps: HashMap::new(),
+    }
+}
+
+pub(crate) fn expression_data_for<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    expression: &Expression<'_>,
+) -> Option<Value> {
+    scratch_sim(source, lines, nodes, imports, arena).expression_data(expression)
+}
+
+pub(crate) fn print_expression_for<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    expression: &Expression<'_>,
+) -> String {
+    scratch_sim(source, lines, nodes, imports, arena).print_expression(expression, 0)
 }
 
 impl<'a> Sim<'a> {
@@ -504,6 +598,31 @@ impl<'a> Sim<'a> {
         let loc = self.loc(container.span.start);
         let mut dependencies = Vec::new();
         self.extract_dependencies(expression, "child", &mut dependencies);
+        if let Some(&jsx) = self.jsx_stack.last() {
+            // `JSXExpressionContainer` records every extracted dependency on the
+            // enclosing JSX variable (`addVariableDependency`).
+            for dependency in &dependencies {
+                let (id, name, path) = if let Some(value_id) = &dependency.value_id {
+                    (
+                        value_id.clone(),
+                        dependency.name.clone(),
+                        dependency.value_path.clone(),
+                    )
+                } else {
+                    let value = &dependency.value;
+                    if value.get("type").and_then(|v| v.as_str()) != Some("ref")
+                        || value.get("refType").and_then(|v| v.as_str()) != Some("named")
+                    {
+                        continue;
+                    }
+                    let Some(name) = value.get("name").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    (hash::id(&[name]), name.to_string(), None)
+                };
+                self.add_jsx_dependency(jsx, id, name, path);
+            }
+        }
         for dependency in &dependencies {
             if dependency.value_id.is_some() {
                 continue;
@@ -592,29 +711,41 @@ impl<'a> Sim<'a> {
                     continue;
                 }
                 let value = &dependency.value;
-                if value.get("type").and_then(Value::as_str) != Some("ref")
-                    || value.get("refType").and_then(Value::as_str) != Some("named")
-                {
+                let Some(value_type) = value.get("type").and_then(Value::as_str) else {
                     row.push(None);
                     continue;
-                }
-                let resolved_id = value
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .and_then(|name| self.lookup_name_id(name, loc, true))
-                    .filter(|id| {
-                        self.arena
-                            .candidates
-                            .iter()
-                            .enumerate()
-                            .any(|(index, candidate)| {
-                                self.arena.ids[index] == *id
-                                    && !crate::vars::is_deferred_kind(
-                                        candidate.kind,
-                                        candidate.type_,
-                                    )
-                            })
-                    });
+                };
+                let lookup_name = match value_type {
+                    "ref" => match value.get("refType").and_then(Value::as_str) {
+                        Some("named") => value.get("name").and_then(Value::as_str),
+                        // Qualified refs resolve their root binding; the
+                        // analyser looks up `names[0]` against the scope.
+                        Some("qualified") => value
+                            .get("names")
+                            .and_then(Value::as_array)
+                            .and_then(|names| names.first())
+                            .and_then(Value::as_str),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some(lookup_name) = lookup_name else {
+                    row.push(None);
+                    continue;
+                };
+                let resolved_id = self.lookup_name_id(lookup_name, loc, true).filter(|id| {
+                    self.arena
+                        .candidates
+                        .iter()
+                        .enumerate()
+                        .any(|(index, candidate)| {
+                            // Pattern bindings register `id:path` names for the
+                            // owning variable, so accept its derived ids too.
+                            (self.arena.ids[index] == *id
+                                || id.starts_with(&format!("{}:", self.arena.ids[index])))
+                                && !crate::vars::is_deferred_kind(candidate.kind, candidate.type_)
+                        })
+                });
                 row.push(resolved_id);
             }
             resolved.push(row);
@@ -771,6 +902,25 @@ impl<'a> Sim<'a> {
             })
     }
 
+    /// `ComponentFileVarDependency` object keyed by id: the last entry wins.
+    fn add_jsx_dependency(
+        &mut self,
+        jsx: usize,
+        id: String,
+        name: String,
+        value_path: Option<Vec<String>>,
+    ) {
+        let dependencies = self.jsx_deps.entry(jsx).or_default();
+        if let Some(existing) = dependencies.iter_mut().find(|(key, _, _)| *key == id) {
+            existing.1 = name;
+            if value_path.is_some() {
+                existing.2 = value_path;
+            }
+        } else {
+            dependencies.push((id, name, value_path));
+        }
+    }
+
     fn jsx_enter(&mut self, node_id: NodeId) {
         let AstKind::JSXElement(element) = self.nodes.get_node(node_id).kind() else {
             return;
@@ -850,6 +1000,13 @@ impl<'a> Sim<'a> {
         dependencies.splice(0..0, member_deps);
 
         let candidate = self.jsx_candidate(loc);
+        if let (Some(parent_jsx), Some(jsx)) = (self.jsx_stack.last().copied(), candidate) {
+            // `ComponentDB.addJSXVariable` links the enclosing JSX variable to
+            // the variable it just created.
+            let id = self.arena.ids[jsx].clone();
+            let name = self.arena.candidates[jsx].name.clone();
+            self.add_jsx_dependency(parent_jsx, id, name, None);
+        }
         if let Some(index) = candidate {
             self.jsx_stack.push(index);
         }
@@ -864,6 +1021,11 @@ impl<'a> Sim<'a> {
         };
         let loc = self.loc(fragment.span.start);
         let candidate = self.jsx_candidate(loc);
+        if let (Some(parent_jsx), Some(jsx)) = (self.jsx_stack.last().copied(), candidate) {
+            let id = self.arena.ids[jsx].clone();
+            let name = self.arena.candidates[jsx].name.clone();
+            self.add_jsx_dependency(parent_jsx, id, name, None);
+        }
         if let Some(index) = candidate {
             self.jsx_stack.push(index);
         }
@@ -950,7 +1112,6 @@ impl<'a> Sim<'a> {
         )]);
         let (src, is_dependency) =
             self.resolve_src(tag, loc, kind, src_override.clone(), allow_fallback);
-
         let parent_ready = parent
             .as_ref()
             .map_or(true, |parent| self.index.contains_key(parent));
@@ -979,6 +1140,11 @@ impl<'a> Sim<'a> {
         if allow_fallback && src_id.is_empty() && is_component_target(tag, kind) && !tag.is_empty()
         {
             src_id = format!("unresolved:{tag}");
+        }
+        if let Some(jsx) = self.jsx_candidate(loc) {
+            if !src_id.is_empty() {
+                self.jsx_src.insert(jsx, src_id.clone());
+            }
         }
         if let Some(&existing) = self.index.get(&instance_id) {
             let existing_kind = self.nodes_out[existing].kind.clone();
@@ -1409,6 +1575,11 @@ impl<'a> Sim<'a> {
                     segments.push(last);
                     Some(base)
                 }
+                Expression::TSNonNullExpression(inner) => walk(&inner.expression, segments),
+                Expression::TSSatisfiesExpression(inner) => walk(&inner.expression, segments),
+                Expression::TSInstantiationExpression(inner) => walk(&inner.expression, segments),
+                Expression::TSTypeAssertion(inner) => walk(&inner.expression, segments),
+                Expression::ParenthesizedExpression(inner) => walk(&inner.expression, segments),
                 Expression::Identifier(identifier) => Some(identifier.name.to_string()),
                 Expression::StaticMemberExpression(member) => {
                     let base = walk(&member.object, segments)?;
@@ -1416,15 +1587,11 @@ impl<'a> Sim<'a> {
                     Some(base)
                 }
                 Expression::ComputedMemberExpression(member) => {
-                    let name = match &member.expression {
-                        Expression::StringLiteral(literal) => {
-                            literal.value.as_str().unwrap_or("").to_string()
-                        }
-                        Expression::Identifier(identifier) => identifier.name.to_string(),
-                        _ => return None,
+                    let Expression::Identifier(identifier) = &member.expression else {
+                        return None;
                     };
                     let base = walk(&member.object, segments)?;
-                    segments.push(name);
+                    segments.push(identifier.name.to_string());
                     Some(base)
                 }
                 _ => None,
@@ -1477,7 +1644,6 @@ impl<'a> Sim<'a> {
             Expression::BinaryExpression(_)
             | Expression::NewExpression(_)
             | Expression::CallExpression(_)
-            | Expression::TaggedTemplateExpression(_)
             | Expression::ImportExpression(_) => Some(self.literal_string(expression)),
             Expression::TSNonNullExpression(inner) => self.expression_data(&inner.expression),
             Expression::TSSatisfiesExpression(inner) => self.expression_data(&inner.expression),
@@ -1519,12 +1685,6 @@ impl<'a> Sim<'a> {
             Expression::ParenthesizedExpression(inner) => self.expression_data(&inner.expression),
             Expression::ChainExpression(inner) => {
                 if let Some(member) = inner.expression.member_expression() {
-                    // `getExpressionData` handles static optional members but
-                    // not computed ones (`a?.['b'] ?? ''` therefore falls to
-                    // the right side).
-                    if let MemberExpression::ComputedMemberExpression(_) = member {
-                        return None;
-                    }
                     let (object, last) = chain_member_parts(member)?;
                     let mut names = self.qualified_ref(object)?;
                     names.push(last);
@@ -1562,33 +1722,41 @@ impl<'a> Sim<'a> {
                     match property {
                         ObjectPropertyKind::ObjectProperty(property) => {
                             if property.computed {
-                                let Some(key) = property.key.as_expression().and_then(|key| {
-                                    let data = self.expression_data(key)?;
-                                    let record = data.as_object()?;
-                                    if record.get("type").and_then(|v| v.as_str()) == Some("ref") {
-                                        if let Some(name) =
-                                            record.get("name").and_then(|v| v.as_str())
-                                        {
-                                            return Some(name.to_string());
+                                if let Some(key) = property.key.as_expression() {
+                                    if let Some(key_data) = self.expression_data(key) {
+                                        let record = key_data.as_object();
+                                        if let Some(name) = record.and_then(|record| {
+                                            if record.get("type").and_then(|v| v.as_str())
+                                                == Some("ref")
+                                            {
+                                                record
+                                                    .get("name")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(|name| name.to_string())
+                                            } else {
+                                                None
+                                            }
+                                        }) {
+                                            properties.insert(name, key_data);
                                         }
-                                        let names = record.get("names")?.as_array()?;
-                                        return names
-                                            .first()?
-                                            .as_str()
-                                            .map(|name| name.to_string());
                                     }
-                                    record
-                                        .get("literal")
-                                        .and_then(|literal| literal.get("value"))
-                                        .and_then(|value| value.as_str())
-                                        .map(|value| value.to_string())
-                                }) else {
-                                    continue;
-                                };
-                                let Some(value) = self.expression_data(&property.value) else {
-                                    continue;
-                                };
-                                properties.insert(key, value);
+                                }
+                                if let Some(value) = self.expression_data(&property.value) {
+                                    if let Some(name) = value.as_object().and_then(|record| {
+                                        if record.get("type").and_then(|v| v.as_str())
+                                            == Some("ref")
+                                        {
+                                            record
+                                                .get("name")
+                                                .and_then(|v| v.as_str())
+                                                .map(|name| name.to_string())
+                                        } else {
+                                            None
+                                        }
+                                    }) {
+                                        properties.insert(name, value);
+                                    }
+                                }
                             } else if property.method {
                                 let key = match &property.key {
                                     PropertyKey::StaticIdentifier(identifier) => {
@@ -1633,9 +1801,9 @@ impl<'a> Sim<'a> {
     /// block bodies reflow with two-space indentation.
     fn print_expression(&self, expression: &Expression<'_>, indent: usize) -> String {
         match expression {
-            Expression::StringLiteral(_)
-            | Expression::TemplateLiteral(_)
-            | Expression::RegExpLiteral(_) => self.slice(expression.span()).to_string(),
+            Expression::StringLiteral(_) | Expression::RegExpLiteral(_) => {
+                self.slice(expression.span()).to_string()
+            }
             Expression::NumericLiteral(_) => self.slice(expression.span()).to_string(),
             Expression::BooleanLiteral(literal) => literal.value.to_string(),
             Expression::NullLiteral(_) => "null".to_string(),
@@ -1646,12 +1814,12 @@ impl<'a> Sim<'a> {
             }
             Expression::TSAsExpression(inner) => format!(
                 "{} as {}",
-                self.print_expression(&inner.expression, indent),
+                self.print_cast_inner(&inner.expression, indent),
                 self.slice(inner.type_annotation.span()).trim()
             ),
             Expression::TSSatisfiesExpression(inner) => format!(
                 "{} satisfies {}",
-                self.print_expression(&inner.expression, indent),
+                self.print_cast_inner(&inner.expression, indent),
                 self.slice(inner.type_annotation.span()).trim()
             ),
             Expression::TSNonNullExpression(_)
@@ -1664,21 +1832,53 @@ impl<'a> Sim<'a> {
                 } else {
                     ""
                 };
+                let argument = match crate::strip_parens(&unary.argument) {
+                    Expression::BinaryExpression(_)
+                    | Expression::LogicalExpression(_)
+                    | Expression::ConditionalExpression(_)
+                    | Expression::AssignmentExpression(_)
+                    | Expression::SequenceExpression(_) => {
+                        format!("({})", self.print_expression(&unary.argument, indent))
+                    }
+                    _ => self.print_expression(&unary.argument, indent),
+                };
+                format!("{operator}{space}{argument}")
+            }
+            Expression::StaticMemberExpression(member) => {
+                let leading = self.member_comments(member.object.span().end, member.property.span);
                 format!(
-                    "{operator}{space}{}",
-                    self.print_expression(&unary.argument, indent)
+                    "{}{}{leading}{}",
+                    self.print_member_object(&member.object, indent),
+                    if member.optional { "?." } else { "." },
+                    member.property.name
                 )
             }
-            Expression::StaticMemberExpression(member) => format!(
-                "{}.{}",
-                self.print_member_object(&member.object, indent),
-                member.property.name
-            ),
-            Expression::ComputedMemberExpression(member) => format!(
-                "{}[{}]",
-                self.print_member_object(&member.object, indent),
-                self.print_expression(&member.expression, indent)
-            ),
+            Expression::ComputedMemberExpression(member) => {
+                let leading =
+                    self.member_comments(member.object.span().end, member.expression.span());
+                format!(
+                    "{}{}[{leading}{}]",
+                    self.print_member_object(&member.object, indent),
+                    if member.optional { "?." } else { "" },
+                    self.print_expression(&member.expression, indent)
+                )
+            }
+            Expression::ChainExpression(inner) => self.print_chain(&inner.expression, indent),
+            Expression::ImportExpression(import) => {
+                let prefix = self
+                    .source
+                    .get(import.span.start as usize..import.source.span().start as usize)
+                    .unwrap_or("import(")
+                    .trim_end()
+                    .to_string();
+                let mut out = format!("{prefix}{}", self.print_expression(&import.source, indent));
+                if let Some(options) = &import.options {
+                    out.push_str(", ");
+                    out.push_str(&self.print_expression(options, indent));
+                }
+                out.push(')');
+                out
+            }
             Expression::BinaryExpression(binary) => {
                 let precedence = binary.precedence();
                 let left = self.print_expression(&binary.left, indent);
@@ -1704,12 +1904,19 @@ impl<'a> Sim<'a> {
                     left
                 };
                 let right = self.print_expression(&logical.right, indent);
-                let right = if needs_parentheses(&logical.right, precedence, true) {
+                let same_operator = matches!(
+                    crate::strip_parens(&logical.right),
+                    Expression::LogicalExpression(inner)
+                        if inner.operator == logical.operator
+                );
+                let right = if !same_operator && needs_parentheses(&logical.right, precedence, true)
+                {
                     format!("({right})")
                 } else {
                     right
                 };
-                format!("{left} {} {right}", logical.operator.as_str())
+                let leading = self.leading_comments(logical.left.span().end, logical.right.span());
+                format!("{left} {} {leading}{right}", logical.operator.as_str())
             }
             Expression::ConditionalExpression(conditional) => format!(
                 "{} ? {} : {}",
@@ -1717,31 +1924,46 @@ impl<'a> Sim<'a> {
                 self.print_expression(&conditional.consequent, indent),
                 self.print_expression(&conditional.alternate, indent)
             ),
+            Expression::TemplateLiteral(template) => {
+                let mut out = String::from("`");
+                for (index, quasi) in template.quasis.iter().enumerate() {
+                    out.push_str(quasi.value.raw.as_str());
+                    if let Some(expression) = template.expressions.get(index) {
+                        out.push_str("${");
+                        out.push_str(&self.print_expression(expression, indent));
+                        out.push('}');
+                    }
+                }
+                out.push('`');
+                out
+            }
             Expression::ArrayExpression(array) => {
                 let mut parts = Vec::new();
                 for element in &array.elements {
                     let value = match element {
                         ArrayExpressionElement::SpreadElement(spread) => {
-                            format!("...{}", self.print_expression(&spread.argument, indent + 2))
+                            format!("...{}", self.print_expression(&spread.argument, indent))
                         }
                         ArrayExpressionElement::Elision(_) => String::new(),
-                        _ => element.as_expression().map_or_else(String::new, |value| {
-                            self.print_expression(value, indent + 2)
-                        }),
+                        _ => element
+                            .as_expression()
+                            .map_or_else(String::new, |value| self.print_expression(value, indent)),
                     };
                     parts.push(value);
                 }
                 format!("[{}]", parts.join(", "))
             }
             Expression::ObjectExpression(object) => {
-                let mut parts = Vec::new();
+                let mut parts: Vec<(bool, String)> = Vec::new();
+                let mut cursor = object.span.start + 1;
                 for property in &object.properties {
-                    match property {
+                    let start = property.span().start;
+                    for comment in self.comments_between(cursor, start) {
+                        parts.push((true, comment));
+                    }
+                    let rendered = match property {
                         ObjectPropertyKind::SpreadProperty(spread) => {
-                            parts.push(format!(
-                                "...{}",
-                                self.print_expression(&spread.argument, indent + 2)
-                            ));
+                            format!("...{}", self.print_expression(&spread.argument, indent + 2))
                         }
                         ObjectPropertyKind::ObjectProperty(property) => {
                             let key = if property.computed {
@@ -1752,36 +1974,61 @@ impl<'a> Sim<'a> {
                             } else {
                                 self.print_property_key(&property.key)
                             };
-                            if property.method {
-                                parts.push(format!(
+                            if property.method || !property.shorthand {
+                                format!(
                                     "{key}: {}",
                                     self.print_expression(&property.value, indent + 2)
-                                ));
-                            } else if property.shorthand {
-                                parts.push(key);
+                                )
                             } else {
-                                parts.push(format!(
-                                    "{key}: {}",
-                                    self.print_expression(&property.value, indent + 2)
-                                ));
+                                key
                             }
                         }
+                    };
+                    parts.push((false, rendered));
+                    cursor = property.span().end;
+                }
+                let end = object.span.end.saturating_sub(1);
+                let mut cursor = cursor;
+                for (position, comment) in self.comments_with_positions(cursor, end) {
+                    let inline = !self
+                        .source
+                        .get(cursor as usize..position as usize)
+                        .unwrap_or("")
+                        .contains('\n');
+                    cursor = position;
+                    if inline {
+                        if let Some((false, last)) = parts.last_mut() {
+                            last.push(' ');
+                            last.push_str(&comment);
+                            continue;
+                        }
                     }
+                    parts.push((true, comment));
                 }
                 if parts.is_empty() {
                     "{}".to_string()
                 } else {
-                    format!(
-                        "{{\n{}{}\n{}}}",
-                        " ".repeat(indent + 2),
-                        parts.join(&format!(",\n{}", " ".repeat(indent + 2))),
-                        " ".repeat(indent)
-                    )
+                    let mut out = String::from("{\n");
+                    for (index, (_, text)) in parts.iter().enumerate() {
+                        if index > 0 {
+                            if parts[index - 1].0 {
+                                out.push('\n');
+                            } else {
+                                out.push_str(",\n");
+                            }
+                        }
+                        out.push_str(&" ".repeat(indent + 2));
+                        out.push_str(text);
+                    }
+                    out.push('\n');
+                    out.push_str(&" ".repeat(indent));
+                    out.push('}');
+                    out
                 }
             }
-            Expression::CallExpression(call) => {
+            Expression::NewExpression(new) => {
                 let mut arguments = Vec::new();
-                for argument in &call.arguments {
+                for argument in &new.arguments {
                     match argument {
                         Argument::SpreadElement(spread) => arguments.push(format!(
                             "...{}",
@@ -1794,20 +2041,83 @@ impl<'a> Sim<'a> {
                         }
                     }
                 }
+                let type_arguments = new
+                    .type_arguments
+                    .as_deref()
+                    .map(|parameters| self.print_type_arguments(parameters))
+                    .unwrap_or_default();
                 format!(
-                    "{}({})",
-                    self.print_expression(&call.callee, indent),
+                    "new {}{}({})",
+                    self.print_expression(&new.callee, indent),
+                    type_arguments,
+                    arguments.join(", ")
+                )
+            }
+            Expression::CallExpression(call) => {
+                let mut arguments = Vec::new();
+                let mut cursor = call.callee.span().end;
+                for (index, argument) in call.arguments.iter().enumerate() {
+                    let (span, value) = match argument {
+                        Argument::SpreadElement(spread) => (
+                            spread.span,
+                            format!("...{}", self.print_expression(&spread.argument, indent)),
+                        ),
+                        _ => {
+                            let Some(value) = argument.as_expression() else {
+                                continue;
+                            };
+                            (value.span(), self.print_expression(value, indent))
+                        }
+                    };
+                    let leading = self.leading_comments(cursor, span);
+                    let prefix = if index == 0 && !leading.is_empty() {
+                        " "
+                    } else {
+                        ""
+                    };
+                    arguments.push(format!("{prefix}{leading}{value}"));
+                    cursor = span.end;
+                }
+                if let Some(last) = arguments.last_mut() {
+                    let trailing = self.comments_between(cursor, call.span.end).join(" ");
+                    if !trailing.is_empty() {
+                        last.push(' ');
+                        last.push_str(&trailing);
+                        last.push(' ');
+                    }
+                }
+                let type_arguments = call
+                    .type_arguments
+                    .as_deref()
+                    .map(|parameters| self.print_type_arguments(parameters))
+                    .unwrap_or_default();
+                format!(
+                    "{}{}({})",
+                    self.print_member_object(&call.callee, indent),
+                    type_arguments,
                     arguments.join(", ")
                 )
             }
             Expression::ArrowFunctionExpression(arrow) => {
-                let params = arrow
+                let mut parts = arrow
                     .params
                     .items
                     .iter()
                     .map(|param| self.print_parameter(param, indent))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                    .collect::<Vec<_>>();
+                let async_prefix = if arrow.r#async { "async " } else { "" };
+                if let Some(rest) = &arrow.params.rest {
+                    let mut text = format!(
+                        "...{}",
+                        self.print_binding_pattern(&rest.rest.argument, indent)
+                    );
+                    if let Some(annotation) = &rest.type_annotation {
+                        text.push_str(": ");
+                        text.push_str(&self.print_type(&annotation.type_annotation, indent));
+                    }
+                    parts.push(text);
+                }
+                let params = parts.join(", ");
                 let body = if let Some(expression) = arrow.body.as_expression() {
                     let printed = self.print_expression(expression, indent);
                     let is_object = match expression {
@@ -1817,25 +2127,27 @@ impl<'a> Sim<'a> {
                         }
                         _ => false,
                     };
-                    if is_object {
+                    let printed = if is_object {
                         format!("({printed})")
                     } else {
                         printed
+                    };
+                    let arrow_start = self
+                        .source
+                        .get(arrow.span.start as usize..expression.span().start as usize)
+                        .and_then(|prefix| prefix.rfind("=>").map(|index| index + 2))
+                        .map(|index| arrow.span.start + index as u32)
+                        .unwrap_or(expression.span().start);
+                    let leading = self
+                        .comments_between(arrow_start, expression.span().start)
+                        .join(" ");
+                    if leading.is_empty() {
+                        printed
+                    } else {
+                        format!("{leading} {printed}")
                     }
                 } else if let ArrowFunctionBody::FunctionBody(arrow_body) = &arrow.body {
-                    let mut lines = Vec::new();
-                    for statement in &arrow_body.statements {
-                        lines.push(format!(
-                            "{}{}",
-                            " ".repeat(indent + 2),
-                            self.print_statement(statement, indent + 2)
-                        ));
-                    }
-                    if lines.is_empty() {
-                        "{}".to_string()
-                    } else {
-                        format!("{{\n{}\n{}}}", lines.join("\n"), " ".repeat(indent))
-                    }
+                    self.print_statements(&arrow_body.statements, arrow_body.span, indent)
                 } else {
                     String::new()
                 };
@@ -1858,7 +2170,30 @@ impl<'a> Sim<'a> {
                     .as_deref()
                     .map(|annotation| self.slice(annotation.span).trim().to_string())
                     .unwrap_or_default();
-                format!("{params}{returns} => {body}")
+                format!("{async_prefix}{params}{returns} => {body}")
+            }
+            Expression::AssignmentExpression(assignment) => format!(
+                "{} {} {}",
+                self.slice(assignment.left.span()).trim(),
+                assignment.operator.as_str(),
+                self.print_expression(&assignment.right, indent)
+            ),
+            Expression::SequenceExpression(sequence) => sequence
+                .expressions
+                .iter()
+                .map(|value| self.print_expression(value, indent))
+                .collect::<Vec<_>>()
+                .join(", "),
+            Expression::AwaitExpression(await_) => {
+                format!("await {}", self.print_expression(&await_.argument, indent))
+            }
+            Expression::UpdateExpression(update) => {
+                let argument = self.slice(update.argument.span()).trim().to_string();
+                if update.prefix {
+                    format!("{}{argument}", update.operator.as_str())
+                } else {
+                    format!("{argument}{}", update.operator.as_str())
+                }
             }
             Expression::JSXElement(element) => self.print_jsx_element(element, indent),
             Expression::JSXFragment(fragment) => {
@@ -1871,21 +2206,118 @@ impl<'a> Sim<'a> {
         }
     }
 
+    fn leading_comments(&self, from: u32, to: Span) -> String {
+        let comments = self.comments_between(from, to.start).join(" ");
+        if comments.is_empty() {
+            String::new()
+        } else {
+            format!("{comments} ")
+        }
+    }
+
+    fn member_comments(&self, from: u32, to: Span) -> String {
+        let comments = self.comments_between(from, to.start).join(" ");
+        if comments.is_empty() {
+            String::new()
+        } else {
+            format!(" {comments} ")
+        }
+    }
+
+    fn print_cast_inner(&self, expression: &Expression<'_>, indent: usize) -> String {
+        let printed = self.print_expression(expression, indent);
+        match crate::strip_parens(expression) {
+            Expression::ConditionalExpression(_)
+            | Expression::AssignmentExpression(_)
+            | Expression::SequenceExpression(_) => format!("({printed})"),
+            _ => printed,
+        }
+    }
+
+    fn print_chain(&self, element: &oxc_ast::ast::ChainElement<'_>, indent: usize) -> String {
+        match element {
+            oxc_ast::ast::ChainElement::CallExpression(call) => {
+                let mut arguments = Vec::new();
+                for argument in &call.arguments {
+                    match argument {
+                        Argument::SpreadElement(spread) => arguments.push(format!(
+                            "...{}",
+                            self.print_expression(&spread.argument, indent)
+                        )),
+                        _ => {
+                            if let Some(value) = argument.as_expression() {
+                                arguments.push(self.print_expression(value, indent));
+                            }
+                        }
+                    }
+                }
+                let optional = if call.optional { "?." } else { "" };
+                format!(
+                    "{}{}({})",
+                    self.print_expression(&call.callee, indent),
+                    optional,
+                    arguments.join(", ")
+                )
+            }
+            oxc_ast::ast::ChainElement::StaticMemberExpression(member) => {
+                let operator = if member.optional { "?." } else { "." };
+                let leading = self.member_comments(member.object.span().end, member.property.span);
+                format!(
+                    "{}{operator}{leading}{}",
+                    self.print_member_object(&member.object, indent),
+                    member.property.name
+                )
+            }
+            oxc_ast::ast::ChainElement::ComputedMemberExpression(member) => {
+                let operator = if member.optional { "?." } else { "" };
+                let leading =
+                    self.member_comments(member.object.span().end, member.expression.span());
+                format!(
+                    "{}{operator}[{leading}{}]",
+                    self.print_member_object(&member.object, indent),
+                    self.print_expression(&member.expression, indent)
+                )
+            }
+            oxc_ast::ast::ChainElement::PrivateFieldExpression(member) => {
+                let operator = if member.optional { "?." } else { "." };
+                let leading = self.member_comments(member.object.span().end, member.field.span);
+                format!(
+                    "{}{operator}{leading}#{}",
+                    self.print_member_object(&member.object, indent),
+                    member.field.name
+                )
+            }
+            oxc_ast::ast::ChainElement::TSNonNullExpression(inner) => {
+                format!("{}!", self.print_expression(&inner.expression, indent))
+            }
+        }
+    }
+
     fn print_member_object(&self, object: &Expression<'_>, indent: usize) -> String {
         let printed = self.print_expression(object, indent);
-        let cast = match object {
+        let wrap = match object {
             Expression::ParenthesizedExpression(inner) => matches!(
                 inner.expression,
                 Expression::TSAsExpression(_)
                     | Expression::TSSatisfiesExpression(_)
                     | Expression::TSTypeAssertion(_)
+                    | Expression::LogicalExpression(_)
+                    | Expression::BinaryExpression(_)
+                    | Expression::ConditionalExpression(_)
+                    | Expression::AssignmentExpression(_)
+                    | Expression::SequenceExpression(_)
             ),
             Expression::TSAsExpression(_)
             | Expression::TSSatisfiesExpression(_)
-            | Expression::TSTypeAssertion(_) => true,
+            | Expression::TSTypeAssertion(_)
+            | Expression::LogicalExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::ConditionalExpression(_)
+            | Expression::AssignmentExpression(_)
+            | Expression::SequenceExpression(_) => true,
             _ => false,
         };
-        if cast {
+        if wrap {
             format!("({printed})")
         } else {
             printed
@@ -1919,7 +2351,7 @@ impl<'a> Sim<'a> {
                 };
                 let mut parts = Vec::new();
                 for declarator in &declaration.declarations {
-                    let name = self.slice(declarator.id.span()).trim().to_string();
+                    let name = self.print_declarator_name(declarator, indent);
                     match &declarator.init {
                         Some(init) => {
                             parts.push(format!("{name} = {}", self.print_expression(init, indent)))
@@ -1938,27 +2370,231 @@ impl<'a> Sim<'a> {
                 }
                 out
             }
-            Statement::BlockStatement(block) => {
-                let inner = block
-                    .body
-                    .iter()
-                    .map(|statement| {
-                        format!(
-                            "{}{}",
-                            " ".repeat(indent + 2),
-                            self.print_statement(statement, indent + 2)
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                format!("{{\n{inner}\n{}}}", " ".repeat(indent))
+            Statement::ForStatement(statement) => {
+                let init = statement
+                    .init
+                    .as_ref()
+                    .map_or_else(String::new, |init| match init {
+                        ForStatementInit::VariableDeclaration(declaration) => {
+                            self.print_variable_declaration(declaration, indent, false)
+                        }
+                        _ => init
+                            .as_expression()
+                            .map_or_else(String::new, |value| self.print_expression(value, indent)),
+                    });
+                let test = statement
+                    .test
+                    .as_ref()
+                    .map_or_else(String::new, |value| self.print_expression(value, indent));
+                let update = statement
+                    .update
+                    .as_ref()
+                    .map_or_else(String::new, |value| self.print_expression(value, indent));
+                format!(
+                    "for ({init}; {test}; {update}) {}",
+                    self.print_statement(&statement.body, indent)
+                )
             }
+            Statement::ForInStatement(statement) => {
+                let left = match &statement.left {
+                    ForStatementLeft::VariableDeclaration(declaration) => {
+                        self.print_variable_declaration(declaration, indent, false)
+                    }
+                    left => left
+                        .as_assignment_target()
+                        .map(|target| self.print_assignment_target(target, indent))
+                        .unwrap_or_default(),
+                };
+                format!(
+                    "for ({left} in {}) {}",
+                    self.print_expression(&statement.right, indent),
+                    self.print_statement(&statement.body, indent)
+                )
+            }
+            Statement::ForOfStatement(statement) => {
+                let left = match &statement.left {
+                    ForStatementLeft::VariableDeclaration(declaration) => {
+                        self.print_variable_declaration(declaration, indent, false)
+                    }
+                    left => left
+                        .as_assignment_target()
+                        .map(|target| self.print_assignment_target(target, indent))
+                        .unwrap_or_default(),
+                };
+                format!(
+                    "for ({left} of {}) {}",
+                    self.print_expression(&statement.right, indent),
+                    self.print_statement(&statement.body, indent)
+                )
+            }
+            Statement::WhileStatement(statement) => format!(
+                "while ({}) {}",
+                self.print_expression(&statement.test, indent),
+                self.print_statement(&statement.body, indent)
+            ),
+            Statement::DoWhileStatement(statement) => format!(
+                "do {} while ({});",
+                self.print_statement(&statement.body, indent),
+                self.print_expression(&statement.test, indent)
+            ),
+            Statement::ThrowStatement(statement) => {
+                format!(
+                    "throw {};",
+                    self.print_expression(&statement.argument, indent)
+                )
+            }
+            Statement::SwitchStatement(statement) => {
+                let discriminant = self.print_expression(&statement.discriminant, indent);
+                let mut cases = Vec::new();
+                for case in &statement.cases {
+                    let mut out = String::new();
+                    match &case.test {
+                        Some(test) => {
+                            out.push_str(&format!("case {}:", self.print_expression(test, indent)));
+                        }
+                        None => out.push_str("default:"),
+                    }
+                    for statement in &case.consequent {
+                        out.push(' ');
+                        out.push_str(&self.print_statement(statement, indent + 2));
+                    }
+                    cases.push(out);
+                }
+                format!("switch ({discriminant}) {{ {} }}", cases.join(" "))
+            }
+            Statement::TryStatement(statement) => {
+                let mut out = format!("try {}", self.print_block(&statement.block, indent));
+                if let Some(handler) = &statement.handler {
+                    out.push_str(" catch ");
+                    if let Some(param) = &handler.param {
+                        out.push_str(&format!(
+                            "({}) ",
+                            self.print_binding_pattern(&param.pattern, indent)
+                        ));
+                    }
+                    out.push_str(&self.print_block(&handler.body, indent));
+                }
+                if let Some(finalizer) = &statement.finalizer {
+                    out.push_str(" finally ");
+                    out.push_str(&self.print_block(finalizer, indent));
+                }
+                out
+            }
+            Statement::BreakStatement(statement) => match &statement.label {
+                Some(label) => format!("break {};", label.name),
+                None => "break;".to_string(),
+            },
+            Statement::ContinueStatement(statement) => match &statement.label {
+                Some(label) => format!("continue {};", label.name),
+                None => "continue;".to_string(),
+            },
+            Statement::LabeledStatement(statement) => format!(
+                "{}: {}",
+                statement.label.name,
+                self.print_statement(&statement.body, indent)
+            ),
+            Statement::EmptyStatement(_) => ";".to_string(),
+            Statement::BlockStatement(block) => self.print_block(block, indent),
             _ => self.slice(statement.span()).to_string(),
+        }
+    }
+
+    fn print_block(&self, block: &oxc_ast::ast::BlockStatement<'_>, indent: usize) -> String {
+        self.print_statements(&block.body, block.span, indent)
+    }
+
+    fn print_statements(&self, statements: &[Statement<'_>], span: Span, indent: usize) -> String {
+        let mut inner = Vec::new();
+        let mut cursor = span.start + 1;
+        for statement in statements {
+            for comment in self.comments_between(cursor, statement.span().start) {
+                inner.push(format!("{}{}", " ".repeat(indent + 2), comment));
+            }
+            inner.push(format!(
+                "{}{}",
+                " ".repeat(indent + 2),
+                self.print_statement(statement, indent + 2)
+            ));
+            cursor = statement.span().end;
+        }
+        for comment in self.comments_between(cursor, span.end.saturating_sub(1)) {
+            inner.push(format!("{}{}", " ".repeat(indent + 2), comment));
+        }
+        let inner = inner.join("\n");
+        if inner.is_empty() {
+            "{}".to_string()
+        } else {
+            format!("{{\n{inner}\n{}}}", " ".repeat(indent))
+        }
+    }
+
+    fn comments_between(&self, from: u32, to: u32) -> Vec<String> {
+        self.comments_with_positions(from, to)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect()
+    }
+
+    fn comments_with_positions(&self, from: u32, to: u32) -> Vec<(u32, String)> {
+        comments_in(self.source, from, to)
+    }
+
+    fn print_declarator_name(&self, declarator: &VariableDeclarator<'_>, indent: usize) -> String {
+        let mut out = self.print_binding_pattern(&declarator.id, indent);
+        if let Some(annotation) = &declarator.type_annotation {
+            out.push_str(": ");
+            out.push_str(&self.print_type(&annotation.type_annotation, indent));
+        }
+        out
+    }
+
+    fn print_variable_declaration(
+        &self,
+        declaration: &VariableDeclaration<'_>,
+        indent: usize,
+        semicolon: bool,
+    ) -> String {
+        let kind = match declaration.kind {
+            VariableDeclarationKind::Const => "const",
+            VariableDeclarationKind::Let => "let",
+            VariableDeclarationKind::Var => "var",
+            _ => "const",
+        };
+        let mut parts = Vec::new();
+        for declarator in &declaration.declarations {
+            let name = self.print_declarator_name(declarator, indent);
+            match &declarator.init {
+                Some(init) => {
+                    parts.push(format!("{name} = {}", self.print_expression(init, indent)))
+                }
+                None => parts.push(name),
+            }
+        }
+        format!(
+            "{kind} {}{}",
+            parts.join(", "),
+            if semicolon { ";" } else { "" }
+        )
+    }
+
+    fn print_assignment_target(
+        &self,
+        target: &oxc_ast::ast::AssignmentTarget<'_>,
+        _indent: usize,
+    ) -> String {
+        match target {
+            oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
+                identifier.name.to_string()
+            }
+            _ => self.slice(target.span()).trim().to_string(),
         }
     }
 
     fn print_parameter(&self, parameter: &FormalParameter<'_>, indent: usize) -> String {
         let mut out = self.print_binding_pattern(&parameter.pattern, indent);
+        if parameter.optional {
+            out.push('?');
+        }
         if let Some(annotation) = &parameter.type_annotation {
             out.push_str(": ");
             out.push_str(&self.print_type(&annotation.type_annotation, indent));
@@ -1970,7 +2606,44 @@ impl<'a> Sim<'a> {
         out
     }
 
+    fn print_type_arguments(&self, parameters: &TSTypeParameterInstantiation<'_>) -> String {
+        format!(
+            "<{}>",
+            parameters
+                .params
+                .iter()
+                .map(|parameter| self.print_type(parameter, 0))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+
     fn print_type(&self, type_: &TSType<'_>, indent: usize) -> String {
+        if let TSType::TSUnionType(union) = type_ {
+            return union
+                .types
+                .iter()
+                .map(|item| self.print_type(item, indent))
+                .collect::<Vec<_>>()
+                .join(" | ");
+        }
+        if let TSType::TSIntersectionType(intersection) = type_ {
+            return intersection
+                .types
+                .iter()
+                .map(|item| self.print_type(item, indent))
+                .collect::<Vec<_>>()
+                .join(" & ");
+        }
+        if let TSType::TSTypeReference(reference) = type_ {
+            let name = self.slice(reference.type_name.span()).trim().to_string();
+            let arguments = reference
+                .type_arguments
+                .as_deref()
+                .map(|parameters| self.print_type_arguments(parameters))
+                .unwrap_or_default();
+            return format!("{name}{arguments}");
+        }
         let TSType::TSTypeLiteral(literal) = type_ else {
             return self.slice(type_.span()).trim().to_string();
         };
@@ -1993,7 +2666,7 @@ impl<'a> Sim<'a> {
                     }
                     if let Some(annotation) = &property.type_annotation {
                         text.push_str(": ");
-                        text.push_str(self.slice(annotation.type_annotation.span()).trim());
+                        text.push_str(&self.print_type(&annotation.type_annotation, indent));
                     }
                     text.push(';');
                     text
@@ -2022,7 +2695,6 @@ impl<'a> Sim<'a> {
         match pattern {
             BindingPattern::BindingIdentifier(identifier) => identifier.name.to_string(),
             BindingPattern::ObjectPattern(object) => {
-                let inner = " ".repeat(indent + 2);
                 let mut parts = Vec::new();
                 for property in &object.properties {
                     let key = match &property.key {
@@ -2050,17 +2722,7 @@ impl<'a> Sim<'a> {
                 if parts.is_empty() {
                     "{}".to_string()
                 } else {
-                    format!(
-                        "{{
-{}{}
-{}}}",
-                        inner,
-                        parts.join(&format!(
-                            ",
-{inner}"
-                        )),
-                        " ".repeat(indent)
-                    )
+                    format!("{{ {} }}", parts.join(", "))
                 }
             }
             BindingPattern::ArrayPattern(array) => {
@@ -2089,7 +2751,13 @@ impl<'a> Sim<'a> {
     fn print_jsx_element(&self, element: &JSXElement<'_>, indent: usize) -> String {
         let name = self.slice(element.opening_element.name.span());
         let mut attributes = String::new();
+        let mut cursor = element.opening_element.name.span().end;
         for attribute in &element.opening_element.attributes {
+            for comment in self.comments_between(cursor, attribute.span().start) {
+                attributes.push(' ');
+                attributes.push_str(&comment);
+            }
+            cursor = attribute.span().end;
             match attribute {
                 JSXAttributeItem::Attribute(attribute) => {
                     let JSXAttributeName::Identifier(identifier) = &attribute.name else {
@@ -2194,24 +2862,41 @@ impl<'a> Sim<'a> {
                     true
                 }
                 Expression::ComputedMemberExpression(member) => {
-                    let name = match &member.expression {
-                        Expression::StringLiteral(literal) => {
-                            literal.value.as_str().unwrap_or("").to_string()
-                        }
-                        Expression::Identifier(identifier) => identifier.name.to_string(),
-                        _ => return false,
+                    let Expression::Identifier(identifier) = &member.expression else {
+                        return false;
                     };
                     if !walk(&member.object, out) {
                         return false;
                     }
-                    out.push(name);
+                    out.push(identifier.name.to_string());
                     true
                 }
                 Expression::ThisExpression(_) => {
                     out.push("this".to_string());
                     true
                 }
-                Expression::CallExpression(call) => walk(&call.callee, out),
+                Expression::Super(_) => {
+                    out.push("super".to_string());
+                    true
+                }
+                Expression::TSNonNullExpression(inner) => walk(&inner.expression, out),
+                Expression::TSAsExpression(inner) => walk(&inner.expression, out),
+                Expression::TSSatisfiesExpression(inner) => walk(&inner.expression, out),
+                Expression::TSInstantiationExpression(inner) => walk(&inner.expression, out),
+                Expression::TSTypeAssertion(inner) => walk(&inner.expression, out),
+                Expression::ParenthesizedExpression(inner) => walk(&inner.expression, out),
+                Expression::CallExpression(call) => match &call.callee {
+                    Expression::Identifier(_) => walk(&call.callee, out),
+                    Expression::StaticMemberExpression(member) if !member.optional => {
+                        walk(&call.callee, out)
+                    }
+                    Expression::ComputedMemberExpression(member) if !member.optional => {
+                        walk(&call.callee, out)
+                    }
+                    // `getMemberExpressionNames` only recurses into a plain
+                    // `MemberExpression` callee, never an optional one.
+                    _ => false,
+                },
                 _ => false,
             }
         }
@@ -2639,18 +3324,45 @@ fn chain_member_parts<'a>(
             Some((&inner.object, inner.property.name.to_string()))
         }
         MemberExpression::ComputedMemberExpression(inner) => {
-            let Expression::StringLiteral(literal) = &inner.expression else {
+            let Expression::Identifier(identifier) = &inner.expression else {
                 return None;
             };
-            Some((
-                &inner.object,
-                literal.value.as_str().unwrap_or("").to_string(),
-            ))
+            Some((&inner.object, identifier.name.to_string()))
         }
         MemberExpression::PrivateFieldExpression(inner) => {
             Some((&inner.object, inner.field.name.to_string()))
         }
     }
+}
+
+pub(crate) fn comments_in(source: &str, from: u32, to: u32) -> Vec<(u32, String)> {
+    let Some(slice) = source.get(from as usize..to as usize) else {
+        return Vec::new();
+    };
+    let bytes = slice.as_bytes();
+    let mut out = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+            let end = slice[index..]
+                .find('\n')
+                .map_or(bytes.len(), |offset| index + offset);
+            out.push((
+                from + index as u32,
+                slice[index..end].trim_end().to_string(),
+            ));
+            index = end;
+        } else if bytes[index] == b'/' && index + 1 < bytes.len() && bytes[index + 1] == b'*' {
+            let end = slice[index + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |offset| index + 2 + offset + 2);
+            out.push((from + index as u32, slice[index..end].to_string()));
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    out
 }
 
 fn contains(scope: &crate::vars::SpanLoc, loc: LocFact) -> bool {

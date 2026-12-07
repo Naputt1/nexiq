@@ -59,13 +59,6 @@ type Args = {
 };
 
 const DEFERRED_KINDS = new Set([
-  "state",
-  "ref",
-  "context",
-  "hook",
-  "effect",
-  "memo",
-  "callback",
   "method",
   "property",
   "attribute",
@@ -102,6 +95,7 @@ type VarNode = {
   nameType: string;
   name: string;
   loc: NativeLoc;
+  record: Record<string, unknown>;
   render: Render | null;
   children: Render[];
   var: VarNode[];
@@ -163,6 +157,7 @@ type DeferredDependency = {
 /** Expected valueIds the native extractor may omit (deferred semantics). */
 const toleratedDependencies = new Map<string, DeferredDependency>();
 let currentIdKinds = new Map<string, string>();
+let currentUsageIds = new Set<string>();
 
 function usage(message?: string): never {
   if (message) console.error(`native-render-gate: ${message}`);
@@ -306,6 +301,7 @@ function expectedVarTree(scope: unknown): VarNode[] {
       nameType,
       name: display,
       loc,
+      record: variable,
       render: normalizeRender(field(variable, "render")),
       children: childRenders,
       var: expectedVarTree(field(variable, "var")),
@@ -437,7 +433,30 @@ function dependenciesDiff(
     const expectedId = field(left, "valueId");
     const actualId = field(right, "valueId");
     if (expectedId !== actualId) {
-      if (typeof expectedId === "string" && (actualId === undefined || actualId === null)) {
+      const expectedKind = currentIdKinds.get(String(expectedId));
+      // The usage collector resolves a dependency to a related id through
+      // `usage-*` edges; native renders carry no relation graph, so this stays
+      // JS-owned and is reported, never invented.
+      const usageRelation =
+        (typeof expectedId === "string" && currentUsageIds.has(expectedId)) ||
+        expectedKind === "component";
+      if (usageRelation) {
+        const usageKind =
+          typeof expectedId === "string" && expectedId.startsWith("symbol:import:")
+            ? "import"
+            : (expectedKind ?? "variable");
+        const kind = `usage/${usageKind}`;
+        const entry = toleratedDependencies.get(kind) ?? {
+          count: 0,
+          files: new Set<string>(),
+        };
+        entry.count += 1;
+        entry.files.add(file);
+        toleratedDependencies.set(kind, entry);
+      } else if (
+        typeof expectedId === "string" &&
+        (actualId === undefined || actualId === null)
+      ) {
         const kind = dependencyKind(expectedId);
         const propAccess = isPropAccess(left);
         const componentRef =
@@ -606,6 +625,146 @@ function collectDeferred(
   }
 }
 
+type VarDiff = {
+  file: string;
+  kind: string;
+  name: string;
+  loc: NativeLoc;
+  field: string;
+  expected: string;
+  actual: string;
+};
+
+type VarFieldStats = {
+  count: number;
+  files: Set<string>;
+};
+
+/** Serialized variable fields M4b owns (M4c owns props/methods/class state). */
+const VAR_FIELDS = [
+  "id",
+  "declarationKind",
+  "dependencies",
+  "states",
+  "refs",
+  "hooks",
+  "effects",
+  "reactDeps",
+  "call",
+  "defaultData",
+  "context",
+  "async",
+  "return",
+  "scope",
+  "propName",
+  "componentType",
+  "contexts",
+  "srcId",
+] as const;
+
+const varFieldDiffs = new Map<string, VarFieldStats>();
+
+function recordVarFieldDiff(fieldName: string, file: string): void {
+  const entry = varFieldDiffs.get(fieldName) ?? { count: 0, files: new Set<string>() };
+  entry.count += 1;
+  entry.files.add(file);
+  varFieldDiffs.set(fieldName, entry);
+}
+
+function normalizeVarField(value: unknown, name: string): unknown {
+  if (name === "declarationKind") return value ?? null;
+  if (name === "effects") return value ?? {};
+  if (name === "defaultData" || name === "return") return normalizeGenerated(value);
+  return value;
+}
+
+function compareVarFields(
+  expectedNode: VarNode,
+  actual: NativeVar,
+  file: string,
+): VarDiff | null {
+  const expected = expectedNode.record;
+  const record = actual as unknown as Record<string, unknown>;
+  for (const name of VAR_FIELDS) {
+    // `props` contents belong to M4c; every field below is owned.
+    if (name === "contexts" && expectedNode.kind !== "component") continue;
+    if (name === "componentType" && expectedNode.kind !== "component") continue;
+    const left = normalizeVarField(field(expected, name), name);
+    const right = normalizeVarField(field(record, name), name);
+    if (deepEqual(left, right)) continue;
+    if (name === "reactDeps" && Array.isArray(left) && Array.isArray(right)) {
+      const tolerated = tolerantReactDeps(left, right, file);
+      if (tolerated) {
+        recordVarFieldDiff(`${name}(prop)`, file);
+        continue;
+      }
+    }
+    recordVarFieldDiff(name, file);
+    return {
+      file,
+      kind: expectedNode.kind,
+      name: expectedNode.name,
+      loc: expectedNode.loc,
+      field: name,
+      expected: truncate(JSON.stringify(left) ?? "undefined", 90),
+      actual: truncate(JSON.stringify(right) ?? "undefined", 90),
+    };
+  }
+  return null;
+}
+
+/** `reactDeps` ids pointing at props stay JS-owned until M4c; the native side
+ * resolves every other name exactly. */
+function tolerantReactDeps(
+  expected: unknown[],
+  actual: unknown[],
+  file: string,
+): boolean {
+  if (expected.length !== actual.length) return false;
+  return expected.every((value, index) => {
+    const left = asRecord(value);
+    const right = asRecord(actual[index]);
+    if (!left || !right) return false;
+    const leftId = field(left, "id");
+    const rightId = field(right, "id");
+    if (leftId === rightId) return true;
+    if (
+      typeof leftId === "string" &&
+      (rightId === undefined || rightId === null) &&
+      leftId.includes(":prop:")
+    ) {
+      return true;
+    }
+    if (
+      typeof leftId === "string" &&
+      typeof rightId === "string" &&
+      leftId.includes(":prop:") &&
+      rightId === ""
+    ) {
+      return true;
+    }
+    // A prop type declared in another module (`PropsFromRedux & {...}`)
+    // cannot be resolved from one file; the native side falls back to the
+    // state binding of the same name. Report it, never fake the prop id.
+    if (
+      typeof leftId === "string" &&
+      typeof rightId === "string" &&
+      leftId.includes(":prop:") &&
+      rightId.includes(":state:")
+    ) {
+      const entry = toleratedDependencies.get("reactDeps(cross-file)") ?? {
+        count: 0,
+        files: new Set<string>(),
+      };
+      entry.count += 1;
+      entry.files.add(file);
+      toleratedDependencies.set("reactDeps(cross-file)", entry);
+      return true;
+    }
+    return false;
+  });
+}
+
 function compareLevel(
   file: string,
   expected: VarNode[],
@@ -613,6 +772,7 @@ function compareLevel(
   categories: Map<string, CategoryStats>,
   issues: Issue[],
   renderDiffs: RenderDiff[],
+  varDiffs: VarDiff[],
   renderStats: RenderStats,
   deferredStats: Map<string, DeferredStats>,
   deferredByFile: Map<string, number>,
@@ -648,6 +808,9 @@ function compareLevel(
     const expectedNode = bucket.shift() as VarNode;
     stats.matched += 1;
 
+    const varDiff = compareVarFields(expectedNode, variable, file);
+    if (varDiff) varDiffs.push(varDiff);
+
     const actualRender = normalizeRender(variable.render);
     const expectedRender = expectedNode.render;
     const diff = renderDiffField(expectedRender, actualRender, file);
@@ -667,7 +830,8 @@ function compareLevel(
     // JSX variables keep a `children` map in memory for attachment, but the
     // analyser does not serialize it (`JSXVariable.getData` returns only
     // `render`/`srcId`). Component variables are the ones with a dumped map.
-    const comparesChildren = expectedNode.kind === "component";
+    const comparesChildren =
+      expectedNode.children.length > 0 || variable.children.length > 0;
     const actualChildren = comparesChildren
       ? variable.children.slice().sort((a, b) => a.renderIndex - b.renderIndex)
       : [];
@@ -696,6 +860,7 @@ function compareLevel(
       categories,
       issues,
       renderDiffs,
+      varDiffs,
       renderStats,
       deferredStats,
       deferredByFile,
@@ -894,6 +1059,29 @@ function printRenderDiffs(diffs: RenderDiff[], maxDetails: number): void {
   }
 }
 
+function printVarDiffs(diffs: VarDiff[], maxDetails: number): void {
+  if (diffs.length === 0) {
+    console.log("variable field diffs: none");
+    return;
+  }
+  const byField = new Map<string, VarDiff[]>();
+  for (const diff of diffs) {
+    const bucket = byField.get(diff.field);
+    if (bucket) bucket.push(diff);
+    else byField.set(diff.field, [diff]);
+  }
+  console.log(`variable field diffs (up to ${maxDetails} per field):`);
+  for (const [name, bucket] of [...byField.entries()].sort()) {
+    console.log(`  ${name}: ${bucket.length}`);
+    for (const diff of bucket.slice(0, maxDetails)) {
+      console.log(
+        `    ${diff.file}:${diff.loc.line}:${diff.loc.column} ${diff.kind} ` +
+          `${JSON.stringify(diff.name)} expected ${diff.expected} actual ${diff.actual}`,
+      );
+    }
+  }
+}
+
 function printDeferredTable(
   stats: Map<string, DeferredStats>,
   byFile: Map<string, number>,
@@ -1069,6 +1257,7 @@ function main(): void {
   const categories = new Map<string, CategoryStats>();
   const issues: Issue[] = [];
   const renderDiffs: RenderDiff[] = [];
+  const varDiffs: VarDiff[] = [];
   const deferredStats = new Map<string, DeferredStats>();
   const deferredByFile = new Map<string, number>();
   const deferredDependencies = new Map<string, DeferredDependency>();
@@ -1156,6 +1345,13 @@ function main(): void {
 
     const fileIssues: Issue[] = [];
     const fileRenderDiffs: RenderDiff[] = [];
+    const fileVarDiffs: VarDiff[] = [];
+    const idKinds = new Map<string, string>();
+    collectIdKinds(expected, idKinds);
+    currentIdKinds = idKinds;
+    const usageIds = new Set<string>();
+    collectUsageIds(fileData, usageIds);
+    currentUsageIds = usageIds;
     compareLevel(
       entry.path,
       expected,
@@ -1163,12 +1359,14 @@ function main(): void {
       categories,
       fileIssues,
       fileRenderDiffs,
+      fileVarDiffs,
       renderStats,
       deferredStats,
       deferredByFile,
     );
     issues.push(...fileIssues);
     renderDiffs.push(...fileRenderDiffs);
+    varDiffs.push(...fileVarDiffs);
 
     if (collectRenderStats(entry.path, expected, renderStats)) {
       renderStats.filesWithRenders += 1;
@@ -1177,9 +1375,6 @@ function main(): void {
     // Deferred population and dependencies come from the golden tree; native
     // deferred nodes are not required to exist.
     collectDeferred(entry.path, expected, deferredStats, deferredByFile);
-    const idKinds = new Map<string, string>();
-    collectIdKinds(expected, idKinds);
-    currentIdKinds = idKinds;
     collectDeferredDependencies(expected, idKinds, deferredDependencies, entry.path);
 
     if (countOwned(expected) !== countOwnedNative(actual)) {
@@ -1214,6 +1409,7 @@ function main(): void {
   printCategoryTable(categories);
   printIssues(issues, maxDetails);
   printRenderDiffs(renderDiffs, maxDetails);
+  printVarDiffs(varDiffs, maxDetails);
   printDeferredTable(deferredStats, deferredByFile, maxDetails);
   printRenderStats(renderStats);
   printDeferredDependencies(deferredDependencies, toleratedDependencies);
@@ -1230,12 +1426,13 @@ function main(): void {
   const exact =
     issues.length === 0 &&
     renderDiffs.length === 0 &&
+    varDiffs.length === 0 &&
     countMismatches.length === 0;
   console.log(
     exact
       ? "result: exact match (0 missing, 0 extra, 0 render diffs)"
       : `result: ${issues.length} unmatched entries, ` +
-          `${renderDiffs.length} render diffs`,
+          `${renderDiffs.length} render diffs, ${varDiffs.length} field diffs`,
   );
   process.exit(exact ? 0 : 1);
 }
@@ -1262,6 +1459,23 @@ function collectIdKinds(nodes: VarNode[], out: Map<string, string>): void {
   for (const node of nodes) {
     if (node.id) out.set(node.id, node.kind);
     collectIdKinds(node.var, out);
+  }
+}
+
+/** Every `usage-*` relation's source is a JS-owned valueId: the usage
+ * collector (M5) resolves render dependencies to these ids, which a single
+ * file's AST cannot reproduce. */
+function collectUsageIds(fileData: Record<string, unknown>, out: Set<string>): void {
+  const relations = field(fileData, "relations");
+  if (!Array.isArray(relations)) return;
+  for (const value of relations) {
+    const relation = asRecord(value);
+    if (!relation) continue;
+    const kind = field(relation, "kind");
+    const from = field(relation, "from_id");
+    if (typeof kind === "string" && kind.startsWith("usage-") && typeof from === "string") {
+      out.add(from);
+    }
   }
 }
 
