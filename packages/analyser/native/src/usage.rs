@@ -1802,6 +1802,28 @@ impl<'a> Collector<'a> {
                     });
                     found.then(|| self.loc(member.property.span.start))
                 }
+                AstKind::CallExpression(call) => {
+                    let Expression::StaticMemberExpression(member) = &call.callee else {
+                        return None;
+                    };
+                    if !matches!(member.object, Expression::ThisExpression(_))
+                        || member.property.name != "setState"
+                    {
+                        return None;
+                    }
+                    let Some(Argument::ObjectExpression(object)) = call.arguments.first() else {
+                        return None;
+                    };
+                    let found = object.properties.iter().any(|property| {
+                        matches!(
+                            property,
+                            ObjectPropertyKind::ObjectProperty(property)
+                                if !property.computed
+                                    && matches!(&property.key, PropertyKey::StaticIdentifier(name) if name.name == key)
+                        )
+                    });
+                    found.then(|| self.loc(member.property.span.start))
+                }
                 AstKind::PropertyDefinition(property)
                     if !property.computed
                         && matches!(&property.key, PropertyKey::StaticIdentifier(name) if name.name == "state") =>
