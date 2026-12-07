@@ -12,6 +12,7 @@ pub struct TaskContext {
     pub project_root: String,
     pub view_type: String,
     pub cache_db_path: Option<String>,
+    pub source_db_path: Option<String>,
     pub sqlite_buffer: Option<Buffer>,
     pub lazy: Option<bool>,
     pub expanded_ids: Option<Vec<String>>,
@@ -171,6 +172,38 @@ fn insert_lazy_skeleton(
     Ok(())
 }
 
+fn try_lazy_skeleton(
+    conn: &Connection,
+    context: &TaskContext,
+    tmp_path: &str,
+) -> Result<Option<Buffer>> {
+    if !context.lazy.unwrap_or(false) {
+        return Ok(None);
+    }
+
+    let expanded: HashSet<String> = context
+        .expanded_ids
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let has_scope_expansion = expanded
+        .iter()
+        .any(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"));
+    if has_scope_expansion {
+        return Ok(None);
+    }
+
+    rust_core::init_output_tables(conn)
+        .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
+    conn.execute_batch("BEGIN")
+        .map_err(|e| Error::from_reason(format!("Failed to begin lazy transaction: {}", e)))?;
+    insert_lazy_skeleton(conn, context, &expanded)?;
+    let result = serialize_connection(conn)?;
+    std::fs::remove_file(tmp_path).ok();
+    Ok(Some(result))
+}
+
 #[napi]
 pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // 1. Open a temporary file-based connection so ATTACH DATABASE works
@@ -220,6 +253,26 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 )));
             }
         }
+    } else if let Some(source_db_path) = context.source_db_path.clone() {
+        // Source mode: read the database in place through views instead of
+        // copying every table into main or serializing a buffer.
+        conn.execute("ATTACH DATABASE ?1 AS source", params![source_db_path])
+            .map_err(|e| Error::from_reason(format!("Failed to attach source database: {}", e)))?;
+        conn.execute_batch(
+            "PRAGMA source.cache_size = -262144; PRAGMA source.mmap_size = 268435456;",
+        )
+        .ok();
+
+        if let Some(result) = try_lazy_skeleton(&conn, &context, &tmp_path)? {
+            drop(conn);
+            std::fs::remove_file(&tmp_path).ok();
+            return Ok(result);
+        }
+
+        rust_core::init_output_tables(&conn)
+            .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
+        rust_core::create_source_views(&conn, "source")
+            .map_err(|e| Error::from_reason(format!("Failed to create source views: {}", e)))?;
     } else {
         let cache_db_path = context.cache_db_path.clone().ok_or_else(|| {
             Error::from_reason("cache_db_path is required for native Rust task execution")
@@ -234,31 +287,10 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         conn.execute("ATTACH DATABASE ?1 AS source", params![cache_db_path])
             .map_err(|e| Error::from_reason(format!("Failed to attach cache database: {}", e)))?;
 
-        // Lazy skeleton or package expansion: emit combos straight from the
-        // attached source. This must run before data tables are created and the
-        // source is copied into main; that copy is the expensive part.
-        if context.lazy.unwrap_or(false) {
-            let expanded: HashSet<String> = context
-                .expanded_ids
-                .clone()
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
-            let has_scope_expansion = expanded
-                .iter()
-                .any(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"));
-            if !has_scope_expansion {
-                rust_core::init_output_tables(&conn)
-                    .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
-                conn.execute_batch("BEGIN").map_err(|e| {
-                    Error::from_reason(format!("Failed to begin lazy transaction: {}", e))
-                })?;
-                insert_lazy_skeleton(&conn, &context, &expanded)?;
-                let result = serialize_connection(&conn)?;
-                drop(conn);
-                std::fs::remove_file(&tmp_path).ok();
-                return Ok(result);
-            }
+        if let Some(result) = try_lazy_skeleton(&conn, &context, &tmp_path)? {
+            drop(conn);
+            std::fs::remove_file(&tmp_path).ok();
+            return Ok(result);
         }
 
         let is_monorepo = conn

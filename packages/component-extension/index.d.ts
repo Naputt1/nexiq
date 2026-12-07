@@ -7,6 +7,7 @@ export interface TaskContext {
   projectRoot: string
   viewType: string
   cacheDbPath?: string
+  sourceDbPath?: string
   sqliteBuffer?: Buffer
   lazy?: boolean
   expandedIds?: Array<string>

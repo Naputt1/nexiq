@@ -9,6 +9,7 @@ function runNativeTask(context: TaskContext): Uint8Array | undefined {
     projectRoot: context.projectRoot || "",
     viewType: context.viewType || "component",
     cacheDbPath: context.cacheDbPath,
+    sourceDbPath: context.sourceDbPath,
     sqliteBuffer: context.sqliteBuffer,
     lazy: context.lazy,
     expandedIds: context.expandedIds,

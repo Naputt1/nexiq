@@ -512,6 +512,11 @@ export interface TaskContext {
    */
   detailBuffer?: SharedArrayBuffer;
   /**
+   * Read-only source database the task should query. Native tasks can attach it
+   * and expose its tables through views instead of receiving a serialized copy.
+   */
+  sourceDbPath?: string;
+  /**
    * Serialized SQLite database buffer containing both input data and output tables.
    */
   sqliteBuffer?: Uint8Array;
