@@ -210,6 +210,22 @@ export interface FileBatchTask {
   filePaths: string[];
 }
 
+/**
+ * Points a persistent worker at a package's inputs. The workspace-level pool
+ * sends this between packages instead of spawning new workers, so the worker
+ * module graph (babel parser, visitors) is loaded once per run.
+ */
+export interface ConfigureWorkerRequest {
+  type: "configure";
+  sessionConfig: WorkerSessionConfig;
+}
+
+export interface WorkerConfiguredMessage {
+  type: "worker_configured";
+}
+
+export type WorkerPoolRequest = FileBatchTask | ConfigureWorkerRequest;
+
 export interface FileBatchResultMessage {
   type: "batch_result";
   results: FileTaskMessage[];
@@ -228,7 +244,10 @@ export interface WorkerReadyMessage {
 
 export type AnalyzerWorkerRequest = FileBatchTask;
 export type AnalyzerWorkerResponse = FileBatchResultMessage;
-export type AnalyzerWorkerMessage = FileBatchResultMessage | WorkerReadyMessage;
+export type AnalyzerWorkerMessage =
+  | FileBatchResultMessage
+  | WorkerReadyMessage
+  | WorkerConfiguredMessage;
 
 export type AnalysisRunRecord = AnalysisRunRow;
 export type FileRunStatusRecord = FileRunStatusRow;
