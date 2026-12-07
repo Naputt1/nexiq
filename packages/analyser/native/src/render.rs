@@ -1177,6 +1177,19 @@ impl<'a> Sim<'a> {
         )]);
         let (src, is_dependency) =
             self.resolve_src(tag, loc, kind, src_override.clone(), allow_fallback);
+        if !allow_fallback {
+            if let (Some(jsx), Some(resolved)) = (self.jsx_candidate(loc), src.as_ref()) {
+                if !resolved.is_empty() {
+                    // The JS analyser stores srcId on the JSX variable while
+                    // traversing, even when the render itself is deferred until
+                    // its parent resolves.
+                    self.jsx_src_usage.insert(jsx, resolved.clone());
+                    if tag.contains('.') {
+                        self.jsx_src_usage.insert(jsx, crate::hash::id(&[tag]));
+                    }
+                }
+            }
+        }
         let parent_ready = parent
             .as_ref()
             .map_or(true, |parent| self.index.contains_key(parent));
@@ -1211,14 +1224,6 @@ impl<'a> Sim<'a> {
                 self.jsx_src.insert(jsx, src_id.clone());
                 if tag.contains('.') {
                     self.jsx_src_usage.insert(jsx, crate::hash::id(&[tag]));
-                }
-                let first = tag.chars().next().unwrap_or('a');
-                let _ = first;
-                if !allow_fallback {
-                    // During traversal the JS analyser already has this srcId
-                    // on the JSX variable when comAddRender resolved it. Only
-                    // deferred (replayed) renders get it after usage collection.
-                    self.jsx_src_usage.insert(jsx, src_id.clone());
                 }
             }
         }
