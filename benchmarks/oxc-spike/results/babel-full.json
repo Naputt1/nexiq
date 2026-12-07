@@ -1,0 +1,24 @@
+{
+  "impl": "@babel/parser 7.29.7",
+  "options": {
+    "sourceType": "module",
+    "plugins": [
+      "jsx",
+      "typescript",
+      "classProperties",
+      "decorators",
+      "importAttributes"
+    ]
+  },
+  "n": 3931,
+  "failures": [],
+  "totalBytes": 23593592,
+  "setPassesMs": [
+    459.243375,
+    462.19525,
+    472.825667,
+    473.920125,
+    483.376833
+  ],
+  "setMedianMs": 472.825667
+}

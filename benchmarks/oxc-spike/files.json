@@ -1,0 +1,906 @@
+{
+  "root": "/path/to/nexiq/benchmarks/projects/large",
+  "totalCandidates": 3931,
+  "files": [
+    {
+      "rel": "components/common/svg_images_components/access_denied_svg.tsx",
+      "size": 1011539,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "outlier"
+    },
+    {
+      "rel": "actions/websocket_actions.jsx",
+      "size": 56657,
+      "ext": ".jsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/features/images/system_roles_svg.tsx",
+      "size": 69130,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/advanced_create_comment/advanced_create_comment.tsx",
+      "size": 43682,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/common/svg_images_components/access_problem_svg.tsx",
+      "size": 63860,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/common/svg_images_components/guest_access_svg.tsx",
+      "size": 101600,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/common/svg_images_components/person_mac_svg.tsx",
+      "size": 65690,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/common/svg_images_components/woman_arm_on_table_svg.tsx",
+      "size": 97795,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/common/svg_images_components/woman_with_chats_svg.tsx",
+      "size": 69521,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/suggestion/command_provider/app_command_parser/app_command_parser.ts",
+      "size": 73268,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/user_settings/general/user_settings_general.tsx",
+      "size": 55997,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/actions/admin.test.ts",
+      "size": 48943,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/actions/posts.test.ts",
+      "size": 63905,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/reducers/entities/channels.test.js",
+      "size": 43114,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/selectors/entities/channels.test.ts",
+      "size": 106924,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "large"
+    },
+    {
+      "rel": "components/access_problem/index.tsx",
+      "size": 972,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/activity_and_insights/insights/join_channel_modal/join_channel_modal.tsx",
+      "size": 3829,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/activity_and_insights/insights/top_boards/top_boards_table/top_boards_table.tsx",
+      "size": 5244,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/activity_and_insights/insights/top_dms_and_new_members/new_members_total/new_members_total.tsx",
+      "size": 1951,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/activity_and_insights/insights/top_reactions/top_reactions_table/top_reactions_table.tsx",
+      "size": 5795,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/admin_console/billing/billing_history_table.tsx",
+      "size": 8801,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/admin_console/billing/payment_info.tsx",
+      "size": 3674,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/admin_console/manage_teams_modal/manage_teams_modal.tsx",
+      "size": 7243,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/admin_console/workspace-optimization/dashboard.tsx",
+      "size": 13271,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/announcement_bar/notify_admin_downgrade_delinquency_bar/index.tsx",
+      "size": 4500,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/at_mention/at_mention_group.tsx",
+      "size": 5155,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/channel_layout/playbook_runner.tsx",
+      "size": 2760,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/claim/components/ldap_to_email.tsx",
+      "size": 8317,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/common/carousel/carousel.tsx",
+      "size": 4497,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/custom_open_pricing_modal_post_renderer/index.tsx",
+      "size": 11617,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/delinquency_modal/useDelinquencyModalController.tsx",
+      "size": 3571,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/drafts/drafts_link/drafts_tour_tip/drafts_tour_tip.tsx",
+      "size": 3621,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/emoji_picker/components/emoji_picker_current_results.tsx",
+      "size": 6386,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/file_limit_sticky_banner/index.tsx",
+      "size": 6293,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/global_header/hooks.tsx",
+      "size": 2109,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/integrations/add_oauth_app/add_oauth_app.tsx",
+      "size": 1759,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/keyboard_shortcuts/keyboard_shortcuts_modal/keyboard_shortcuts_modal.tsx",
+      "size": 12142,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/menu/menu.tsx",
+      "size": 9695,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/new_replies_banner/new_replies_banner.tsx",
+      "size": 2034,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/onboarding_tasks/visit_system_console_tour_tip.tsx",
+      "size": 2301,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/post_view/acknowledgements/post_acknowledgements_users_popover.tsx",
+      "size": 3756,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/post/post_options.tsx",
+      "size": 10217,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/profile_popover_call_button/profile_popover_call_button.tsx",
+      "size": 2269,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/self_hosted_purchase_modal/index.tsx",
+      "size": 30525,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/sidebar/sidebar_header/sidebar_header.tsx",
+      "size": 6333,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/threading/channel_threads/thread_footer/thread_footer.tsx",
+      "size": 5694,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/threading/global_threads/thread_menu/thread_menu.tsx",
+      "size": 5988,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/trial_benefits_modal/trial_benefits_modal_step_more.tsx",
+      "size": 1512,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "components/user_groups_modal/user_groups_modal_header/user_groups_modal_header.tsx",
+      "size": 1930,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "hooks"
+    },
+    {
+      "rel": "actions/views/modals.test.jsx",
+      "size": 1657,
+      "ext": ".jsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/feature_discovery.tsx",
+      "size": 17660,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/admin_console/server_logs/logs.tsx",
+      "size": 4482,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/analytics/statistic_count.tsx",
+      "size": 2153,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/channel_invite_modal/channel_invite_modal.tsx",
+      "size": 17675,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/emoji_picker/components/emoji_picker_skin.tsx",
+      "size": 6121,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/integrations/add_incoming_webhook/add_incoming_webhook.tsx",
+      "size": 2374,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/mfa/setup/setup.tsx",
+      "size": 8327,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/post_view/failed_post_options/failed_post_options.tsx",
+      "size": 2064,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/root_portal.tsx",
+      "size": 951,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/team_groups_manage_modal/team_groups_manage_modal.tsx",
+      "size": 9627,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/user_settings/user_settings.tsx",
+      "size": 4029,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "class"
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/features/index.ts",
+      "size": 1125,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "components/global_header/left_controls/product_menu/index.ts",
+      "size": 153,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "components/notification_box/index.ts",
+      "size": 157,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "components/search_shortcut/index.ts",
+      "size": 189,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "components/threading/common/follow_button/index.ts",
+      "size": 154,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "components/timestamp/index.ts",
+      "size": 2080,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "components/widgets/header/index.ts",
+      "size": 147,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "e2e/playwright/support/ui/pages/index.ts",
+      "size": 611,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": true,
+      "tag": "barrel"
+    },
+    {
+      "rel": "actions/apps.ts",
+      "size": 10337,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "components/admin_console/team_channel_settings/team/details/team_members/index.ts",
+      "size": 4334,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "components/drafts/channel_draft/index.ts",
+      "size": 915,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "components/new_replies_banner/index.ts",
+      "size": 1940,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "components/self_hosted_purchase_modal/constants.ts",
+      "size": 185,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "components/user_list_row_with_error/index.ts",
+      "size": 653,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/channel_sidebar/category_collapsing_spec.ts",
+      "size": 8187,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/messaging/emoji_gender_spec.ts",
+      "size": 1181,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/action_types/posts.ts",
+      "size": 1655,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/reducers/entities/search.ts",
+      "size": 10270,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/utils/timezone_utils.ts",
+      "size": 1597,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "reducers/views/rhs.ts",
+      "size": 10033,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "plain-ts"
+    },
+    {
+      "rel": "actions/admin_actions.jsx",
+      "size": 14988,
+      "ext": ".jsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "components/interactive_dialog/interactive_dialog.jsx",
+      "size": 9491,
+      "ext": ".jsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/channel/convert_channel_to_private_spec.js",
+      "size": 5542,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/enterprise/system_console/main_menu_spec.js",
+      "size": 2000,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/interactive_dialog/simple_dialog_spec.js",
+      "size": 5695,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/messaging/focus_move_spec.js",
+      "size": 6327,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/modals/quick_switcher_spec.js",
+      "size": 6343,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/search/mobile_search_spec.js",
+      "size": 2464,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/team_settings/invite_members_spec.js",
+      "size": 7800,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "e2e/cypress/tests/support/ui/global_header.js",
+      "size": 4402,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "js"
+    },
+    {
+      "rel": "actions/channel_actions.test.ts",
+      "size": 17466,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/features/images/guest_access_svg.tsx",
+      "size": 100928,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "components/analytics/true_up_review.tsx",
+      "size": 8792,
+      "ext": ".tsx",
+      "hooks": true,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "components/dnd_custom_time_picker_modal/dnd_custom_time_picker_modal.tsx",
+      "size": 9911,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": true,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "components/plugin_marketplace/marketplace_item/marketplace_item_plugin/marketplace_item_plugin.test.tsx",
+      "size": 16044,
+      "ext": ".tsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "components/suggestion/switch_channel_provider.jsx",
+      "size": 33817,
+      "ext": ".jsx",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/collapsed_reply_threads/crt_tour_spec.js",
+      "size": 17574,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/multi_team_and_dm/gm_add_user_spec.js",
+      "size": 8166,
+      "ext": ".js",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    },
+    {
+      "rel": "packages/mattermost-redux/src/reducers/entities/posts.test.ts",
+      "size": 155111,
+      "ext": ".ts",
+      "hooks": false,
+      "cls": false,
+      "barrel": false,
+      "tag": "mid"
+    }
+  ]
+}

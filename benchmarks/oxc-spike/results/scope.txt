@@ -1,0 +1,40 @@
+symbols=13 references=12
+
+SCOPE TREE
+scope#0 ScopeFlags(StrictMode | Top) parent=None at 1:0 bindings=[f#2, h#11, React#0, g#8, arrow#10, outer#1, hoisted#7, C#9]
+scope#1 ScopeFlags(StrictMode | Function) parent=Some(0) at 4:0 bindings=[inner#4, param#3]
+scope#2 ScopeFlags(StrictMode) parent=Some(1) at 6:2 bindings=[inner#5]
+scope#3 ScopeFlags(StrictMode) parent=Some(1) at 10:12 bindings=[blocky#6]
+scope#4 ScopeFlags(StrictMode | Function) parent=Some(0) at 14:0 bindings=[]
+scope#5 ScopeFlags(StrictMode) parent=Some(0) at 15:0 bindings=[]
+scope#6 ScopeFlags(StrictMode | Function) parent=Some(5) at 15:19 bindings=[]
+scope#7 ScopeFlags(StrictMode | Function | Arrow) parent=Some(0) at 16:14 bindings=[]
+scope#8 ScopeFlags(StrictMode | Function) parent=Some(0) at 17:0 bindings=[lifted#12]
+
+SYMBOLS & REFERENCES
+symbol#0 React decl@2:7 scope=#0 refs=[]
+symbol#1 outer decl@3:6 scope=#0 refs=["outer@5:16", "outer@15:41", "outer@16:20"]
+symbol#2 f decl@4:0 scope=#0 refs=[]
+symbol#3 param decl@4:11 scope=#1 refs=["param@5:24"]
+symbol#4 inner decl@5:8 scope=#1 refs=["inner@10:27", "inner@11:9"]
+symbol#5 inner decl@7:10 scope=#2 refs=["inner@8:16"]
+symbol#6 blocky decl@10:18 scope=#3 refs=[]
+symbol#7 hoisted decl@13:4 scope=#0 refs=["hoisted@14:22", "hoisted@16:28"]
+symbol#8 g decl@14:0 scope=#0 refs=[]
+symbol#9 C decl@15:0 scope=#0 refs=[]
+symbol#10 arrow decl@16:6 scope=#0 refs=[]
+symbol#11 h decl@17:0 scope=#0 refs=[]
+symbol#12 lifted decl@17:40 scope=#8 refs=["lifted@17:27"]
+
+GETBINDING EQUIVALENT (from shadowing block scope #2)
+  find_binding("inner") = inner#5 scope#2
+  find_binding("outer") = outer#1 scope#0
+  find_binding("param") = param#3 scope#1
+  find_binding("React") = React#0 scope#0
+  find_binding("hoisted") = hoisted#7 scope#0
+  find_binding("notThere") = None
+  [from function scope #1] find_binding("hoisted") = hoisted#7
+  [from block] g declared in scope #Some(0)
+  [module scope] h is bound before its declaration? declared@17:0 scope=#0
+  [h scope #8] find_binding("lifted") = lifted#12
+  lifted declared@17:40 refs=["17:27"]; refs_before_declaration=1

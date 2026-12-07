@@ -1,0 +1,25 @@
+{
+  "impl": "oxc_parser/oxc_semantic 0.158.0",
+  "parsePlusSemanticSetMedianMs": 94.339792,
+  "parsePlusSemanticSetPassesMs": [
+    92.855875,
+    93.924875,
+    94.339792,
+    95.119833,
+    97.048833
+  ],
+  "parseSetMedianMs": 51.255,
+  "parseSetPassesMs": [
+    50.467125,
+    51.194375,
+    51.255,
+    51.652542000000004,
+    51.995917000000006
+  ],
+  "repPerFile": 1,
+  "sumOfPerFileParseMediansMs": 58.103756999999874,
+  "sumOfPerFileSemanticLinterMediansMs": 34.848811999999775,
+  "sumOfPerFileSemanticNodesMediansMs": 33.565444999999954,
+  "sumOfPerFileSemanticScopingMediansMs": 39.1137979999998,
+  "totalBytes": 23593592
+}

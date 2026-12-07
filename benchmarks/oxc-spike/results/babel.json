@@ -1,0 +1,1227 @@
+{
+  "impl": "@babel/parser 7.29.7",
+  "options": {
+    "sourceType": "module",
+    "plugins": [
+      "jsx",
+      "typescript",
+      "classProperties",
+      "decorators",
+      "importAttributes"
+    ]
+  },
+  "repPerFile": 5,
+  "files": [
+    {
+      "rel": "components/common/svg_images_components/access_denied_svg.tsx",
+      "size": 1011539,
+      "medianMs": 4.823125,
+      "all": [
+        4.282667,
+        4.365209,
+        4.823125,
+        9.32675,
+        10.929792
+      ]
+    },
+    {
+      "rel": "actions/websocket_actions.jsx",
+      "size": 56657,
+      "medianMs": 1.840166,
+      "all": [
+        1.745584,
+        1.787583,
+        1.840166,
+        2.201834,
+        6.931292
+      ]
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/features/images/system_roles_svg.tsx",
+      "size": 69130,
+      "medianMs": 0.417959,
+      "all": [
+        0.383417,
+        0.39725,
+        0.417959,
+        0.43225,
+        0.45625
+      ]
+    },
+    {
+      "rel": "components/advanced_create_comment/advanced_create_comment.tsx",
+      "size": 43682,
+      "medianMs": 1.68225,
+      "all": [
+        1.432416,
+        1.584583,
+        1.68225,
+        1.718833,
+        2.179333
+      ]
+    },
+    {
+      "rel": "components/common/svg_images_components/access_problem_svg.tsx",
+      "size": 63860,
+      "medianMs": 0.211625,
+      "all": [
+        0.208416,
+        0.209,
+        0.211625,
+        0.232584,
+        0.2485
+      ]
+    },
+    {
+      "rel": "components/common/svg_images_components/guest_access_svg.tsx",
+      "size": 101600,
+      "medianMs": 0.30825,
+      "all": [
+        0.302209,
+        0.30625,
+        0.30825,
+        0.317083,
+        0.333666
+      ]
+    },
+    {
+      "rel": "components/common/svg_images_components/person_mac_svg.tsx",
+      "size": 65690,
+      "medianMs": 0.305709,
+      "all": [
+        0.300458,
+        0.301833,
+        0.305709,
+        0.3075,
+        0.311583
+      ]
+    },
+    {
+      "rel": "components/common/svg_images_components/woman_arm_on_table_svg.tsx",
+      "size": 97795,
+      "medianMs": 0.265792,
+      "all": [
+        0.265125,
+        0.265292,
+        0.265792,
+        0.26775,
+        0.272958
+      ]
+    },
+    {
+      "rel": "components/common/svg_images_components/woman_with_chats_svg.tsx",
+      "size": 69521,
+      "medianMs": 0.230375,
+      "all": [
+        0.227167,
+        0.22925,
+        0.230375,
+        0.2315,
+        0.234459
+      ]
+    },
+    {
+      "rel": "components/suggestion/command_provider/app_command_parser/app_command_parser.ts",
+      "size": 73268,
+      "medianMs": 1.994916,
+      "all": [
+        1.807334,
+        1.848583,
+        1.994916,
+        2.459792,
+        3.7965
+      ]
+    },
+    {
+      "rel": "components/user_settings/general/user_settings_general.tsx",
+      "size": 55997,
+      "medianMs": 1.290083,
+      "all": [
+        1.106458,
+        1.118125,
+        1.290083,
+        1.519,
+        1.55475
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/actions/admin.test.ts",
+      "size": 48943,
+      "medianMs": 1.277459,
+      "all": [
+        1.224334,
+        1.229792,
+        1.277459,
+        1.303125,
+        3.568583
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/actions/posts.test.ts",
+      "size": 63905,
+      "medianMs": 1.67425,
+      "all": [
+        1.634375,
+        1.665584,
+        1.67425,
+        1.879666,
+        4.346417
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/reducers/entities/channels.test.js",
+      "size": 43114,
+      "medianMs": 0.776417,
+      "all": [
+        0.768375,
+        0.772208,
+        0.776417,
+        0.812542,
+        0.974542
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/selectors/entities/channels.test.ts",
+      "size": 106924,
+      "medianMs": 2.143792,
+      "all": [
+        2.09025,
+        2.090458,
+        2.143792,
+        3.980791,
+        7.432625
+      ]
+    },
+    {
+      "rel": "components/access_problem/index.tsx",
+      "size": 972,
+      "medianMs": 0.02625,
+      "all": [
+        0.024333,
+        0.02525,
+        0.02625,
+        0.032625,
+        0.0965
+      ]
+    },
+    {
+      "rel": "components/activity_and_insights/insights/join_channel_modal/join_channel_modal.tsx",
+      "size": 3829,
+      "medianMs": 0.083,
+      "all": [
+        0.078542,
+        0.08025,
+        0.083,
+        0.098209,
+        0.170041
+      ]
+    },
+    {
+      "rel": "components/activity_and_insights/insights/top_boards/top_boards_table/top_boards_table.tsx",
+      "size": 5244,
+      "medianMs": 0.123,
+      "all": [
+        0.120041,
+        0.121375,
+        0.123,
+        0.12875,
+        0.173208
+      ]
+    },
+    {
+      "rel": "components/activity_and_insights/insights/top_dms_and_new_members/new_members_total/new_members_total.tsx",
+      "size": 1951,
+      "medianMs": 0.043709,
+      "all": [
+        0.042084,
+        0.042333,
+        0.043709,
+        0.046542,
+        0.068208
+      ]
+    },
+    {
+      "rel": "components/activity_and_insights/insights/top_reactions/top_reactions_table/top_reactions_table.tsx",
+      "size": 5795,
+      "medianMs": 0.154333,
+      "all": [
+        0.131,
+        0.153667,
+        0.154333,
+        0.1905,
+        0.818708
+      ]
+    },
+    {
+      "rel": "components/admin_console/billing/billing_history_table.tsx",
+      "size": 8801,
+      "medianMs": 0.1875,
+      "all": [
+        0.182417,
+        0.186042,
+        0.1875,
+        0.195166,
+        0.259125
+      ]
+    },
+    {
+      "rel": "components/admin_console/billing/payment_info.tsx",
+      "size": 3674,
+      "medianMs": 0.075875,
+      "all": [
+        0.073,
+        0.074166,
+        0.075875,
+        0.083458,
+        0.088834
+      ]
+    },
+    {
+      "rel": "components/admin_console/manage_teams_modal/manage_teams_modal.tsx",
+      "size": 7243,
+      "medianMs": 0.199584,
+      "all": [
+        0.194625,
+        0.197166,
+        0.199584,
+        0.207041,
+        0.225625
+      ]
+    },
+    {
+      "rel": "components/admin_console/workspace-optimization/dashboard.tsx",
+      "size": 13271,
+      "medianMs": 0.360291,
+      "all": [
+        0.33175,
+        0.357709,
+        0.360291,
+        0.57125,
+        0.873041
+      ]
+    },
+    {
+      "rel": "components/announcement_bar/notify_admin_downgrade_delinquency_bar/index.tsx",
+      "size": 4500,
+      "medianMs": 0.095459,
+      "all": [
+        0.087958,
+        0.090417,
+        0.095459,
+        0.102041,
+        0.13975
+      ]
+    },
+    {
+      "rel": "components/at_mention/at_mention_group.tsx",
+      "size": 5155,
+      "medianMs": 0.1645,
+      "all": [
+        0.152667,
+        0.163042,
+        0.1645,
+        0.18125,
+        0.268833
+      ]
+    },
+    {
+      "rel": "components/channel_layout/playbook_runner.tsx",
+      "size": 2760,
+      "medianMs": 0.092583,
+      "all": [
+        0.084792,
+        0.086375,
+        0.092583,
+        0.102042,
+        0.107542
+      ]
+    },
+    {
+      "rel": "components/claim/components/ldap_to_email.tsx",
+      "size": 8317,
+      "medianMs": 0.263292,
+      "all": [
+        0.245042,
+        0.260916,
+        0.263292,
+        0.273584,
+        0.327375
+      ]
+    },
+    {
+      "rel": "components/common/carousel/carousel.tsx",
+      "size": 4497,
+      "medianMs": 0.173292,
+      "all": [
+        0.159417,
+        0.165875,
+        0.173292,
+        0.195,
+        0.219875
+      ]
+    },
+    {
+      "rel": "components/custom_open_pricing_modal_post_renderer/index.tsx",
+      "size": 11617,
+      "medianMs": 0.361042,
+      "all": [
+        0.3525,
+        0.356,
+        0.361042,
+        0.403959,
+        0.689416
+      ]
+    },
+    {
+      "rel": "components/delinquency_modal/useDelinquencyModalController.tsx",
+      "size": 3571,
+      "medianMs": 0.150167,
+      "all": [
+        0.141083,
+        0.14775,
+        0.150167,
+        0.151916,
+        0.170125
+      ]
+    },
+    {
+      "rel": "components/drafts/drafts_link/drafts_tour_tip/drafts_tour_tip.tsx",
+      "size": 3621,
+      "medianMs": 0.110959,
+      "all": [
+        0.108375,
+        0.109208,
+        0.110959,
+        0.112542,
+        0.118792
+      ]
+    },
+    {
+      "rel": "components/emoji_picker/components/emoji_picker_current_results.tsx",
+      "size": 6386,
+      "medianMs": 0.222416,
+      "all": [
+        0.217583,
+        0.220375,
+        0.222416,
+        0.23175,
+        0.236291
+      ]
+    },
+    {
+      "rel": "components/file_limit_sticky_banner/index.tsx",
+      "size": 6293,
+      "medianMs": 0.183292,
+      "all": [
+        0.178041,
+        0.178959,
+        0.183292,
+        0.185125,
+        0.190875
+      ]
+    },
+    {
+      "rel": "components/global_header/hooks.tsx",
+      "size": 2109,
+      "medianMs": 0.108833,
+      "all": [
+        0.092,
+        0.093875,
+        0.108833,
+        0.111375,
+        0.239541
+      ]
+    },
+    {
+      "rel": "components/integrations/add_oauth_app/add_oauth_app.tsx",
+      "size": 1759,
+      "medianMs": 0.10125,
+      "all": [
+        0.078208,
+        0.081292,
+        0.10125,
+        0.318791,
+        0.33975
+      ]
+    },
+    {
+      "rel": "components/keyboard_shortcuts/keyboard_shortcuts_modal/keyboard_shortcuts_modal.tsx",
+      "size": 12142,
+      "medianMs": 0.697292,
+      "all": [
+        0.670458,
+        0.674208,
+        0.697292,
+        0.796417,
+        0.91675
+      ]
+    },
+    {
+      "rel": "components/menu/menu.tsx",
+      "size": 9695,
+      "medianMs": 0.645375,
+      "all": [
+        0.408875,
+        0.621958,
+        0.645375,
+        0.800708,
+        2.072875
+      ]
+    },
+    {
+      "rel": "components/new_replies_banner/new_replies_banner.tsx",
+      "size": 2034,
+      "medianMs": 0.15925,
+      "all": [
+        0.143834,
+        0.148208,
+        0.15925,
+        0.202542,
+        0.204291
+      ]
+    },
+    {
+      "rel": "components/onboarding_tasks/visit_system_console_tour_tip.tsx",
+      "size": 2301,
+      "medianMs": 0.13575,
+      "all": [
+        0.061583,
+        0.088208,
+        0.13575,
+        0.171,
+        0.22775
+      ]
+    },
+    {
+      "rel": "components/post_view/acknowledgements/post_acknowledgements_users_popover.tsx",
+      "size": 3756,
+      "medianMs": 0.095,
+      "all": [
+        0.083458,
+        0.090541,
+        0.095,
+        0.096083,
+        0.140333
+      ]
+    },
+    {
+      "rel": "components/post/post_options.tsx",
+      "size": 10217,
+      "medianMs": 0.246208,
+      "all": [
+        0.234125,
+        0.237167,
+        0.246208,
+        0.270416,
+        0.358375
+      ]
+    },
+    {
+      "rel": "components/profile_popover_call_button/profile_popover_call_button.tsx",
+      "size": 2269,
+      "medianMs": 0.064958,
+      "all": [
+        0.060334,
+        0.063042,
+        0.064958,
+        0.074917,
+        0.078583
+      ]
+    },
+    {
+      "rel": "components/self_hosted_purchase_modal/index.tsx",
+      "size": 30525,
+      "medianMs": 0.631083,
+      "all": [
+        0.6025,
+        0.60275,
+        0.631083,
+        0.649042,
+        0.731084
+      ]
+    },
+    {
+      "rel": "components/sidebar/sidebar_header/sidebar_header.tsx",
+      "size": 6333,
+      "medianMs": 0.166,
+      "all": [
+        0.132708,
+        0.148542,
+        0.166,
+        0.167583,
+        0.431583
+      ]
+    },
+    {
+      "rel": "components/threading/channel_threads/thread_footer/thread_footer.tsx",
+      "size": 5694,
+      "medianMs": 0.136708,
+      "all": [
+        0.127542,
+        0.134917,
+        0.136708,
+        0.137208,
+        0.14575
+      ]
+    },
+    {
+      "rel": "components/threading/global_threads/thread_menu/thread_menu.tsx",
+      "size": 5988,
+      "medianMs": 0.147542,
+      "all": [
+        0.140625,
+        0.142292,
+        0.147542,
+        0.15,
+        0.164542
+      ]
+    },
+    {
+      "rel": "components/trial_benefits_modal/trial_benefits_modal_step_more.tsx",
+      "size": 1512,
+      "medianMs": 0.051792,
+      "all": [
+        0.047666,
+        0.049459,
+        0.051792,
+        0.053917,
+        0.063791
+      ]
+    },
+    {
+      "rel": "components/user_groups_modal/user_groups_modal_header/user_groups_modal_header.tsx",
+      "size": 1930,
+      "medianMs": 0.051417,
+      "all": [
+        0.047625,
+        0.049916,
+        0.051417,
+        0.05525,
+        0.058583
+      ]
+    },
+    {
+      "rel": "actions/views/modals.test.jsx",
+      "size": 1657,
+      "medianMs": 0.051916,
+      "all": [
+        0.046958,
+        0.048459,
+        0.051916,
+        0.056166,
+        0.069917
+      ]
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/feature_discovery.tsx",
+      "size": 17660,
+      "medianMs": 0.385292,
+      "all": [
+        0.286042,
+        0.323416,
+        0.385292,
+        0.47525,
+        0.763458
+      ]
+    },
+    {
+      "rel": "components/admin_console/server_logs/logs.tsx",
+      "size": 4482,
+      "medianMs": 0.112208,
+      "all": [
+        0.10525,
+        0.108292,
+        0.112208,
+        0.11775,
+        0.131917
+      ]
+    },
+    {
+      "rel": "components/analytics/statistic_count.tsx",
+      "size": 2153,
+      "medianMs": 0.05375,
+      "all": [
+        0.050458,
+        0.05175,
+        0.05375,
+        0.058583,
+        0.086209
+      ]
+    },
+    {
+      "rel": "components/channel_invite_modal/channel_invite_modal.tsx",
+      "size": 17675,
+      "medianMs": 0.477,
+      "all": [
+        0.474375,
+        0.4745,
+        0.477,
+        0.490667,
+        0.598083
+      ]
+    },
+    {
+      "rel": "components/emoji_picker/components/emoji_picker_skin.tsx",
+      "size": 6121,
+      "medianMs": 0.162209,
+      "all": [
+        0.148959,
+        0.1535,
+        0.162209,
+        0.164125,
+        0.165417
+      ]
+    },
+    {
+      "rel": "components/integrations/add_incoming_webhook/add_incoming_webhook.tsx",
+      "size": 2374,
+      "medianMs": 0.07,
+      "all": [
+        0.066792,
+        0.067833,
+        0.07,
+        0.07375,
+        0.079042
+      ]
+    },
+    {
+      "rel": "components/mfa/setup/setup.tsx",
+      "size": 8327,
+      "medianMs": 0.228542,
+      "all": [
+        0.20375,
+        0.210875,
+        0.228542,
+        0.233166,
+        0.32075
+      ]
+    },
+    {
+      "rel": "components/post_view/failed_post_options/failed_post_options.tsx",
+      "size": 2064,
+      "medianMs": 0.07125,
+      "all": [
+        0.063291,
+        0.065042,
+        0.07125,
+        0.072042,
+        0.08975
+      ]
+    },
+    {
+      "rel": "components/root_portal.tsx",
+      "size": 951,
+      "medianMs": 0.035916,
+      "all": [
+        0.033583,
+        0.035875,
+        0.035916,
+        0.040458,
+        0.044708
+      ]
+    },
+    {
+      "rel": "components/team_groups_manage_modal/team_groups_manage_modal.tsx",
+      "size": 9627,
+      "medianMs": 0.23825,
+      "all": [
+        0.224167,
+        0.232917,
+        0.23825,
+        0.240708,
+        0.296125
+      ]
+    },
+    {
+      "rel": "components/user_settings/user_settings.tsx",
+      "size": 4029,
+      "medianMs": 0.079959,
+      "all": [
+        0.078625,
+        0.079875,
+        0.079959,
+        0.0825,
+        0.089375
+      ]
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/features/index.ts",
+      "size": 1125,
+      "medianMs": 0.02425,
+      "all": [
+        0.022667,
+        0.022875,
+        0.02425,
+        0.046208,
+        0.167625
+      ]
+    },
+    {
+      "rel": "components/global_header/left_controls/product_menu/index.ts",
+      "size": 153,
+      "medianMs": 0.012,
+      "all": [
+        0.006167,
+        0.009083,
+        0.012,
+        0.018833,
+        0.249375
+      ]
+    },
+    {
+      "rel": "components/notification_box/index.ts",
+      "size": 157,
+      "medianMs": 0.004875,
+      "all": [
+        0.004667,
+        0.00475,
+        0.004875,
+        0.005334,
+        0.007667
+      ]
+    },
+    {
+      "rel": "components/search_shortcut/index.ts",
+      "size": 189,
+      "medianMs": 0.005792,
+      "all": [
+        0.005542,
+        0.005666,
+        0.005792,
+        0.006416,
+        0.0075
+      ]
+    },
+    {
+      "rel": "components/threading/common/follow_button/index.ts",
+      "size": 154,
+      "medianMs": 0.004958,
+      "all": [
+        0.004625,
+        0.004792,
+        0.004958,
+        0.005291,
+        0.007833
+      ]
+    },
+    {
+      "rel": "components/timestamp/index.ts",
+      "size": 2080,
+      "medianMs": 0.060209,
+      "all": [
+        0.053417,
+        0.059834,
+        0.060209,
+        0.064208,
+        0.096708
+      ]
+    },
+    {
+      "rel": "components/widgets/header/index.ts",
+      "size": 147,
+      "medianMs": 0.004958,
+      "all": [
+        0.004708,
+        0.004917,
+        0.004958,
+        0.005417,
+        0.005792
+      ]
+    },
+    {
+      "rel": "e2e/playwright/support/ui/pages/index.ts",
+      "size": 611,
+      "medianMs": 0.016708,
+      "all": [
+        0.016042,
+        0.016375,
+        0.016708,
+        0.017083,
+        0.018792
+      ]
+    },
+    {
+      "rel": "actions/apps.ts",
+      "size": 10337,
+      "medianMs": 0.259875,
+      "all": [
+        0.244959,
+        0.253625,
+        0.259875,
+        0.291042,
+        0.927667
+      ]
+    },
+    {
+      "rel": "components/admin_console/team_channel_settings/team/details/team_members/index.ts",
+      "size": 4334,
+      "medianMs": 0.1285,
+      "all": [
+        0.12475,
+        0.126834,
+        0.1285,
+        0.143792,
+        0.171042
+      ]
+    },
+    {
+      "rel": "components/drafts/channel_draft/index.ts",
+      "size": 915,
+      "medianMs": 0.026167,
+      "all": [
+        0.025583,
+        0.026167,
+        0.026167,
+        0.02725,
+        0.030125
+      ]
+    },
+    {
+      "rel": "components/new_replies_banner/index.ts",
+      "size": 1940,
+      "medianMs": 0.055875,
+      "all": [
+        0.055125,
+        0.05525,
+        0.055875,
+        0.058167,
+        0.061208
+      ]
+    },
+    {
+      "rel": "components/self_hosted_purchase_modal/constants.ts",
+      "size": 185,
+      "medianMs": 0.005375,
+      "all": [
+        0.005083,
+        0.005167,
+        0.005375,
+        0.005875,
+        0.00775
+      ]
+    },
+    {
+      "rel": "components/user_list_row_with_error/index.ts",
+      "size": 653,
+      "medianMs": 0.019625,
+      "all": [
+        0.019125,
+        0.019625,
+        0.019625,
+        0.020042,
+        0.021083
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/channel_sidebar/category_collapsing_spec.ts",
+      "size": 8187,
+      "medianMs": 0.13775,
+      "all": [
+        0.135834,
+        0.136,
+        0.13775,
+        0.138125,
+        0.145959
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/messaging/emoji_gender_spec.ts",
+      "size": 1181,
+      "medianMs": 0.020375,
+      "all": [
+        0.019959,
+        0.020125,
+        0.020375,
+        0.020666,
+        0.023334
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/action_types/posts.ts",
+      "size": 1655,
+      "medianMs": 0.027083,
+      "all": [
+        0.026625,
+        0.026833,
+        0.027083,
+        0.027542,
+        0.030334
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/reducers/entities/search.ts",
+      "size": 10270,
+      "medianMs": 0.267417,
+      "all": [
+        0.261666,
+        0.26375,
+        0.267417,
+        0.267667,
+        0.31675
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/utils/timezone_utils.ts",
+      "size": 1597,
+      "medianMs": 0.076709,
+      "all": [
+        0.073417,
+        0.075083,
+        0.076709,
+        0.085375,
+        0.138458
+      ]
+    },
+    {
+      "rel": "reducers/views/rhs.ts",
+      "size": 10033,
+      "medianMs": 0.223042,
+      "all": [
+        0.21475,
+        0.21775,
+        0.223042,
+        0.229167,
+        2.766125
+      ]
+    },
+    {
+      "rel": "actions/admin_actions.jsx",
+      "size": 14988,
+      "medianMs": 0.495292,
+      "all": [
+        0.477417,
+        0.481291,
+        0.495292,
+        0.508583,
+        0.590666
+      ]
+    },
+    {
+      "rel": "components/interactive_dialog/interactive_dialog.jsx",
+      "size": 9491,
+      "medianMs": 0.206209,
+      "all": [
+        0.190583,
+        0.206,
+        0.206209,
+        0.263292,
+        0.357416
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/channel/convert_channel_to_private_spec.js",
+      "size": 5542,
+      "medianMs": 0.10525,
+      "all": [
+        0.103083,
+        0.104,
+        0.10525,
+        0.107166,
+        0.140917
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/enterprise/system_console/main_menu_spec.js",
+      "size": 2000,
+      "medianMs": 0.029125,
+      "all": [
+        0.028375,
+        0.0285,
+        0.029125,
+        0.029334,
+        0.030792
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/interactive_dialog/simple_dialog_spec.js",
+      "size": 5695,
+      "medianMs": 0.108541,
+      "all": [
+        0.106708,
+        0.107375,
+        0.108541,
+        0.110333,
+        0.116958
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/messaging/focus_move_spec.js",
+      "size": 6327,
+      "medianMs": 0.105167,
+      "all": [
+        0.100042,
+        0.1015,
+        0.105167,
+        0.108416,
+        0.360666
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/modals/quick_switcher_spec.js",
+      "size": 6343,
+      "medianMs": 0.136,
+      "all": [
+        0.13425,
+        0.134584,
+        0.136,
+        0.1495,
+        0.150875
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/search/mobile_search_spec.js",
+      "size": 2464,
+      "medianMs": 0.04175,
+      "all": [
+        0.041583,
+        0.041667,
+        0.04175,
+        0.042667,
+        0.045292
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/team_settings/invite_members_spec.js",
+      "size": 7800,
+      "medianMs": 0.1725,
+      "all": [
+        0.159084,
+        0.167458,
+        0.1725,
+        0.175625,
+        0.183625
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/support/ui/global_header.js",
+      "size": 4402,
+      "medianMs": 0.115208,
+      "all": [
+        0.11125,
+        0.114084,
+        0.115208,
+        0.12,
+        0.125042
+      ]
+    },
+    {
+      "rel": "actions/channel_actions.test.ts",
+      "size": 17466,
+      "medianMs": 0.391916,
+      "all": [
+        0.370333,
+        0.383,
+        0.391916,
+        0.398167,
+        0.543583
+      ]
+    },
+    {
+      "rel": "components/admin_console/feature_discovery/features/images/guest_access_svg.tsx",
+      "size": 100928,
+      "medianMs": 0.360708,
+      "all": [
+        0.355917,
+        0.356167,
+        0.360708,
+        0.370917,
+        0.384666
+      ]
+    },
+    {
+      "rel": "components/analytics/true_up_review.tsx",
+      "size": 8792,
+      "medianMs": 0.167875,
+      "all": [
+        0.144708,
+        0.147709,
+        0.167875,
+        0.16825,
+        0.178292
+      ]
+    },
+    {
+      "rel": "components/dnd_custom_time_picker_modal/dnd_custom_time_picker_modal.tsx",
+      "size": 9911,
+      "medianMs": 0.292208,
+      "all": [
+        0.255958,
+        0.278125,
+        0.292208,
+        0.315541,
+        0.420125
+      ]
+    },
+    {
+      "rel": "components/plugin_marketplace/marketplace_item/marketplace_item_plugin/marketplace_item_plugin.test.tsx",
+      "size": 16044,
+      "medianMs": 0.351917,
+      "all": [
+        0.320625,
+        0.337708,
+        0.351917,
+        0.352542,
+        0.488417
+      ]
+    },
+    {
+      "rel": "components/suggestion/switch_channel_provider.jsx",
+      "size": 33817,
+      "medianMs": 0.871833,
+      "all": [
+        0.739458,
+        0.761958,
+        0.871833,
+        0.91425,
+        1.284708
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/collapsed_reply_threads/crt_tour_spec.js",
+      "size": 17574,
+      "medianMs": 0.312334,
+      "all": [
+        0.300084,
+        0.303083,
+        0.312334,
+        0.332417,
+        0.340625
+      ]
+    },
+    {
+      "rel": "e2e/cypress/tests/integration/multi_team_and_dm/gm_add_user_spec.js",
+      "size": 8166,
+      "medianMs": 0.147583,
+      "all": [
+        0.143333,
+        0.145542,
+        0.147583,
+        0.16875,
+        0.179
+      ]
+    },
+    {
+      "rel": "packages/mattermost-redux/src/reducers/entities/posts.test.ts",
+      "size": 155111,
+      "medianMs": 3.935834,
+      "all": [
+        3.559,
+        3.58325,
+        3.935834,
+        4.254292,
+        7.736333
+      ]
+    }
+  ],
+  "failures": [],
+  "sumOfPerFileMediansMs": 37.44625500000001,
+  "setPassesMs": [
+    32.646625,
+    33.007584,
+    37.750917,
+    37.854917,
+    45.502708
+  ],
+  "setMedianMs": 37.750917,
+  "totalBytes": 2743270
+}

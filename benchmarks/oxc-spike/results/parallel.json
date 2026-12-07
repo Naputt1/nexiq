@@ -1,0 +1,52 @@
+{
+  "files": 3931,
+  "impl": "oxc_parser+oxc_semantic 0.158.0, SemanticBuilder::new_linter(), std::thread::scope",
+  "results": [
+    {
+      "medianMs": 91.73366700000001,
+      "passesMs": [
+        90.537333,
+        91.73366700000001,
+        93.95125
+      ],
+      "threads": 1
+    },
+    {
+      "medianMs": 48.117458,
+      "passesMs": [
+        47.007833999999995,
+        48.117458,
+        49.424375
+      ],
+      "threads": 2
+    },
+    {
+      "medianMs": 31.744,
+      "passesMs": [
+        30.879834,
+        31.744,
+        32.836583000000005
+      ],
+      "threads": 4
+    },
+    {
+      "medianMs": 21.813459,
+      "passesMs": [
+        20.583959,
+        21.813459,
+        27.343167
+      ],
+      "threads": 8
+    },
+    {
+      "medianMs": 23.876833,
+      "passesMs": [
+        22.478542,
+        23.876833,
+        24.315791
+      ],
+      "threads": 10
+    }
+  ],
+  "totalBytes": 23593592
+}

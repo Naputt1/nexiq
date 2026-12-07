@@ -1,0 +1,1027 @@
+{
+  "files": [
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.262625,
+      "rel": "components/common/svg_images_components/access_denied_svg.tsx",
+      "semanticLinterMedianMs": 0.109958,
+      "semanticNodesMedianMs": 0.105917,
+      "semanticScopingMedianMs": 0.1155,
+      "size": 1011539
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.112583,
+      "rel": "actions/websocket_actions.jsx",
+      "semanticLinterMedianMs": 0.107917,
+      "semanticNodesMedianMs": 0.102791,
+      "semanticScopingMedianMs": 0.094208,
+      "size": 56657
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.025417000000000002,
+      "rel": "components/admin_console/feature_discovery/features/images/system_roles_svg.tsx",
+      "semanticLinterMedianMs": 0.0125,
+      "semanticNodesMedianMs": 0.011875,
+      "semanticScopingMedianMs": 0.012458,
+      "size": 69130
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.089334,
+      "rel": "components/advanced_create_comment/advanced_create_comment.tsx",
+      "semanticLinterMedianMs": 0.07966699999999999,
+      "semanticNodesMedianMs": 0.07387500000000001,
+      "semanticScopingMedianMs": 0.067125,
+      "size": 43682
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.011416,
+      "rel": "components/common/svg_images_components/access_problem_svg.tsx",
+      "semanticLinterMedianMs": 0.005833,
+      "semanticNodesMedianMs": 0.004541,
+      "semanticScopingMedianMs": 0.004834,
+      "size": 63860
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.01525,
+      "rel": "components/common/svg_images_components/guest_access_svg.tsx",
+      "semanticLinterMedianMs": 0.006208,
+      "semanticNodesMedianMs": 0.005917,
+      "semanticScopingMedianMs": 0.006333,
+      "size": 101600
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.024875,
+      "rel": "components/common/svg_images_components/person_mac_svg.tsx",
+      "semanticLinterMedianMs": 0.0125,
+      "semanticNodesMedianMs": 0.01175,
+      "semanticScopingMedianMs": 0.012125,
+      "size": 65690
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.011291,
+      "rel": "components/common/svg_images_components/woman_arm_on_table_svg.tsx",
+      "semanticLinterMedianMs": 0.0050409999999999995,
+      "semanticNodesMedianMs": 0.0049169999999999995,
+      "semanticScopingMedianMs": 0.005,
+      "size": 97795
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.012833,
+      "rel": "components/common/svg_images_components/woman_with_chats_svg.tsx",
+      "semanticLinterMedianMs": 0.005625000000000001,
+      "semanticNodesMedianMs": 0.0052499999999999995,
+      "semanticScopingMedianMs": 0.005834000000000001,
+      "size": 69521
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.138958,
+      "rel": "components/suggestion/command_provider/app_command_parser/app_command_parser.ts",
+      "semanticLinterMedianMs": 0.12016700000000001,
+      "semanticNodesMedianMs": 0.109875,
+      "semanticScopingMedianMs": 0.099208,
+      "size": 73268
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.089292,
+      "rel": "components/user_settings/general/user_settings_general.tsx",
+      "semanticLinterMedianMs": 0.061833,
+      "semanticNodesMedianMs": 0.06025,
+      "semanticScopingMedianMs": 0.053625,
+      "size": 55997
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.096833,
+      "rel": "packages/mattermost-redux/src/actions/admin.test.ts",
+      "semanticLinterMedianMs": 0.08383299999999999,
+      "semanticNodesMedianMs": 0.078875,
+      "semanticScopingMedianMs": 0.07054200000000001,
+      "size": 48943
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.131417,
+      "rel": "packages/mattermost-redux/src/actions/posts.test.ts",
+      "semanticLinterMedianMs": 0.12595900000000002,
+      "semanticNodesMedianMs": 0.116834,
+      "semanticScopingMedianMs": 0.105125,
+      "size": 63905
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.065667,
+      "rel": "packages/mattermost-redux/src/reducers/entities/channels.test.js",
+      "semanticLinterMedianMs": 0.04725,
+      "semanticNodesMedianMs": 0.043125,
+      "semanticScopingMedianMs": 0.038917,
+      "size": 43114
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.18725,
+      "rel": "packages/mattermost-redux/src/selectors/entities/channels.test.ts",
+      "semanticLinterMedianMs": 0.151375,
+      "semanticNodesMedianMs": 0.138458,
+      "semanticScopingMedianMs": 0.12470800000000001,
+      "size": 106924
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.001916,
+      "rel": "components/access_problem/index.tsx",
+      "semanticLinterMedianMs": 0.001917,
+      "semanticNodesMedianMs": 0.001333,
+      "semanticScopingMedianMs": 0.0014160000000000002,
+      "size": 972
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.006875,
+      "rel": "components/activity_and_insights/insights/join_channel_modal/join_channel_modal.tsx",
+      "semanticLinterMedianMs": 0.00475,
+      "semanticNodesMedianMs": 0.005667,
+      "semanticScopingMedianMs": 0.00425,
+      "size": 3829
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.010583,
+      "rel": "components/activity_and_insights/insights/top_boards/top_boards_table/top_boards_table.tsx",
+      "semanticLinterMedianMs": 0.006791,
+      "semanticNodesMedianMs": 0.006709,
+      "semanticScopingMedianMs": 0.007,
+      "size": 5244
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.00325,
+      "rel": "components/activity_and_insights/insights/top_dms_and_new_members/new_members_total/new_members_total.tsx",
+      "semanticLinterMedianMs": 0.002458,
+      "semanticNodesMedianMs": 0.002333,
+      "semanticScopingMedianMs": 0.002333,
+      "size": 1951
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.010791,
+      "rel": "components/activity_and_insights/insights/top_reactions/top_reactions_table/top_reactions_table.tsx",
+      "semanticLinterMedianMs": 0.007417,
+      "semanticNodesMedianMs": 0.007209,
+      "semanticScopingMedianMs": 0.006458,
+      "size": 5795
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.012959,
+      "rel": "components/admin_console/billing/billing_history_table.tsx",
+      "semanticLinterMedianMs": 0.00825,
+      "semanticNodesMedianMs": 0.007875,
+      "semanticScopingMedianMs": 0.007875,
+      "size": 8801
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.005875,
+      "rel": "components/admin_console/billing/payment_info.tsx",
+      "semanticLinterMedianMs": 0.0037500000000000003,
+      "semanticNodesMedianMs": 0.003958,
+      "semanticScopingMedianMs": 0.003292,
+      "size": 3674
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.013917,
+      "rel": "components/admin_console/manage_teams_modal/manage_teams_modal.tsx",
+      "semanticLinterMedianMs": 0.010917000000000001,
+      "semanticNodesMedianMs": 0.011042,
+      "semanticScopingMedianMs": 0.009375,
+      "size": 7243
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.024292,
+      "rel": "components/admin_console/workspace-optimization/dashboard.tsx",
+      "semanticLinterMedianMs": 0.018375,
+      "semanticNodesMedianMs": 0.017583,
+      "semanticScopingMedianMs": 0.017625000000000002,
+      "size": 13271
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.007708,
+      "rel": "components/announcement_bar/notify_admin_downgrade_delinquency_bar/index.tsx",
+      "semanticLinterMedianMs": 0.005292000000000001,
+      "semanticNodesMedianMs": 0.0049169999999999995,
+      "semanticScopingMedianMs": 0.0047079999999999995,
+      "size": 4500
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.009625,
+      "rel": "components/at_mention/at_mention_group.tsx",
+      "semanticLinterMedianMs": 0.007375,
+      "semanticNodesMedianMs": 0.007042,
+      "semanticScopingMedianMs": 0.006625,
+      "size": 5155
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.005625000000000001,
+      "rel": "components/channel_layout/playbook_runner.tsx",
+      "semanticLinterMedianMs": 0.004625,
+      "semanticNodesMedianMs": 0.0043749999999999995,
+      "semanticScopingMedianMs": 0.004083,
+      "size": 2760
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.01375,
+      "rel": "components/claim/components/ldap_to_email.tsx",
+      "semanticLinterMedianMs": 0.011542,
+      "semanticNodesMedianMs": 0.010292,
+      "semanticScopingMedianMs": 0.009333000000000001,
+      "size": 8317
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.008792,
+      "rel": "components/common/carousel/carousel.tsx",
+      "semanticLinterMedianMs": 0.006625,
+      "semanticNodesMedianMs": 0.006291000000000001,
+      "semanticScopingMedianMs": 0.005875,
+      "size": 4497
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.019917,
+      "rel": "components/custom_open_pricing_modal_post_renderer/index.tsx",
+      "semanticLinterMedianMs": 0.014334,
+      "semanticNodesMedianMs": 0.013083,
+      "semanticScopingMedianMs": 0.011833,
+      "size": 11617
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.007209,
+      "rel": "components/delinquency_modal/useDelinquencyModalController.tsx",
+      "semanticLinterMedianMs": 0.005791999999999999,
+      "semanticNodesMedianMs": 0.005417,
+      "semanticScopingMedianMs": 0.005167,
+      "size": 3571
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.006792,
+      "rel": "components/drafts/drafts_link/drafts_tour_tip/drafts_tour_tip.tsx",
+      "semanticLinterMedianMs": 0.004583,
+      "semanticNodesMedianMs": 0.004416,
+      "semanticScopingMedianMs": 0.004084,
+      "size": 3621
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.011458,
+      "rel": "components/emoji_picker/components/emoji_picker_current_results.tsx",
+      "semanticLinterMedianMs": 0.009167,
+      "semanticNodesMedianMs": 0.008375,
+      "semanticScopingMedianMs": 0.008124999999999999,
+      "size": 6386
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.010499999999999999,
+      "rel": "components/file_limit_sticky_banner/index.tsx",
+      "semanticLinterMedianMs": 0.007333999999999999,
+      "semanticNodesMedianMs": 0.007125,
+      "semanticScopingMedianMs": 0.006417,
+      "size": 6293
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.0045839999999999995,
+      "rel": "components/global_header/hooks.tsx",
+      "semanticLinterMedianMs": 0.004666,
+      "semanticNodesMedianMs": 0.003291,
+      "semanticScopingMedianMs": 0.003125,
+      "size": 2109
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.003709,
+      "rel": "components/integrations/add_oauth_app/add_oauth_app.tsx",
+      "semanticLinterMedianMs": 0.003,
+      "semanticNodesMedianMs": 0.002833,
+      "semanticScopingMedianMs": 0.0027089999999999996,
+      "size": 1759
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.017416,
+      "rel": "components/keyboard_shortcuts/keyboard_shortcuts_modal/keyboard_shortcuts_modal.tsx",
+      "semanticLinterMedianMs": 0.011417,
+      "semanticNodesMedianMs": 0.011333,
+      "semanticScopingMedianMs": 0.010125,
+      "size": 12142
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.017167,
+      "rel": "components/menu/menu.tsx",
+      "semanticLinterMedianMs": 0.0135,
+      "semanticNodesMedianMs": 0.012625,
+      "semanticScopingMedianMs": 0.011625,
+      "size": 9695
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.004041,
+      "rel": "components/new_replies_banner/new_replies_banner.tsx",
+      "semanticLinterMedianMs": 0.003,
+      "semanticNodesMedianMs": 0.002833,
+      "semanticScopingMedianMs": 0.0029170000000000003,
+      "size": 2034
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.004,
+      "rel": "components/onboarding_tasks/visit_system_console_tour_tip.tsx",
+      "semanticLinterMedianMs": 0.002959,
+      "semanticNodesMedianMs": 0.002667,
+      "semanticScopingMedianMs": 0.002541,
+      "size": 2301
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.006334,
+      "rel": "components/post_view/acknowledgements/post_acknowledgements_users_popover.tsx",
+      "semanticLinterMedianMs": 0.004541,
+      "semanticNodesMedianMs": 0.00425,
+      "semanticScopingMedianMs": 0.004,
+      "size": 3756
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.019125,
+      "rel": "components/post/post_options.tsx",
+      "semanticLinterMedianMs": 0.015000000000000001,
+      "semanticNodesMedianMs": 0.013875,
+      "semanticScopingMedianMs": 0.012417,
+      "size": 10217
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.004667,
+      "rel": "components/profile_popover_call_button/profile_popover_call_button.tsx",
+      "semanticLinterMedianMs": 0.003666,
+      "semanticNodesMedianMs": 0.003417,
+      "semanticScopingMedianMs": 0.003167,
+      "size": 2269
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.052292,
+      "rel": "components/self_hosted_purchase_modal/index.tsx",
+      "semanticLinterMedianMs": 0.038708,
+      "semanticNodesMedianMs": 0.037833,
+      "semanticScopingMedianMs": 0.034165999999999995,
+      "size": 30525
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.009791,
+      "rel": "components/sidebar/sidebar_header/sidebar_header.tsx",
+      "semanticLinterMedianMs": 0.006416,
+      "semanticNodesMedianMs": 0.006042,
+      "semanticScopingMedianMs": 0.005541,
+      "size": 6333
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.010125,
+      "rel": "components/threading/channel_threads/thread_footer/thread_footer.tsx",
+      "semanticLinterMedianMs": 0.007167,
+      "semanticNodesMedianMs": 0.006833,
+      "semanticScopingMedianMs": 0.00625,
+      "size": 5694
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.010958,
+      "rel": "components/threading/global_threads/thread_menu/thread_menu.tsx",
+      "semanticLinterMedianMs": 0.007542,
+      "semanticNodesMedianMs": 0.006875,
+      "semanticScopingMedianMs": 0.006542,
+      "size": 5988
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.002959,
+      "rel": "components/trial_benefits_modal/trial_benefits_modal_step_more.tsx",
+      "semanticLinterMedianMs": 0.002209,
+      "semanticNodesMedianMs": 0.002208,
+      "semanticScopingMedianMs": 0.002041,
+      "size": 1512
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.003417,
+      "rel": "components/user_groups_modal/user_groups_modal_header/user_groups_modal_header.tsx",
+      "semanticLinterMedianMs": 0.0022500000000000003,
+      "semanticNodesMedianMs": 0.0022500000000000003,
+      "semanticScopingMedianMs": 0.002042,
+      "size": 1930
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.003375,
+      "rel": "actions/views/modals.test.jsx",
+      "semanticLinterMedianMs": 0.002959,
+      "semanticNodesMedianMs": 0.0026249999999999997,
+      "semanticScopingMedianMs": 0.0025,
+      "size": 1657
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.021916,
+      "rel": "components/admin_console/feature_discovery/feature_discovery.tsx",
+      "semanticLinterMedianMs": 0.0135,
+      "semanticNodesMedianMs": 0.012416,
+      "semanticScopingMedianMs": 0.011292,
+      "size": 17660
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.007958000000000002,
+      "rel": "components/admin_console/server_logs/logs.tsx",
+      "semanticLinterMedianMs": 0.005917,
+      "semanticNodesMedianMs": 0.005,
+      "semanticScopingMedianMs": 0.004625,
+      "size": 4482
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.0038330000000000005,
+      "rel": "components/analytics/statistic_count.tsx",
+      "semanticLinterMedianMs": 0.0025,
+      "semanticNodesMedianMs": 0.0022919999999999998,
+      "semanticScopingMedianMs": 0.002125,
+      "size": 2153
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.035166,
+      "rel": "components/channel_invite_modal/channel_invite_modal.tsx",
+      "semanticLinterMedianMs": 0.026584,
+      "semanticNodesMedianMs": 0.025290999999999998,
+      "semanticScopingMedianMs": 0.023167,
+      "size": 17675
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.011042,
+      "rel": "components/emoji_picker/components/emoji_picker_skin.tsx",
+      "semanticLinterMedianMs": 0.008124999999999999,
+      "semanticNodesMedianMs": 0.006792,
+      "semanticScopingMedianMs": 0.00625,
+      "size": 6121
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.004625,
+      "rel": "components/integrations/add_incoming_webhook/add_incoming_webhook.tsx",
+      "semanticLinterMedianMs": 0.003375,
+      "semanticNodesMedianMs": 0.003209,
+      "semanticScopingMedianMs": 0.002833,
+      "size": 2374
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.013167,
+      "rel": "components/mfa/setup/setup.tsx",
+      "semanticLinterMedianMs": 0.008457999999999999,
+      "semanticNodesMedianMs": 0.007958000000000002,
+      "semanticScopingMedianMs": 0.007,
+      "size": 8327
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.004333,
+      "rel": "components/post_view/failed_post_options/failed_post_options.tsx",
+      "semanticLinterMedianMs": 0.003333,
+      "semanticNodesMedianMs": 0.0029579999999999997,
+      "semanticScopingMedianMs": 0.00275,
+      "size": 2064
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.002,
+      "rel": "components/root_portal.tsx",
+      "semanticLinterMedianMs": 0.001917,
+      "semanticNodesMedianMs": 0.001583,
+      "semanticScopingMedianMs": 0.001666,
+      "size": 951
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.017374999999999998,
+      "rel": "components/team_groups_manage_modal/team_groups_manage_modal.tsx",
+      "semanticLinterMedianMs": 0.013375,
+      "semanticNodesMedianMs": 0.011834,
+      "semanticScopingMedianMs": 0.010750000000000001,
+      "size": 9627
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.007083,
+      "rel": "components/user_settings/user_settings.tsx",
+      "semanticLinterMedianMs": 0.004,
+      "semanticNodesMedianMs": 0.003917,
+      "semanticScopingMedianMs": 0.003542,
+      "size": 4029
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.002125,
+      "rel": "components/admin_console/feature_discovery/features/index.ts",
+      "semanticLinterMedianMs": 0.001083,
+      "semanticNodesMedianMs": 0.001041,
+      "semanticScopingMedianMs": 0.000958,
+      "size": 1125
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.00025,
+      "rel": "components/global_header/left_controls/product_menu/index.ts",
+      "semanticLinterMedianMs": 0.00020800000000000001,
+      "semanticNodesMedianMs": 0.00020800000000000001,
+      "semanticScopingMedianMs": 0.000167,
+      "size": 153
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.000292,
+      "rel": "components/notification_box/index.ts",
+      "semanticLinterMedianMs": 0.000167,
+      "semanticNodesMedianMs": 0.000167,
+      "semanticScopingMedianMs": 0.000125,
+      "size": 157
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.00033299999999999996,
+      "rel": "components/search_shortcut/index.ts",
+      "semanticLinterMedianMs": 0.00033299999999999996,
+      "semanticNodesMedianMs": 0.000334,
+      "semanticScopingMedianMs": 0.00029099999999999997,
+      "size": 189
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.00029099999999999997,
+      "rel": "components/threading/common/follow_button/index.ts",
+      "semanticLinterMedianMs": 0.00020800000000000001,
+      "semanticNodesMedianMs": 0.00020800000000000001,
+      "semanticScopingMedianMs": 0.000125,
+      "size": 154
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.004125,
+      "rel": "components/timestamp/index.ts",
+      "semanticLinterMedianMs": 0.003166,
+      "semanticNodesMedianMs": 0.0029579999999999997,
+      "semanticScopingMedianMs": 0.0028339999999999997,
+      "size": 2080
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.00029099999999999997,
+      "rel": "components/widgets/header/index.ts",
+      "semanticLinterMedianMs": 0.000167,
+      "semanticNodesMedianMs": 0.000167,
+      "semanticScopingMedianMs": 0.000125,
+      "size": 147
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.001459,
+      "rel": "e2e/playwright/support/ui/pages/index.ts",
+      "semanticLinterMedianMs": 0.001042,
+      "semanticNodesMedianMs": 0.000875,
+      "semanticScopingMedianMs": 0.000875,
+      "size": 611
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.018000000000000002,
+      "rel": "actions/apps.ts",
+      "semanticLinterMedianMs": 0.015000000000000001,
+      "semanticNodesMedianMs": 0.014875000000000001,
+      "semanticScopingMedianMs": 0.013125000000000001,
+      "size": 10337
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.009041,
+      "rel": "components/admin_console/team_channel_settings/team/details/team_members/index.ts",
+      "semanticLinterMedianMs": 0.008042,
+      "semanticNodesMedianMs": 0.007375,
+      "semanticScopingMedianMs": 0.006791,
+      "size": 4334
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.001833,
+      "rel": "components/drafts/channel_draft/index.ts",
+      "semanticLinterMedianMs": 0.001542,
+      "semanticNodesMedianMs": 0.0015,
+      "semanticScopingMedianMs": 0.001375,
+      "size": 915
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.003875,
+      "rel": "components/new_replies_banner/index.ts",
+      "semanticLinterMedianMs": 0.003167,
+      "semanticNodesMedianMs": 0.003,
+      "semanticScopingMedianMs": 0.002875,
+      "size": 1940
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.00025,
+      "rel": "components/self_hosted_purchase_modal/constants.ts",
+      "semanticLinterMedianMs": 0.00025,
+      "semanticNodesMedianMs": 0.00025,
+      "semanticScopingMedianMs": 0.00020800000000000001,
+      "size": 185
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.0014169999999999999,
+      "rel": "components/user_list_row_with_error/index.ts",
+      "semanticLinterMedianMs": 0.001083,
+      "semanticNodesMedianMs": 0.001,
+      "semanticScopingMedianMs": 0.000917,
+      "size": 653
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.010625,
+      "rel": "e2e/cypress/tests/integration/channel_sidebar/category_collapsing_spec.ts",
+      "semanticLinterMedianMs": 0.007666000000000001,
+      "semanticNodesMedianMs": 0.007417,
+      "semanticScopingMedianMs": 0.006667,
+      "size": 8187
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.0014169999999999999,
+      "rel": "e2e/cypress/tests/integration/messaging/emoji_gender_spec.ts",
+      "semanticLinterMedianMs": 0.0011250000000000001,
+      "semanticNodesMedianMs": 0.001042,
+      "semanticScopingMedianMs": 0.000958,
+      "size": 1181
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.0022500000000000003,
+      "rel": "packages/mattermost-redux/src/action_types/posts.ts",
+      "semanticLinterMedianMs": 0.001083,
+      "semanticNodesMedianMs": 0.001,
+      "semanticScopingMedianMs": 0.001042,
+      "size": 1655
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.018875000000000003,
+      "rel": "packages/mattermost-redux/src/reducers/entities/search.ts",
+      "semanticLinterMedianMs": 0.018040999999999998,
+      "semanticNodesMedianMs": 0.017,
+      "semanticScopingMedianMs": 0.015290999999999999,
+      "size": 10270
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.003792,
+      "rel": "packages/mattermost-redux/src/utils/timezone_utils.ts",
+      "semanticLinterMedianMs": 0.003084,
+      "semanticNodesMedianMs": 0.002916,
+      "semanticScopingMedianMs": 0.0028339999999999997,
+      "size": 1597
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.016625,
+      "rel": "reducers/views/rhs.ts",
+      "semanticLinterMedianMs": 0.013917,
+      "semanticNodesMedianMs": 0.013209,
+      "semanticScopingMedianMs": 0.01175,
+      "size": 10033
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.033207999999999994,
+      "rel": "actions/admin_actions.jsx",
+      "semanticLinterMedianMs": 0.033042,
+      "semanticNodesMedianMs": 0.030957999999999996,
+      "semanticScopingMedianMs": 0.028583,
+      "size": 14988
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.016667,
+      "rel": "components/interactive_dialog/interactive_dialog.jsx",
+      "semanticLinterMedianMs": 0.0115,
+      "semanticNodesMedianMs": 0.011333,
+      "semanticScopingMedianMs": 0.009625,
+      "size": 9491
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.008124999999999999,
+      "rel": "e2e/cypress/tests/integration/channel/convert_channel_to_private_spec.js",
+      "semanticLinterMedianMs": 0.006292,
+      "semanticNodesMedianMs": 0.005833,
+      "semanticScopingMedianMs": 0.0055,
+      "size": 5542
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.002291,
+      "rel": "e2e/cypress/tests/integration/enterprise/system_console/main_menu_spec.js",
+      "semanticLinterMedianMs": 0.001708,
+      "semanticNodesMedianMs": 0.001625,
+      "semanticScopingMedianMs": 0.001458,
+      "size": 2000
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.008291999999999999,
+      "rel": "e2e/cypress/tests/integration/interactive_dialog/simple_dialog_spec.js",
+      "semanticLinterMedianMs": 0.00625,
+      "semanticNodesMedianMs": 0.005917,
+      "semanticScopingMedianMs": 0.005416000000000001,
+      "size": 5695
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.008959,
+      "rel": "e2e/cypress/tests/integration/messaging/focus_move_spec.js",
+      "semanticLinterMedianMs": 0.005958000000000001,
+      "semanticNodesMedianMs": 0.005417,
+      "semanticScopingMedianMs": 0.004959,
+      "size": 6327
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.010458,
+      "rel": "e2e/cypress/tests/integration/modals/quick_switcher_spec.js",
+      "semanticLinterMedianMs": 0.008749999999999999,
+      "semanticNodesMedianMs": 0.008,
+      "semanticScopingMedianMs": 0.007500000000000001,
+      "size": 6343
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.003291,
+      "rel": "e2e/cypress/tests/integration/search/mobile_search_spec.js",
+      "semanticLinterMedianMs": 0.0024159999999999997,
+      "semanticNodesMedianMs": 0.002209,
+      "semanticScopingMedianMs": 0.002042,
+      "size": 2464
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.012833,
+      "rel": "e2e/cypress/tests/integration/team_settings/invite_members_spec.js",
+      "semanticLinterMedianMs": 0.010499999999999999,
+      "semanticNodesMedianMs": 0.009875,
+      "semanticScopingMedianMs": 0.009000000000000001,
+      "size": 7800
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.008833,
+      "rel": "e2e/cypress/tests/support/ui/global_header.js",
+      "semanticLinterMedianMs": 0.006583,
+      "semanticNodesMedianMs": 0.00625,
+      "semanticScopingMedianMs": 0.005666,
+      "size": 4402
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.030833000000000003,
+      "rel": "actions/channel_actions.test.ts",
+      "semanticLinterMedianMs": 0.02425,
+      "semanticNodesMedianMs": 0.022416000000000002,
+      "semanticScopingMedianMs": 0.020125,
+      "size": 17466
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.014584,
+      "rel": "components/admin_console/feature_discovery/features/images/guest_access_svg.tsx",
+      "semanticLinterMedianMs": 0.006459,
+      "semanticNodesMedianMs": 0.006375,
+      "semanticScopingMedianMs": 0.006417,
+      "size": 100928
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.013125000000000001,
+      "rel": "components/analytics/true_up_review.tsx",
+      "semanticLinterMedianMs": 0.009082999999999999,
+      "semanticNodesMedianMs": 0.008624999999999999,
+      "semanticScopingMedianMs": 0.007834,
+      "size": 8792
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.019541000000000003,
+      "rel": "components/dnd_custom_time_picker_modal/dnd_custom_time_picker_modal.tsx",
+      "semanticLinterMedianMs": 0.013166,
+      "semanticNodesMedianMs": 0.012,
+      "semanticScopingMedianMs": 0.010667,
+      "size": 9911
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.025292000000000002,
+      "rel": "components/plugin_marketplace/marketplace_item/marketplace_item_plugin/marketplace_item_plugin.test.tsx",
+      "semanticLinterMedianMs": 0.019584,
+      "semanticNodesMedianMs": 0.018125,
+      "semanticScopingMedianMs": 0.016541999999999998,
+      "size": 16044
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.067542,
+      "rel": "components/suggestion/switch_channel_provider.jsx",
+      "semanticLinterMedianMs": 0.06245800000000001,
+      "semanticNodesMedianMs": 0.058417,
+      "semanticScopingMedianMs": 0.053667,
+      "size": 33817
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.024749999999999998,
+      "rel": "e2e/cypress/tests/integration/collapsed_reply_threads/crt_tour_spec.js",
+      "semanticLinterMedianMs": 0.019708,
+      "semanticNodesMedianMs": 0.018000000000000002,
+      "semanticScopingMedianMs": 0.016208,
+      "size": 17574
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.011417,
+      "rel": "e2e/cypress/tests/integration/multi_team_and_dm/gm_add_user_spec.js",
+      "semanticLinterMedianMs": 0.009082999999999999,
+      "semanticNodesMedianMs": 0.008333,
+      "semanticScopingMedianMs": 0.007791,
+      "size": 8166
+    },
+    {
+      "diagnostics": 0,
+      "firstError": "",
+      "parseMedianMs": 0.271708,
+      "rel": "packages/mattermost-redux/src/reducers/entities/posts.test.ts",
+      "semanticLinterMedianMs": 0.204958,
+      "semanticNodesMedianMs": 0.1835,
+      "semanticScopingMedianMs": 0.16799999999999998,
+      "size": 155111
+    }
+  ],
+  "impl": "oxc_parser/oxc_semantic 0.158.0",
+  "parsePlusSemanticSetMedianMs": 5.499750000000001,
+  "parsePlusSemanticSetPassesMs": [
+    5.480042,
+    5.495833,
+    5.499750000000001,
+    5.516458,
+    5.59475
+  ],
+  "parseSetMedianMs": 3.031833,
+  "parseSetPassesMs": [
+    3.019333,
+    3.027666,
+    3.031833,
+    3.0675,
+    3.136
+  ],
+  "repPerFile": 5,
+  "sumOfPerFileParseMediansMs": 2.4582479999999993,
+  "sumOfPerFileSemanticLinterMediansMs": 1.8391659999999987,
+  "sumOfPerFileSemanticNodesMediansMs": 1.7140819999999997,
+  "sumOfPerFileSemanticScopingMediansMs": 1.5854569999999997,
+  "totalBytes": 2743270
+}

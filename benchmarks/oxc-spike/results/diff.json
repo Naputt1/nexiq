@@ -1,0 +1,780 @@
+{
+  "card": {
+    "components": {
+      "match": true,
+      "js": {
+        "id": "a1035523d94c3c7b",
+        "name": "CardBody",
+        "type": "function",
+        "loc": {
+          "line": 9,
+          "column": 24
+        }
+      },
+      "rust": {
+        "id": "a1035523d94c3c7b",
+        "name": "CardBody",
+        "type": "function",
+        "loc": {
+          "column": 24,
+          "line": 9
+        }
+      }
+    },
+    "vars": {
+      "emitted": 0,
+      "matched": 0,
+      "rows": [],
+      "jsOnly": []
+    },
+    "members": {
+      "emitted": 0,
+      "matched": 0,
+      "rows": [],
+      "jsOnly": [
+        {
+          "kind": "state",
+          "type": "data",
+          "loc": {
+            "line": 10,
+            "column": 10
+          }
+        },
+        {
+          "kind": "state",
+          "type": "data",
+          "loc": {
+            "line": 11,
+            "column": 10
+          }
+        },
+        {
+          "kind": "state",
+          "type": "data",
+          "loc": {
+            "line": 12,
+            "column": 10
+          }
+        },
+        {
+          "name": "stopExpanding",
+          "kind": "normal",
+          "type": "function",
+          "loc": {
+            "line": 14,
+            "column": 10
+          }
+        },
+        {
+          "name": "card",
+          "kind": "normal",
+          "type": "function",
+          "loc": {
+            "line": 16,
+            "column": 10
+          }
+        },
+        {
+          "name": "jsx@36:8",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 36,
+            "column": 8
+          }
+        }
+      ]
+    },
+    "states": {
+      "emitted": 3,
+      "matched": 3,
+      "rows": [
+        {
+          "name": "height",
+          "id": "a1035523d94c3c7b:state:[height, setHeight]",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true,
+          "setterOk": true
+        },
+        {
+          "name": "expanding",
+          "id": "a1035523d94c3c7b:state:[expanding, setExpanding]",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true,
+          "setterOk": true
+        },
+        {
+          "name": "expanded",
+          "id": "a1035523d94c3c7b:state:[expanded, setExpanded]",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true,
+          "setterOk": true
+        }
+      ],
+      "jsOnly": []
+    },
+    "jsx": {
+      "emitted": 1,
+      "matched": 1,
+      "rows": [
+        {
+          "tag": "div",
+          "id": "9b75165bf18984cf",
+          "depth": 0,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        }
+      ],
+      "jsOnly": []
+    },
+    "exports": [
+      {
+        "name": "CardBody",
+        "idOk": true,
+        "typeOk": true,
+        "exportKind": {
+          "js": "component",
+          "rust": "component"
+        }
+      }
+    ]
+  },
+  "accordion": {
+    "components": {
+      "match": true,
+      "js": {
+        "id": "e8196df3ff578a6f",
+        "name": "Accordion",
+        "type": "class",
+        "loc": {
+          "line": 15,
+          "column": 21
+        }
+      },
+      "rust": {
+        "id": "e8196df3ff578a6f",
+        "name": "Accordion",
+        "type": "class",
+        "loc": {
+          "column": 21,
+          "line": 15
+        }
+      }
+    },
+    "vars": {
+      "emitted": 0,
+      "matched": 0,
+      "rows": [],
+      "jsOnly": []
+    },
+    "members": {
+      "emitted": 4,
+      "matched": 4,
+      "rows": [
+        {
+          "name": "constructor",
+          "id": "1660db48b41bb330",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "memberKindOk": true,
+          "locOk": true
+        },
+        {
+          "name": "setExpanded",
+          "id": "5dd105a3fcf68be4",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "memberKindOk": true,
+          "locOk": true
+        },
+        {
+          "name": "render",
+          "id": "b6de2d7b9e209e70",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "memberKindOk": true,
+          "locOk": true
+        },
+        {
+          "name": "anonymous@24:18",
+          "id": "d3565beed549a81e",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "memberKindOk": false,
+          "locOk": true
+        }
+      ],
+      "jsOnly": [
+        {
+          "name": "expandedKey",
+          "kind": "state",
+          "type": "data",
+          "loc": {
+            "line": 19,
+            "column": 13
+          }
+        }
+      ]
+    },
+    "states": {
+      "emitted": 1,
+      "matched": 1,
+      "rows": [
+        {
+          "name": "expandedKey",
+          "id": "210b5221ae81df39",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true,
+          "setterOk": true
+        }
+      ],
+      "jsOnly": []
+    },
+    "jsx": {
+      "emitted": 1,
+      "matched": 1,
+      "rows": [
+        {
+          "tag": "div",
+          "id": "1cd82847e8c0599d",
+          "depth": 0,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        }
+      ],
+      "jsOnly": []
+    },
+    "exports": [
+      {
+        "name": "Accordion",
+        "idOk": true,
+        "typeOk": true,
+        "exportKind": {
+          "js": "class",
+          "rust": "class"
+        }
+      }
+    ]
+  },
+  "sidebar": {
+    "components": {
+      "match": true,
+      "js": {
+        "id": "e208fa27cb643fb2",
+        "name": "SidebarHeader",
+        "type": "function",
+        "loc": {
+          "line": 102,
+          "column": 6
+        }
+      },
+      "rust": {
+        "id": "e208fa27cb643fb2",
+        "name": "SidebarHeader",
+        "type": "function",
+        "loc": {
+          "column": 6,
+          "line": 102
+        }
+      }
+    },
+    "vars": {
+      "emitted": 8,
+      "matched": 8,
+      "rows": [
+        {
+          "name": "SidebarHeaderContainer",
+          "id": "c46c329b5e759a39",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        },
+        {
+          "name": "HEADING_WIDTH",
+          "id": "b6bde35e8585c1b6",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        },
+        {
+          "name": "CHEVRON_WIDTH",
+          "id": "96f075e6fa4a77b9",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        },
+        {
+          "name": "ADD_CHANNEL_DROPDOWN_WIDTH",
+          "id": "639a41a60c692ce3",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        },
+        {
+          "name": "TITLE_WIDTH",
+          "id": "e6428db42739e3df",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        },
+        {
+          "name": "SidebarHeading",
+          "id": "6dfc7d903c6d0b",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        },
+        {
+          "name": "anonymous@33:50",
+          "id": "112cf53fabf9ae9",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        },
+        {
+          "name": "anonymous@60:45",
+          "id": "7716832cbba1fd37",
+          "found": true,
+          "nameOk": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true
+        }
+      ],
+      "jsOnly": []
+    },
+    "members": {
+      "emitted": 0,
+      "matched": 0,
+      "rows": [],
+      "jsOnly": [
+        {
+          "name": "dispatch",
+          "kind": "hook",
+          "type": "data",
+          "loc": {
+            "line": 103,
+            "column": 10
+          }
+        },
+        {
+          "name": "currentTeam",
+          "kind": "hook",
+          "type": "data",
+          "loc": {
+            "line": 104,
+            "column": 10
+          }
+        },
+        {
+          "name": "showCreateTutorialTip",
+          "kind": "hook",
+          "type": "data",
+          "loc": {
+            "line": 105,
+            "column": 10
+          }
+        },
+        {
+          "name": "showInviteTutorialTip",
+          "kind": "hook",
+          "type": "data",
+          "loc": {
+            "line": 106,
+            "column": 10
+          }
+        },
+        {
+          "name": "usageDeltas",
+          "kind": "hook",
+          "type": "data",
+          "loc": {
+            "line": 107,
+            "column": 10
+          }
+        },
+        {
+          "name": "isAddChannelOpen",
+          "kind": "hook",
+          "type": "data",
+          "loc": {
+            "line": 108,
+            "column": 10
+          }
+        },
+        {
+          "name": "openAddChannelOpen",
+          "kind": "callback",
+          "type": "function",
+          "loc": {
+            "line": 109,
+            "column": 10
+          }
+        },
+        {
+          "kind": "state",
+          "type": "data",
+          "loc": {
+            "line": 113,
+            "column": 10
+          }
+        },
+        {
+          "name": "handleMenuToggle",
+          "kind": "normal",
+          "type": "function",
+          "loc": {
+            "line": 115,
+            "column": 10
+          }
+        },
+        {
+          "name": "jsx@120:8",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 120,
+            "column": 8
+          }
+        },
+        {
+          "name": "jsx@121:12",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 121,
+            "column": 12
+          }
+        },
+        {
+          "name": "jsx@124:16",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 124,
+            "column": 16
+          }
+        },
+        {
+          "name": "jsx@129:24",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 129,
+            "column": 24
+          }
+        },
+        {
+          "name": "jsx@130:24",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 130,
+            "column": 24
+          }
+        },
+        {
+          "name": "jsx@132:20",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 132,
+            "column": 20
+          }
+        },
+        {
+          "name": "jsx@136:24",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 136,
+            "column": 24
+          }
+        },
+        {
+          "name": "jsx@137:28",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 137,
+            "column": 28
+          }
+        },
+        {
+          "name": "jsx@138:32",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 138,
+            "column": 32
+          }
+        },
+        {
+          "name": "jsx@139:32",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 139,
+            "column": 32
+          }
+        },
+        {
+          "name": "jsx@142:24",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 142,
+            "column": 24
+          }
+        },
+        {
+          "name": "jsx@148:16",
+          "kind": "normal",
+          "type": "jsx",
+          "loc": {
+            "line": 148,
+            "column": 16
+          }
+        }
+      ]
+    },
+    "states": {
+      "emitted": 1,
+      "matched": 1,
+      "rows": [
+        {
+          "name": "menuToggled",
+          "id": "e208fa27cb643fb2:state:[menuToggled, setMenuToggled]",
+          "found": true,
+          "kindOk": true,
+          "typeOk": true,
+          "locOk": true,
+          "setterOk": true
+        }
+      ],
+      "jsOnly": []
+    },
+    "jsx": {
+      "emitted": 12,
+      "matched": 12,
+      "rows": [
+        {
+          "tag": "Fragment",
+          "id": "8b8daea110fc3604",
+          "depth": 0,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "SidebarHeaderContainer",
+          "id": "7d46f34d67128daf",
+          "depth": 1,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "OverlayTrigger",
+          "id": "9e3f822e1ca3677f",
+          "depth": 2,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": false
+        },
+        {
+          "tag": "Tooltip",
+          "id": "e5f075b73c3bde57",
+          "depth": 3,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "Fragment",
+          "id": "d4fd7957ade7a983",
+          "depth": 3,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "MenuWrapper",
+          "id": "c68a9a8164f3f0ae",
+          "depth": 3,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "SidebarHeading",
+          "id": "9991ec9b2b484ac8",
+          "depth": 4,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "button",
+          "id": "d4ca81ca525c8ca",
+          "depth": 5,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "span",
+          "id": "a12f4f6ae77c06b2",
+          "depth": 6,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "i",
+          "id": "3ac466d58754ce32",
+          "depth": 6,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "MainMenu",
+          "id": "2e50d75b7a035ffb",
+          "depth": 4,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        },
+        {
+          "tag": "AddChannelDropdown",
+          "id": "a94a1de2a9ddc177",
+          "depth": 2,
+          "found": true,
+          "tagOk": true,
+          "locOk": true,
+          "kidCountOk": true
+        }
+      ],
+      "jsOnly": [
+        {
+          "tag": "useDispatch",
+          "kind": "hook",
+          "loc": {
+            "line": 103,
+            "column": 21
+          }
+        },
+        {
+          "tag": "useSelector",
+          "kind": "hook",
+          "loc": {
+            "line": 104,
+            "column": 24
+          }
+        },
+        {
+          "tag": "useSelector",
+          "kind": "hook",
+          "loc": {
+            "line": 108,
+            "column": 29
+          }
+        },
+        {
+          "tag": "Ternary",
+          "kind": "jsx",
+          "loc": {
+            "line": 128,
+            "column": 29
+          }
+        },
+        {
+          "tag": "useShowOnboardingTutorialStep",
+          "kind": "hook",
+          "loc": {
+            "line": 105,
+            "column": 34
+          }
+        },
+        {
+          "tag": "useShowOnboardingTutorialStep",
+          "kind": "hook",
+          "loc": {
+            "line": 106,
+            "column": 34
+          }
+        },
+        {
+          "tag": "useGetUsageDeltas",
+          "kind": "hook",
+          "loc": {
+            "line": 107,
+            "column": 24
+          }
+        }
+      ]
+    },
+    "exports": [
+      {
+        "name": "Props",
+        "idOk": true,
+        "typeOk": true,
+        "exportKind": {
+          "js": "type",
+          "rust": "type"
+        }
+      },
+      {
+        "name": "SidebarHeader",
+        "idOk": true,
+        "typeOk": true,
+        "exportKind": {
+          "js": "value",
+          "rust": "value"
+        }
+      }
+    ]
+  }
+}
