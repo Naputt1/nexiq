@@ -14,6 +14,40 @@ import { isTestFile } from "./testFile.js";
 
 export type UnusedExportConfidence = "high" | "medium" | "low";
 
+/** Where the exported entity is declared, as a cleanup would edit it. */
+export interface UnusedExportDeclarationSite {
+  file: string;
+  line: number | null;
+  column: number | null;
+  kind: string;
+  name: string;
+}
+
+/**
+ * The negative-result audit trail for one candidate. `relationsChecked` is the
+ * number of incoming relation rows examined across every source DB (structural
+ * kinds included), so it reports coverage rather than a usage count.
+ */
+export interface UnusedExportUsagesSearched {
+  /** `"workspace"` for a multi-package search, else the searched package name. */
+  scope: string;
+  relationsChecked: number;
+  filesSearched?: number;
+}
+
+/**
+ * Inline evidence that lets an agent answer from a `high` candidate without a
+ * grep loop. `similarNames` lists *used* names that are near-misses for the
+ * export (`Foo` vs `FooBar`), which is the cheapest signal that a negative may
+ * be a naming artifact. `lastModifiedNote` is intentionally never populated.
+ */
+export interface UnusedExportEvidence {
+  declarationSite: UnusedExportDeclarationSite;
+  usagesSearched: UnusedExportUsagesSearched;
+  similarNames?: string[];
+  lastModifiedNote?: never;
+}
+
 export interface UnusedExportCandidate {
   exportName: string;
   symbolId: string;
@@ -23,6 +57,7 @@ export interface UnusedExportCandidate {
   packageName?: string;
   confidence: UnusedExportConfidence;
   reason: string;
+  evidence: UnusedExportEvidence;
 }
 
 export interface UnusedExportFile {
@@ -97,6 +132,115 @@ function isTypeOnly(row: ExportRow): boolean {
   return row.export_kind === "type" || row.entity_kind === "type";
 }
 
+const SIMILAR_NAME_MAX_DISTANCE = 2;
+const SIMILAR_NAME_MIN_LENGTH = 3;
+const SIMILAR_NAME_MAX_RESULTS = 5;
+const SIMILAR_NAME_PREFIX_SCAN_LIMIT = 50;
+
+interface SimilarNameIndex {
+  byLength: Map<number, string[]>;
+  sorted: string[];
+  names: Set<string>;
+}
+
+function buildSimilarNameIndex(usedNames: Set<string>): SimilarNameIndex {
+  const sorted = [...usedNames].sort();
+  const byLength = new Map<number, string[]>();
+  for (const name of sorted) {
+    const bucket = byLength.get(name.length);
+    if (bucket) bucket.push(name);
+    else byLength.set(name.length, [name]);
+  }
+  return { byLength, sorted, names: usedNames };
+}
+
+/** Levenshtein distance with an early exit once a row exceeds `max`. */
+function withinEditDistance(a: string, b: string, max: number): boolean {
+  let prev = new Int32Array(b.length + 1);
+  let curr = new Int32Array(b.length + 1);
+  for (let j = 0; j <= b.length; j += 1) prev[j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    curr[0] = i;
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      const value = Math.min(
+        prev[j]! + 1,
+        curr[j - 1]! + 1,
+        prev[j - 1]! + cost,
+      );
+      curr[j] = value;
+      if (value < rowMin) rowMin = value;
+    }
+    if (rowMin > max) return false;
+    const swap = prev;
+    prev = curr;
+    curr = swap;
+  }
+  return prev[b.length]! <= max;
+}
+
+function lowerBound(sorted: readonly string[], value: string): number {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (sorted[mid]! < value) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/**
+ * Used names that are near-misses for `name`: distance ≤ 2 (typos) or a
+ * prefix relation (`Foo` ↔ `FooBar`). Returning the used variant is what stops
+ * an agent from grepping the variant itself after a negative.
+ */
+function findSimilarNames(
+  name: string,
+  index: SimilarNameIndex,
+): string[] | undefined {
+  if (name.length < SIMILAR_NAME_MIN_LENGTH) return undefined;
+  const found = new Set<string>();
+
+  const minLength = Math.max(
+    SIMILAR_NAME_MIN_LENGTH,
+    name.length - SIMILAR_NAME_MAX_DISTANCE,
+  );
+  for (
+    let length = minLength;
+    length <= name.length + SIMILAR_NAME_MAX_DISTANCE;
+    length += 1
+  ) {
+    for (const used of index.byLength.get(length) ?? []) {
+      if (withinEditDistance(name, used, SIMILAR_NAME_MAX_DISTANCE)) {
+        found.add(used);
+      }
+    }
+  }
+
+  // A used name that extends the export name (Foo -> FooBar) is the common
+  // near-miss; a used name the export extends (FooBar -> Foo) is the reverse.
+  let scanned = 0;
+  for (
+    let i = lowerBound(index.sorted, name);
+    i < index.sorted.length && scanned < SIMILAR_NAME_PREFIX_SCAN_LIMIT;
+    i += 1, scanned += 1
+  ) {
+    const used = index.sorted[i]!;
+    if (!used.startsWith(name)) break;
+    found.add(used);
+  }
+
+  for (let length = SIMILAR_NAME_MIN_LENGTH; length < name.length; length += 1) {
+    const prefix = name.slice(0, length);
+    if (index.names.has(prefix)) found.add(prefix);
+  }
+
+  if (found.size === 0) return undefined;
+  return [...found].sort().slice(0, SIMILAR_NAME_MAX_RESULTS);
+}
+
 interface ExportRow {
   export_id: string;
   export_name: string | null;
@@ -114,6 +258,7 @@ interface ExportRow {
 interface EntityEvidence {
   incoming_uses: number;
   outgoing_renders: number;
+  relations_checked: number;
 }
 
 interface ExportGroup {
@@ -169,6 +314,17 @@ function readEntryPoints(source: UnusedExportSource): string[] {
   return rows.map((row) => normalizePath(source.mapFile(row.path)));
 }
 
+function countSearchedFiles(sources: readonly UnusedExportSource[]): number {
+  let total = 0;
+  for (const source of sources) {
+    const row = source.db
+      .prepare("SELECT COUNT(*) AS count FROM files")
+      .get() as { count: number };
+    total += row.count;
+  }
+  return total;
+}
+
 /**
  * Evidence is accumulated across every DB, not only the candidate's package:
  * a cross-package consumer is recorded in the *importing* package's DB, in the
@@ -186,23 +342,30 @@ function buildEvidenceReader(sources: readonly UnusedExportSource[]) {
           AS incoming_uses,
         (SELECT COUNT(*) FROM relations
          WHERE from_id = ? AND kind = 'render')
-          AS outgoing_renders
+          AS outgoing_renders,
+        (SELECT COUNT(*) FROM relations
+         WHERE to_id = ? OR (kind = 'import' AND from_id = ?))
+          AS relations_checked
     `,
     ),
   );
   return (evidenceId: string): EntityEvidence => {
     let incoming_uses = 0;
     let outgoing_renders = 0;
+    let relations_checked = 0;
     for (const statement of statements) {
       const row = statement.get(
+        evidenceId,
+        evidenceId,
         evidenceId,
         evidenceId,
         evidenceId,
       ) as EntityEvidence;
       incoming_uses += row.incoming_uses;
       outgoing_renders += row.outgoing_renders;
+      relations_checked += row.relations_checked;
     }
-    return { incoming_uses, outgoing_renders };
+    return { incoming_uses, outgoing_renders, relations_checked };
   };
 }
 
@@ -302,6 +465,10 @@ export function findUnusedExportCandidates(
   const usedNames = new Set<string>();
   const entryFiles = entryFilesFromConfig(options);
   const groups = new Map<string, ExportGroup>();
+  const filesSearched = countSearchedFiles(allSources);
+  const usageScope =
+    allSources.length === 1 ? allSources[0]!.packageName : "workspace";
+  let similarNameIndex: SimilarNameIndex | null = null;
 
   // Usage evidence spans every DB. Only the candidate set is package-scoped;
   // filtering the sources before collecting evidence is what made exports
@@ -352,7 +519,7 @@ export function findUnusedExportCandidates(
       barrelReaders.set(group.source, readBarrels);
     }
     const barrelFiles = readBarrels(group.evidenceId);
-    const evidence = readEvidence(group.evidenceId);
+    const entityEvidence = readEvidence(group.evidenceId);
 
     // The declaration row (not the barrel's re-export row) is what a cleanup
     // would touch, so prefer non-barrel rows as the representative.
@@ -394,8 +561,8 @@ export function findUnusedExportCandidates(
     ];
     const used =
       names.some((name) => usedNames.has(name)) ||
-      evidence.outgoing_renders > 0 ||
-      evidence.incoming_uses > 0;
+      entityEvidence.outgoing_renders > 0 ||
+      entityEvidence.incoming_uses > 0;
 
     if (used) continue;
 
@@ -430,17 +597,39 @@ export function findUnusedExportCandidates(
           ? "Default export: aliased default imports are not resolved to this name, so usage evidence may be missing."
           : "No incoming graph relations or usage references for this export.";
 
+    if (!similarNameIndex) {
+      similarNameIndex = buildSimilarNameIndex(usedNames);
+    }
+    const similarNames = findSimilarNames(repName, similarNameIndex);
+
+    const kind = rep.entity_kind ?? rep.export_kind ?? "unknown";
+    const line = lineOrNull(rep.line);
     stat.unused += 1;
     stat.exports.push(repName);
     candidates.push({
       exportName: repName,
       symbolId: rep.symbol_id ?? rep.entity_id ?? rep.export_id,
-      kind: rep.entity_kind ?? rep.export_kind ?? "unknown",
+      kind,
       file: repFile,
-      line: lineOrNull(rep.line),
+      line,
       packageName: group.source.packageName,
       confidence,
       reason,
+      evidence: {
+        declarationSite: {
+          file: repFile,
+          line,
+          column: rep.column ?? null,
+          kind,
+          name: repName,
+        },
+        usagesSearched: {
+          scope: usageScope,
+          relationsChecked: entityEvidence.relations_checked,
+          filesSearched,
+        },
+        ...(similarNames ? { similarNames } : {}),
+      },
     });
   }
 
@@ -473,7 +662,7 @@ export function findUnusedExportCandidates(
     ? ` Showing ${limit} of ${total} candidates; raise limit for the rest.`
     : "";
   const partialReason =
-    "Unused-export detection is candidate-based: dynamic import() targets are read from graph relations and suppressed, but aliased default imports and runtime/string-based lookups are not modelled, so verify each candidate with grep_search before deleting." +
+    "Unused-export detection is candidate-based: dynamic import() targets are read from graph relations and suppressed, but aliased default imports and runtime/string-based lookups are not modelled. Each candidate carries evidence: declarationSite locates the export, usagesSearched.relationsChecked reports how many incoming graph relations were examined, and similarNames lists near-miss used names when they exist. Answer directly from a \"high\" confidence candidate whose evidence shows the declaration site, zero incoming usages and no similarNames; verify only medium (barrel re-export) and low (default export) candidates with grep_search before deleting." +
     truncatedNote;
 
   return {
