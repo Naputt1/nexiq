@@ -34,13 +34,54 @@ export function resolveWorkerScript(): string {
  * worker slot is removed from the pool. Any tasks still queued when the pool
  * drains below one worker are also rejected.
  *
- * Tasks that hang past `TASK_TIMEOUT_MS` are rejected; the hung worker is
- * retired and, if any surviving workers remain, the task is retried once.
- * Retiring the last worker hands the remaining batches to the serial fallback
- * (or rejects them), exactly like worker death.
+ * Tasks that hang past their timeout are rejected; the hung worker is retired
+ * and, if any surviving workers remain, the task is retried once. The timeout
+ * scales with the batch (see `taskTimeoutMs`). Retiring the last worker hands
+ * the remaining batches to the serial fallback (or rejects them), exactly
+ * like worker death.
  */
-const TASK_TIMEOUT_MS = 60_000;
+const DEFAULT_TASK_TIMEOUT_S = 60;
+/**
+ * Extra wall time allowed for every file in a batch. Cold parse+traverse runs
+ * at roughly 7ms/file in aggregate (4,905 files in 35.4s, issue #156), but a
+ * single generated or very large source file can take tens of seconds, so 2s
+ * per file leaves >250x headroom over the average.
+ */
+const TASK_TIMEOUT_PER_FILE_MS = 2_000;
 const isDev = process.env.MODE === "development";
+
+/**
+ * Watchdog bound for a batch, in milliseconds; 0 means no watchdog.
+ *
+ * A fixed 60s bound assumed a normal file mix. On a cold cache a batch holding
+ * a generated or very large file can exceed it, and every timeout retires a
+ * worker whose retry usually times out again (#172). The bound therefore
+ * grows with the batch: 60s base + 2s per file. The largest per-package batch
+ * is 32 files (see `PackageMaster.getBatchSize`), giving 124s — enough for a
+ * 60s+ file plus its neighbours — while a hypothetical 500-file batch gets
+ * 1,060s instead of tripping at 60s. Small batches stay close to today's 60s.
+ *
+ * `NEXIQ_TASK_TIMEOUT_S` overrides the base in whole seconds per call
+ * (`0` disables the watchdog). Invalid, negative or fractional values keep the
+ * 60s default, matching `readAnalysisTimeoutMs()` in the server.
+ */
+export function taskTimeoutMs(batchFileCount: number): number {
+  const raw = process.env["NEXIQ_TASK_TIMEOUT_S"];
+  let baseSeconds = DEFAULT_TASK_TIMEOUT_S;
+  if (raw !== undefined && raw !== "") {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 0) {
+      baseSeconds = parsed;
+    }
+  }
+  if (baseSeconds === 0) {
+    return 0;
+  }
+  return (
+    baseSeconds * 1000 +
+    Math.max(0, batchFileCount) * TASK_TIMEOUT_PER_FILE_MS
+  );
+}
 
 /**
  * Analyzes files in the parent process when no worker could run them. Must be
@@ -413,10 +454,14 @@ export class WorkerPool {
     if (idleWorker && this.taskQueue.length > 0) {
       const entry = this.taskQueue.shift()!;
       idleWorker.idle = false;
-      entry.timer = setTimeout(
-        () => this.onTaskTimeout(entry, idleWorker.worker),
-        TASK_TIMEOUT_MS,
-      );
+      const timeoutMs = taskTimeoutMs(entry.task.filePaths.length);
+      // 0 means the watchdog is disabled: the worker's own exit decides.
+      if (timeoutMs > 0) {
+        entry.timer = setTimeout(
+          () => this.onTaskTimeout(entry, idleWorker.worker),
+          timeoutMs,
+        );
+      }
       this.currentTasks.set(idleWorker.worker, {
         entry,
         resolve: entry.resolve,
