@@ -33,6 +33,7 @@ type Args = {
   only?: string | string[];
   limit?: number;
   "max-details"?: number;
+  diffs?: string;
   help?: boolean;
 };
 
@@ -57,7 +58,7 @@ function usage(message?: string): never {
   if (message) console.error(message);
   console.error(
     "usage: native:usage-gate --dump <golden dir> --root <project dir> " +
-      "[--only <path>] [--limit <n>] [--max-details <n>]",
+      "[--only <path>] [--limit <n>] [--max-details <n>] [--diffs <json path>]",
   );
   process.exit(2);
 }
@@ -381,6 +382,15 @@ function main(): void {
   };
   const reactMissing: Array<{ file: string; id: string; name: string }> = [];
   const details: string[] = [];
+  const diffRecords: Array<{
+    file: string;
+    status: "missing" | "extra" | "field";
+    key: string;
+    kind: string;
+    expected: NativeRelation | null;
+    actual: NativeRelation | null;
+    sourceLine: string;
+  }> = [];
 
   for (const entry of manifest.files) {
     if (only.length && !only.some((value) => entry.path.includes(value))) continue;
@@ -402,6 +412,7 @@ function main(): void {
 
     const sourcePath = entry.sourcePath ?? entry.path;
     const source = fs.readFileSync(path.join(root, entry.path), "utf8");
+    const sourceLines = source.split(/\r?\n/);
     const imports = asRecord(fileData.import) ?? {};
     const workspaceImports: string[] = [];
     const workspaceExports: Record<string, string> = {};
@@ -477,6 +488,15 @@ function main(): void {
             `MISS ${entry.path} ${key} ${JSON.stringify(keyRecord(relation))}`,
           );
         }
+        diffRecords.push({
+          file: entry.path,
+          status: "missing",
+          key,
+          kind: relation.kind,
+          expected: relation,
+          actual: null,
+          sourceLine: sourceLines[relation.line - 1] ?? "",
+        });
         continue;
       }
       if (dataJson(relation) !== dataJson(actual)) {
@@ -487,6 +507,15 @@ function main(): void {
             `FIELD ${entry.path} ${key}\n  expected ${dataJson(relation)}\n  actual   ${dataJson(actual)}`,
           );
         }
+        diffRecords.push({
+          file: entry.path,
+          status: "field",
+          key,
+          kind: relation.kind,
+          expected: relation,
+          actual,
+          sourceLine: sourceLines[relation.line - 1] ?? "",
+        });
       }
     }
     for (const [key, relation] of actualMap) {
@@ -498,6 +527,15 @@ function main(): void {
             `EXTRA ${entry.path} ${key} ${JSON.stringify(keyRecord(relation))}`,
           );
         }
+        diffRecords.push({
+          file: entry.path,
+          status: "extra",
+          key,
+          kind: relation.kind,
+          expected: null,
+          actual: relation,
+          sourceLine: sourceLines[relation.line - 1] ?? "",
+        });
       }
     }
 
@@ -598,6 +636,10 @@ function main(): void {
   if (details.length) {
     console.log("\nfirst diffs");
     for (const detail of details) console.log(detail);
+  }
+  if (args.diffs) {
+    fs.writeFileSync(args.diffs, JSON.stringify(diffRecords, null, 2));
+    console.log(`\nwrote ${diffRecords.length} diffs to ${args.diffs}`);
   }
 
   const exact =

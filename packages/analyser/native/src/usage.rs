@@ -308,6 +308,9 @@ impl<'a> Collector<'a> {
 
     fn owner_at(&self, loc: LocFact) -> Option<usize> {
         for (index, special) in self.arena.specials.iter().enumerate() {
+            if self.arena.ids[index].is_empty() {
+                continue;
+            }
             if matches!(
                 special.as_ref().map(|info| info.kind),
                 Some(crate::vars::SpecialKind::CallHook)
@@ -1422,6 +1425,12 @@ impl<'a> Collector<'a> {
                 let state_id = self.arena.name_maps[scope]
                     .get("state")
                     .cloned()
+                    .or_else(|| {
+                        self.extras.state_vars[class]
+                            .iter()
+                            .find(|state| state.name == "state")
+                            .map(|state| state.id.clone())
+                    })
                     .unwrap_or(class_id);
                 return Some(MemberTarget {
                     id: state_id,
