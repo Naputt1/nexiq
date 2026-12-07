@@ -1172,16 +1172,34 @@ impl<'a> Collector<'a> {
     }
 
     fn top_member(&self, node_id: oxc_syntax::node::NodeId) -> Option<oxc_syntax::node::NodeId> {
-        let first = self.nodes.parent_id(node_id);
-        if first == node_id {
-            return None;
-        }
-        let optional = match self.nodes.kind(first) {
-            AstKind::StaticMemberExpression(member) => member.optional,
-            AstKind::ComputedMemberExpression(member) => member.optional,
-            _ => return None,
-        };
         let mut current = node_id;
+        loop {
+            let parent = self.nodes.parent_id(current);
+            if parent == current {
+                return None;
+            }
+            let span = self.nodes.kind(current).span();
+            if let AstKind::ParenthesizedExpression(paren) = self.nodes.kind(parent) {
+                if paren.expression.span() == span {
+                    current = parent;
+                    continue;
+                }
+            }
+            let optional = match self.nodes.kind(parent) {
+                AstKind::StaticMemberExpression(member) => member.optional,
+                AstKind::ComputedMemberExpression(member) => member.optional,
+                _ => return None,
+            };
+            // Continue the walk below from this first member.
+            return self.climb_member(current, optional);
+        }
+    }
+
+    fn climb_member(
+        &self,
+        mut current: oxc_syntax::node::NodeId,
+        optional: bool,
+    ) -> Option<oxc_syntax::node::NodeId> {
         let mut found = None;
         loop {
             let parent = self.nodes.parent_id(current);
