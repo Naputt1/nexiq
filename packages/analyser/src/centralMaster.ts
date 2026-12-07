@@ -20,6 +20,7 @@ import { SqliteDB } from "./db/sqlite.ts";
 import type { CrossPackageImportRelation } from "./db/sqlite.ts";
 import { planWorkers } from "./memory.ts";
 import { PackageMaster } from "./packageMaster.ts";
+import { WorkspaceWorkerPool, resolveWorkerScript } from "./workerPool.ts";
 import { writeGraphJson } from "./stream-output.ts";
 import type {
   AnalyzeProjectOptions,
@@ -1660,6 +1661,15 @@ export class CentralMaster {
       });
     });
 
+    // Packages analyzed one at a time can share their worker threads: one
+    // module-load for the whole run instead of one per package. Concurrent
+    // packages keep a pool each — a reconfigure message would swap config
+    // under a running batch.
+    const workspaceWorkerPool =
+      packageConcurrency === 1
+        ? new WorkspaceWorkerPool(fileWorkerThreads, resolveWorkerScript())
+        : undefined;
+
     try {
       // Consume one summary into the workspace DB. Every statement is
       // synchronous, so concurrent package callbacks cannot interleave inside
@@ -1819,6 +1829,7 @@ export class CentralMaster {
               cacheData: undefined,
               sqlite,
               threads: fileWorkerThreads,
+              workerPoolProvider: workspaceWorkerPool,
               onPhase: this.onPhase,
               // Per-package masters only skip the files Record here; the
               // merged document is streamed once, after the workspace fuse
@@ -2709,6 +2720,7 @@ export class CentralMaster {
       workspaceDb?.finishWorkspaceRun(runId, "failed");
       throw err;
     } finally {
+      await workspaceWorkerPool?.terminate();
       workspaceDb?.close();
     }
   }
