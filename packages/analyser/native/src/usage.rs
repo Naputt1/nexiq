@@ -1085,6 +1085,12 @@ impl<'a> Collector<'a> {
                 break;
             }
             let current_span = self.nodes.kind(current).span();
+            if let AstKind::ParenthesizedExpression(paren) = self.nodes.kind(parent) {
+                if paren.expression.span() == current_span {
+                    current = parent;
+                    continue;
+                }
+            }
             let is_object = match self.nodes.kind(parent) {
                 AstKind::StaticMemberExpression(member) => {
                     (optional || !member.optional) && member.object.span() == current_span
@@ -1498,9 +1504,10 @@ impl<'a> Collector<'a> {
         if target.id == render_owner.id {
             return;
         }
+        let display = self.display_label(tag, &target.id);
         let extras = vec![
             Extra::OptStr("hiddenIntermediate", target.hidden.map(str::to_string)),
-            Extra::Str("displayLabel", tag),
+            Extra::Str("displayLabel", &display),
         ];
         self.emit(
             "usage-render-call",
