@@ -496,6 +496,11 @@ impl<'a> Collector<'a> {
         if let Some(owner) = owner {
             if name == "props" || name == "state" {
                 let mut current = self.candidate_index(&owner.id).or(owner.parent);
+                if let Some(index) = current {
+                    if crate::vars::hidden_from_variable_tree(self.arena, index) {
+                        current = None;
+                    }
+                }
                 while let Some(index) = current {
                     if self.is_component(index) {
                         return Some(Target {
@@ -873,6 +878,30 @@ impl<'a> Collector<'a> {
         for node_id in node_ids {
             match self.nodes.kind(node_id) {
                 AstKind::IdentifierReference(_) => self.handle_identifier(node_id),
+                AstKind::TSQualifiedName(qualified) => {
+                    let right = &qualified.right;
+                    self.handle_type_qualified(node_id, right.name.as_str(), right.span);
+                }
+                AstKind::TSTypeAliasDeclaration(declaration) => {
+                    let name = declaration.id.name.as_str();
+                    self.handle_type_qualified(node_id, name, declaration.id.span);
+                }
+                AstKind::TSInterfaceDeclaration(declaration) => {
+                    let name = declaration.id.name.as_str();
+                    self.handle_type_qualified(node_id, name, declaration.id.span);
+                }
+                AstKind::TSMethodSignature(signature) => {
+                    if let PropertyKey::StaticIdentifier(key) = &signature.key {
+                        self.handle_type_qualified(node_id, key.name.as_str(), key.span);
+                    }
+                }
+                AstKind::TSPropertySignature(signature) => {
+                    if signature.computed {
+                        if let PropertyKey::StaticIdentifier(key) = &signature.key {
+                            self.handle_type_qualified(node_id, key.name.as_str(), key.span);
+                        }
+                    }
+                }
                 AstKind::BindingIdentifier(_) => self.handle_shorthand_binding(node_id),
                 AstKind::CallExpression(call) => self.handle_call(node_id, call),
                 AstKind::NewExpression(expression) => self.handle_new(node_id, expression),
@@ -933,6 +962,47 @@ impl<'a> Collector<'a> {
             &relation_owner,
             loc,
             &owner,
+            &extras,
+        );
+    }
+
+    /// Babel visits the right-hand IdentifierName of a TSQualifiedName
+    /// (`React.ReactNode`) as a referenced identifier; oxc represents it as a
+    /// plain IdentifierName, so replay the plain-read path for it.
+    fn handle_type_qualified(
+        &mut self,
+        node_id: oxc_syntax::node::NodeId,
+        name: &str,
+        span: oxc_span::Span,
+    ) {
+        let loc = self.loc(span.start);
+        let owner = self.get_owner(node_id, span);
+        let is_module_import = owner.is_none() && self.imports.contains_key(name);
+        if owner.is_none() && !is_module_import {
+            return;
+        }
+        let Some(target) = self.resolve_identifier_target(owner.as_ref(), name, loc) else {
+            return;
+        };
+        let effective = owner.clone().unwrap_or_else(|| self.module_owner());
+        if target.id == effective.id {
+            return;
+        }
+        if owner.is_none() && !target.id.starts_with("symbol:import:") {
+            return;
+        }
+        let relation_owner = self.relation_owner_id(&effective);
+        let display = self.display_label(name, &target.id);
+        let extras = vec![
+            Extra::OptStr("hiddenIntermediate", target.hidden.map(str::to_string)),
+            Extra::Str("displayLabel", &display),
+        ];
+        self.emit(
+            "usage-read",
+            &target.id,
+            &relation_owner,
+            loc,
+            &effective,
             &extras,
         );
     }
