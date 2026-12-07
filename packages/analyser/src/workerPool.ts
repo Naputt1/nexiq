@@ -1,13 +1,27 @@
 import { Worker } from "node:worker_threads";
 import { pathToFileURL } from "node:url";
 import { performance } from "node:perf_hooks";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 import { readMemoryBudget } from "./memory.ts";
 import type {
   AnalyzerWorkerMessage,
   AnalyzerWorkerRequest,
   AnalyzerWorkerResponse,
+  ConfigureWorkerRequest,
   WorkerSessionConfig,
 } from "./types.ts";
+
+/**
+ * The worker entry point next to the running module (`src` in tests, `dist`
+ * in a build). Shared by per-package pools and the workspace-level pool.
+ */
+export function resolveWorkerScript(): string {
+  const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
+  const script = fileURLToPath(new URL(`./worker${ext}`, import.meta.url));
+  const distWorker = script.replace("/src/", "/dist/").replace(".ts", ".js");
+  return fs.existsSync(distWorker) ? distWorker : script;
+}
 
 /**
  * A fixed-size pool of persistent worker threads.
@@ -61,6 +75,10 @@ export class WorkerPool {
     }
   >();
   private isTerminating = false;
+  private configureWaiters = new Map<
+    Worker,
+    { resolve: () => void; reject: (err: Error) => void }
+  >();
 
   constructor(
     private size: number,
@@ -158,6 +176,13 @@ export class WorkerPool {
       return;
     }
 
+    if (msg.type === "worker_configured") {
+      const waiter = this.configureWaiters.get(worker);
+      this.configureWaiters.delete(worker);
+      waiter?.resolve();
+      return;
+    }
+
     const task = this.currentTasks.get(worker);
     log(
       `[WorkerPool] Message received from Worker ${worker.threadId} (task: ${!!task})`,
@@ -197,6 +222,12 @@ export class WorkerPool {
     // Permanently remove — do NOT re-spawn
     this.workers.splice(workerIndex, 1);
     this.currentTasks.delete(worker);
+
+    const configureWaiter = this.configureWaiters.get(worker);
+    this.configureWaiters.delete(worker);
+    configureWaiter?.reject(
+      err instanceof Error ? err : new Error(String(err)),
+    );
 
     // Reject the in-flight task so its Promise settles
     if (task) {
@@ -298,6 +329,31 @@ export class WorkerPool {
     }
   }
 
+  /**
+   * Point the pool's workers at another package's inputs.
+   *
+   * Only valid between packages: callers must have drained every task first.
+   * Each worker swaps its session config synchronously between batches and
+   * acknowledges, so a task posted afterwards can never see mixed config.
+   */
+  public async configure(sessionConfig: WorkerSessionConfig): Promise<void> {
+    if (this.workers.length === 0) {
+      throw new Error("WorkerPool exhausted: all workers have crashed");
+    }
+    await Promise.all(
+      this.workers.map(
+        (workerInfo) =>
+          new Promise<void>((resolve, reject) => {
+            this.configureWaiters.set(workerInfo.worker, { resolve, reject });
+            workerInfo.worker.postMessage({
+              type: "configure",
+              sessionConfig,
+            } satisfies ConfigureWorkerRequest);
+          }),
+      ),
+    );
+  }
+
   public async terminate() {
     this.isTerminating = true;
     for (const queued of this.taskQueue.splice(0)) {
@@ -313,7 +369,51 @@ export class WorkerPool {
       task.reject(new Error("WorkerPool terminated"));
     }
     this.currentTasks.clear();
+    for (const waiter of this.configureWaiters.values()) {
+      waiter.reject(new Error("WorkerPool terminated"));
+    }
+    this.configureWaiters.clear();
     await Promise.all(this.workers.map((w) => w.worker.terminate()));
     this.workers = [];
+  }
+}
+
+/**
+ * One worker pool for a whole sequential workspace run.
+ *
+ * Packages analyzed one at a time can share the same threads: the first
+ * package's config is passed as workerData at spawn, and every later package
+ * reconfigures the existing workers instead of paying another module load
+ * (~0.25s wall, ~1s CPU on the large fixture). Concurrent packages cannot
+ * share a pool — a configure message would swap config under a running batch —
+ * so they keep one pool each.
+ */
+export class WorkspaceWorkerPool {
+  private pool: WorkerPool | undefined;
+
+  constructor(
+    private size: number,
+    private workerScript: string,
+  ) {}
+
+  /**
+   * Get the workspace pool, configured for this package. `reused` is false for
+   * the package that paid the spawn/startup cost.
+   */
+  public async acquire(
+    sessionConfig: WorkerSessionConfig,
+  ): Promise<{ pool: WorkerPool; reused: boolean }> {
+    if (!this.pool) {
+      this.pool = new WorkerPool(this.size, this.workerScript, sessionConfig);
+      return { pool: this.pool, reused: false };
+    }
+    await this.pool.configure(sessionConfig);
+    return { pool: this.pool, reused: true };
+  }
+
+  public async terminate(): Promise<void> {
+    const pool = this.pool;
+    this.pool = undefined;
+    await pool?.terminate();
   }
 }

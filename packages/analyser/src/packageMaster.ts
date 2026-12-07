@@ -13,7 +13,7 @@ import { ComponentDB } from "./db/componentDB.ts";
 import { TsConfigManager } from "./tsconfig.ts";
 import type { PackageJson as PackageJsonStore } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
-import { WorkerPool } from "./workerPool.ts";
+import { WorkerPool, WorkspaceWorkerPool, resolveWorkerScript } from "./workerPool.ts";
 import { writeGraphJson } from "./stream-output.ts";
 import { maybeGc, readMemoryBudget } from "./memory.ts";
 import { parseCode } from "./analyzer/utils.ts";
@@ -34,6 +34,7 @@ import type {
   WorkspaceExternalImport,
   WorkspacePackageDependency,
   WorkspacePackageExport,
+  WorkerSessionConfig,
 } from "./types.ts";
 import { resolvePath } from "./utils/path.ts";
 
@@ -251,6 +252,12 @@ export interface PackageMasterOptions {
   outFile?: string | undefined;
   /** Pretty-print the streamed document (graphOutput: "file" only). */
   pretty?: boolean | undefined;
+  /**
+   * Workspace-level pool shared by sequentially analyzed packages. When set,
+   * the master reuses these workers instead of spawning (and terminating) its
+   * own per-package pool.
+   */
+  workerPoolProvider?: WorkspaceWorkerPool | undefined;
 }
 
 export class PackageMaster {
@@ -266,6 +273,7 @@ export class PackageMaster {
   private readonly graphOutput: GraphOutputMode | undefined;
   private readonly outFile: string | undefined;
   private readonly pretty: boolean;
+  private readonly workerPoolProvider: WorkspaceWorkerPool | undefined;
   private mainReconstructMs = 0;
   private sqliteWriteMs = 0;
   // Buffer per-file resolve tasks so they can be flushed in package file order,
@@ -292,6 +300,7 @@ export class PackageMaster {
     this.graphOutput = options.graphOutput;
     this.outFile = options.outFile;
     this.pretty = options.pretty === true;
+    this.workerPoolProvider = options.workerPoolProvider;
     this.threads =
       options.threads ??
       (process.env.VITEST || process.env.SNAPSHOT
@@ -789,22 +798,9 @@ export class PackageMaster {
 
     await withPhaseAsync(this.onPhase, "analyze", async () => {
       if (this.shouldUseWorkerPool(filesToAnalyze.length)) {
-      const ext = import.meta.url.endsWith(".ts") ? ".ts" : ".js";
-      let workerScript = fileURLToPath(
-        new URL(`./worker${ext}`, import.meta.url),
-      );
-
-      const distWorker = workerScript
-        .replace("/src/", "/dist/")
-        .replace(".ts", ".js");
-      if (fs.existsSync(distWorker)) {
-        workerScript = distWorker;
-      }
-
-      workerPool = new WorkerPool(
-        this.getWorkerCount(filesToAnalyze.length),
-        workerScript,
-        {
+        const workerScript = resolveWorkerScript();
+        const workerCount = this.getWorkerCount(filesToAnalyze.length);
+        const sessionConfig: WorkerSessionConfig = {
           srcDir: this.srcDir,
           viteAliases: this.viteAliases,
           packageJsonData: this.packageJson.rawData,
@@ -812,19 +808,29 @@ export class PackageMaster {
           tsConfigMap: this.tsConfigManager.toJSON(),
           tsConfigBaseUrl: this.tsConfigBaseUrl,
           knownFilePaths: [...this.knownFilePaths],
-        },
-      );
-      const batchSize = this.getBatchSize(
-        filesToAnalyze.length,
-        this.getWorkerCount(filesToAnalyze.length),
-      );
-      const batches: string[][] = [];
-      for (let index = 0; index < filesToAnalyze.length; index += batchSize) {
-        batches.push(filesToAnalyze.slice(index, index + batchSize));
-      }
+        };
+        let reusedPool = false;
+        if (this.workerPoolProvider) {
+          const acquired = await this.workerPoolProvider.acquire(sessionConfig);
+          workerPool = acquired.pool;
+          reusedPool = acquired.reused;
+        } else {
+          workerPool = new WorkerPool(workerCount, workerScript, sessionConfig);
+        }
+        const batchSize = this.getBatchSize(
+          filesToAnalyze.length,
+          workerCount,
+        );
+        const batches: string[][] = [];
+        for (
+          let index = 0;
+          index < filesToAnalyze.length;
+          index += batchSize
+        ) {
+          batches.push(filesToAnalyze.slice(index, index + batchSize));
+        }
 
-      await Promise.all(
-        batches.map(async (batch) => {
+        const pending = batches.map(async (batch) => {
           for (const filePath of batch) {
             this.markFileStatus(filePath, "running");
           }
@@ -899,13 +905,20 @@ export class PackageMaster {
               this.markFileStatus(filePath, "worker_crashed");
             }
           }
-        }),
-      );
+        });
+      await Promise.all(pending);
 
       const startupMs = workerPool.getStartupMs();
       workerStartupWall = startupMs.wall;
       workerStartupTotal = startupMs.total;
-      await workerPool!.terminate();
+      if (reusedPool) {
+        // Startup latency belongs to the package that spawned the pool.
+        workerStartupWall = 0;
+        workerStartupTotal = 0;
+      }
+      if (!this.workerPoolProvider) {
+        await workerPool.terminate();
+      }
     } else {
       for (const filePath of filesToAnalyze) {
         this.markFileStatus(filePath, "running");

@@ -19,10 +19,10 @@ import { PackageJson } from "./db/packageJson.ts";
 import { createUsageCollector } from "./analyzer/usageCollector.ts";
 import type {
   AnalyzerWorkerMessage,
-  AnalyzerWorkerRequest,
   AnalyzerWorkerResponse,
   FileTaskMessage,
   FileTaskSuccessMessage,
+  WorkerPoolRequest,
   WorkerSessionConfig,
 } from "./types.ts";
 import type { ComponentFile, ComponentFileVar } from "@nexiq/shared";
@@ -32,8 +32,9 @@ import { maybeGc } from "./memory.ts";
 import { buildVisitors } from "./analyzer/visitors.ts";
 import { classifyFile } from "./analyzer/fileKind.ts";
 
-const sessionConfig = (workerData || {}) as WorkerSessionConfig;
-const knownFilePaths = new Set(sessionConfig.knownFilePaths ?? []);
+/** Set by workerData at spawn and replaceable by a `configure` message. */
+let sessionConfig = (workerData || {}) as WorkerSessionConfig;
+let knownFilePaths = new Set(sessionConfig.knownFilePaths ?? []);
 const gcState = { n: 0 };
 
 // Signal that the module graph (babel parser, analyser visitors) has finished
@@ -124,7 +125,20 @@ function analyzeFileInBatch(
 }
 
 if (parentPort) {
-  parentPort.on("message", async (request: AnalyzerWorkerRequest) => {
+  parentPort.on("message", async (request: WorkerPoolRequest) => {
+    // A workspace-level pool reuses these workers across packages: re-point
+    // the session at the next package's srcDir/aliases/tsconfig instead of
+    // paying another module load. Config only changes between batches, so no
+    // in-flight task can observe a half-applied switch.
+    if (request.type === "configure") {
+      sessionConfig = request.sessionConfig;
+      knownFilePaths = new Set(sessionConfig.knownFilePaths ?? []);
+      parentPort!.postMessage({
+        type: "worker_configured",
+      } satisfies AnalyzerWorkerMessage);
+      return;
+    }
+
     const results: FileTaskMessage[] = [];
     let workerCpuMs = 0;
     let workerReadMs = 0;
