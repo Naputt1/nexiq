@@ -76,8 +76,6 @@ export default function MemberExpression(
     if (!loc) return;
 
     const component = file.getReactFunctionFromLoc(loc);
-    if (fileName.includes('system_role_users.tsx') && loc.line >= 80 && loc.line <= 84) {
-    }
     if (!component) return;
 
     const chain = getMemberChain(init);

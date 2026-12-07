@@ -683,7 +683,6 @@ pub(crate) fn extract_variable_model(
                 .map(|first| first.is_lowercase())
                 .unwrap_or(false);
             if lowercase_path {
-                if id == "ef8fce7cafd5fa9c" { eprintln!("DBGLOOP final {}", src); }
                 jsx_src.insert(id, src);
             }
         }
