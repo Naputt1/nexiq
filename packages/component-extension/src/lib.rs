@@ -387,8 +387,29 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         .filter_map(|s| s.entity_id.clone().map(|eid| (eid, s.id.clone())))
         .collect();
 
+    // Direct id indexes for the hot joins below. The vectors stay the source of
+    // truth; these maps only replace repeated linear `.iter().find()` scans.
+    let entity_by_id: HashMap<&str, &EntityRow> =
+        entities.iter().map(|e| (e.id.as_str(), e)).collect();
+    let scope_by_id: HashMap<&str, &ScopeRow> =
+        scopes.iter().map(|s| (s.id.as_str(), s)).collect();
+    let scope_by_entity: HashMap<&str, &ScopeRow> =
+        scopes.iter().fold(HashMap::new(), |mut map, scope| {
+            if let Some(entity_id) = scope.entity_id.as_deref() {
+                // Keep the first scope per entity, matching the old `.find()`.
+                map.entry(entity_id).or_insert(scope);
+            }
+            map
+        });
+    let symbol_by_entity: HashMap<&str, &SymbolRow> =
+        symbols.iter().fold(HashMap::new(), |mut map, symbol| {
+            // Keep the first symbol per entity, matching the old `.find()`.
+            map.entry(symbol.entity_id.as_str()).or_insert(symbol);
+            map
+        });
+
     for sym in &symbols {
-        if let Some(entity) = entities.iter().find(|e| e.id == sym.entity_id) {
+        if let Some(entity) = entity_by_id.get(sym.entity_id.as_str()).copied() {
             if entity.kind == "import" {
                 if let Some(dj) = &entity.data_json {
                     if let Ok(dj_json) = serde_json::from_str::<serde_json::Value>(dj) {
@@ -402,22 +423,23 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
 
                             // If not found and source is a package-relative path (starts with /), try to resolve it to root-relative
                             if target_sym_id.is_none() && source_path.starts_with('/') {
-                                if let Some(scope) = scopes.iter().find(|s| s.id == sym.scope_id) {
-                                    if let Some(file_info) = file_info_map.get(&scope.file_id) {
-                                        if let Some(pkg_path) = &file_info.project_path {
-                                            let pkg_rel = pkg_path
-                                                .trim_start_matches('/')
-                                                .trim_end_matches('/');
-                                            if !pkg_rel.is_empty() {
-                                                let resolved_path = format!(
-                                                    "/{}/{}",
-                                                    pkg_rel,
-                                                    source_path.trim_start_matches('/')
-                                                );
-                                                target_sym_id = export_map
-                                                    .get(&resolved_path)
-                                                    .and_then(|m| m.get(imported_name));
-                                            }
+                                if let Some(file_info) = scope_by_id
+                                    .get(sym.scope_id.as_str())
+                                    .and_then(|scope| file_info_map.get(&scope.file_id))
+                                {
+                                    if let Some(pkg_path) = &file_info.project_path {
+                                        let pkg_rel = pkg_path
+                                            .trim_start_matches('/')
+                                            .trim_end_matches('/');
+                                        if !pkg_rel.is_empty() {
+                                            let resolved_path = format!(
+                                                "/{}/{}",
+                                                pkg_rel,
+                                                source_path.trim_start_matches('/')
+                                            );
+                                            target_sym_id = export_map
+                                                .get(&resolved_path)
+                                                .and_then(|m| m.get(imported_name));
                                         }
                                     }
                                 }
@@ -434,8 +456,6 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     }
 
     // --- Pre-processing: Effect Scopes ---
-    let scope_file_map: HashMap<String, i32> =
-        scopes.iter().map(|s| (s.id.clone(), s.file_id)).collect();
     let mut effect_scopes: Vec<(String, i32, i32, i32, i32, i32)> = Vec::new();
     for entity in &entities {
         let prefix = if entity.id.starts_with("workspace:") {
@@ -460,8 +480,10 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                             let end_col = scope["end"]["column"].as_i64().unwrap_or(0) as i32;
 
                             let eff_id = format!("{}{}", prefix, eff_id_raw);
-                            let file_id =
-                                scope_file_map.get(&entity.scope_id).cloned().unwrap_or(0);
+                            let file_id = scope_by_id
+                                .get(entity.scope_id.as_str())
+                                .map(|scope| scope.file_id)
+                                .unwrap_or(0);
                             effect_scopes
                                 .push((eff_id, file_id, start_line, start_col, end_line, end_col));
                         }
@@ -495,8 +517,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     >| {
         let s0 = redirection_map
             .get(source)
-            .unwrap_or(&source.to_string())
-            .clone();
+            .cloned()
+            .unwrap_or_else(|| source.to_string());
         let s = if added_combos.contains(&s0) {
             s0.clone()
         } else {
@@ -504,8 +526,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         };
         let t0 = redirection_map
             .get(target)
-            .unwrap_or(&target.to_string())
-            .clone();
+            .cloned()
+            .unwrap_or_else(|| target.to_string());
         let t = scope_redirect.get(&t0).unwrap_or(&t0).clone();
 
         let (s, t) = if s == t {
@@ -682,11 +704,10 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         if symbol.name.starts_with("jsx@") {
             continue;
         }
-        let entity = entities.iter().find(|e| e.id == symbol.entity_id);
-        if entity.is_none() || entity.unwrap().kind == "import" {
-            continue;
-        }
-        let entity = entity.unwrap();
+        let entity = match entity_by_id.get(symbol.entity_id.as_str()).copied() {
+            Some(entity) if entity.kind != "import" => entity,
+            _ => continue,
+        };
 
         // Skip state entity-level names and setters — only show the state value (index 0)
         // Redirect edges from skipped state symbols to the value symbol
@@ -712,11 +733,9 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             state_value_map.insert(entity.id.clone(), symbol.id.clone());
         }
 
-        let scope = scopes.iter().find(|s| s.id == symbol.scope_id);
+        let scope = scope_by_id.get(symbol.scope_id.as_str()).copied();
         let file_info = scope.and_then(|s| file_info_map.get(&s.file_id));
-        let block_scope = scopes
-            .iter()
-            .find(|s| s.entity_id == Some(entity.id.clone()));
+        let block_scope = scope_by_entity.get(entity.id.as_str()).copied();
 
         let mut pc_id = if let Some(bs) = block_scope {
             // Update existing scope combo
@@ -1142,9 +1161,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                         let col = eff_val["loc"]["column"].as_i64().unwrap_or(0) as i32;
 
                         // Use block scope of the parent component/hook as combo_id
-                        let combo_id = scopes
-                            .iter()
-                            .find(|s| s.entity_id == Some(entity.id.clone()))
+                        let combo_id = scope_by_entity
+                            .get(entity.id.as_str())
                             .map(|s| s.id.clone())
                             .unwrap_or_else(|| entity.scope_id.clone());
 
@@ -1164,8 +1182,9 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                             .unwrap();
                         added_combos.insert(eff_id.clone());
 
-                        let scope = scopes.iter().find(|s| s.id == entity.scope_id);
-                        let file_info = scope.and_then(|s| file_info_map.get(&s.file_id));
+                        let file_info = scope_by_id
+                            .get(entity.scope_id.as_str())
+                            .and_then(|scope| file_info_map.get(&scope.file_id));
 
                         ins_detail
                             .execute(params![
@@ -1202,7 +1221,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 // reactDeps on hook result (useMemo / useCallback)
                 if let Some(deps) = dj_json["reactDeps"].as_array() {
                     // Find the symbol associated with this entity
-                    if let Some(sym) = symbols.iter().find(|s| s.entity_id == entity.id) {
+                    if let Some(sym) = symbol_by_entity.get(entity.id.as_str()).copied() {
                         for dep in deps {
                             if let Some(dep_id_raw) = dep["id"].as_str() {
                                 let dep_id = format!("{}{}", prefix, dep_id_raw);
