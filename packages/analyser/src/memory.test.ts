@@ -8,7 +8,12 @@ vi.mock("node:os", () => ({
   },
 }));
 
-import { readMemoryBudget, planWorkers } from "./memory.ts";
+import {
+  computeWorkerHeapMB,
+  planWorkers,
+  readMemoryBudget,
+  readWorkerHeapMB,
+} from "./memory.ts";
 
 const GB = 1024 * 1024 * 1024;
 const ENV_KEYS = [
@@ -60,7 +65,7 @@ describe("readMemoryBudget", () => {
     const budget = readMemoryBudget();
 
     expect(budget.parentHeapMB).toBe(1024);
-    expect(budget.workerHeapMB).toBe(384);
+    expect(budget.workerHeapMB).toBe(256);
   });
 
   it("caps defaults for a 32 GB machine", () => {
@@ -77,13 +82,13 @@ describe("readMemoryBudget", () => {
     machine(4, 4);
     const small = readMemoryBudget();
     expect(small.parentHeapMB).toBe(512);
-    expect(small.workerHeapMB).toBe(192);
+    expect(small.workerHeapMB).toBe(256);
 
     machine(2, 2);
     const tiny = readMemoryBudget();
     expect(tiny.totalWorkers).toBe(2);
     expect(tiny.parentHeapMB).toBe(512);
-    expect(tiny.workerHeapMB).toBe(192);
+    expect(tiny.workerHeapMB).toBe(256);
   });
 
   it("lets environment overrides win over defaults", () => {
@@ -100,6 +105,49 @@ describe("readMemoryBudget", () => {
       workerHeapMB: 200,
       gcInterval: 0,
     });
+  });
+});
+
+describe("worker heap budget", () => {
+  beforeEach(() => {
+    vi.unstubAllEnvs();
+    for (const key of ENV_KEYS) {
+      delete process.env[key];
+    }
+    machine(8, 8);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("splits the parent budget across the pool", () => {
+    // The issue #157 repro: 2048 MB parent budget, 4 threads → 512 MB each,
+    // instead of the old 192 MB floor that OOMed on a 4.9k-file package.
+    expect(computeWorkerHeapMB(2048, 4)).toBe(512);
+    expect(computeWorkerHeapMB(1024, 4)).toBe(256);
+    // Floor: tiny budgets still give each isolate a usable old space.
+    expect(computeWorkerHeapMB(512, 4)).toBe(256);
+    // Ceiling: one thread never reserves more than 2048 MB.
+    expect(computeWorkerHeapMB(8192, 1)).toBe(2048);
+    // Guard the divisor itself.
+    expect(computeWorkerHeapMB(1024, 0)).toBe(1024);
+  });
+
+  it("lets an explicit heap override win", () => {
+    expect(computeWorkerHeapMB(2048, 4, 300)).toBe(300);
+    expect(computeWorkerHeapMB(512, 4, 2048)).toBe(2048);
+  });
+
+  it("reads the env override per call and scales the default by pool size", () => {
+    expect(readWorkerHeapMB(4)).toBe(256);
+
+    vi.stubEnv("NEXIQ_ANALYSIS_HEAP_MB", "2048");
+    expect(readWorkerHeapMB(4)).toBe(512);
+    expect(readWorkerHeapMB(2)).toBe(1024);
+
+    vi.stubEnv("NEXIQ_WORKER_HEAP_MB", "777");
+    expect(readWorkerHeapMB(8)).toBe(777);
   });
 });
 

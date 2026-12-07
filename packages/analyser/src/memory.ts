@@ -9,9 +9,52 @@ export interface MemoryBudget {
 }
 
 const DEFAULT_GC_INTERVAL = 128;
+/** Floor per worker: one large generated file must fit in a worker isolate. */
+const MIN_WORKER_HEAP_MB = 256;
+/** Ceiling per worker; a package that needs more should use fewer threads. */
+const MAX_WORKER_HEAP_MB = 2048;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Old-generation heap for one worker thread.
+ *
+ * Worker threads do not share the parent's old space, so the same analysis
+ * budget the serial/fork path gets (`NEXIQ_ANALYSIS_HEAP_MB`, `parentHeapMB`)
+ * has to be split across them. Dividing that budget by the pool size keeps one
+ * deterministic number for both paths; the old fixed clamp(totalMB/32, 192,
+ * 384) ignored package size and OOMed on multi-thousand-file packages at the
+ * 192 MB floor (issue #157). An explicit `NEXIQ_WORKER_HEAP_MB` always wins.
+ */
+export function computeWorkerHeapMB(
+  parentHeapMB: number,
+  threadCount: number,
+  explicitHeapMB?: number | undefined,
+): number {
+  if (explicitHeapMB !== undefined) {
+    return explicitHeapMB;
+  }
+  return clamp(
+    Math.round(parentHeapMB / Math.max(1, threadCount)),
+    MIN_WORKER_HEAP_MB,
+    MAX_WORKER_HEAP_MB,
+  );
+}
+
+/**
+ * Per-worker heap for a live pool, honouring the explicit env override. Reads
+ * the environment per call so a pool created after a test/runtime override
+ * sees it.
+ */
+export function readWorkerHeapMB(threadCount: number): number {
+  const budget = readMemoryBudget();
+  return computeWorkerHeapMB(
+    budget.parentHeapMB,
+    threadCount,
+    readPositiveEnvInt("NEXIQ_WORKER_HEAP_MB"),
+  );
 }
 
 function readPositiveEnvInt(name: string): number | undefined {
@@ -44,9 +87,11 @@ export function readMemoryBudget(): MemoryBudget {
   const parentHeapMB =
     readPositiveEnvInt("NEXIQ_ANALYSIS_HEAP_MB") ??
     clamp(Math.round(totalMB / 16), 512, 1536);
-  const workerHeapMB =
-    readPositiveEnvInt("NEXIQ_WORKER_HEAP_MB") ??
-    clamp(Math.round(totalMB / 32), 192, 384);
+  const workerHeapMB = computeWorkerHeapMB(
+    parentHeapMB,
+    totalWorkers,
+    readPositiveEnvInt("NEXIQ_WORKER_HEAP_MB"),
+  );
   const gcInterval = readPositiveEnvInt("NEXIQ_GC_INTERVAL") ?? DEFAULT_GC_INTERVAL;
 
   return {

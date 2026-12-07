@@ -236,6 +236,11 @@ export interface FileBatchResultMessage {
   workerExtractMs?: number;
   workerTraverseMainMs?: number;
   workerUsageMs?: number;
+  /**
+   * Set when the pool died and analyzed these files serially in the parent
+   * instead. The batch results are empty; the parent already merged the files.
+   */
+  serialFallback?: boolean | undefined;
 }
 
 export interface WorkerReadyMessage {
