@@ -173,6 +173,8 @@ benchmarks/cli/src/components/
 
 .turbo
 index.*.node
+packages/analyser/native/target/
+packages/analyser/native/*.node
 *.zip
 test-*.sqlite
 .opencode/

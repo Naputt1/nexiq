@@ -23,6 +23,9 @@
     "snapshot": "pnpm build && echo 'Build complete' && tsx src/snapshot.ts",
     "golden:dump": "tsx scripts/golden/dump.ts",
     "golden:diff": "tsx scripts/golden/diff.ts",
+    "native:build": "node scripts/native/build.mjs",
+    "native:facts": "tsx scripts/native/facts.ts",
+    "native:gate": "tsx scripts/native/gate.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
