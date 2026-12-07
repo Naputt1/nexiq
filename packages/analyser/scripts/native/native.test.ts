@@ -175,6 +175,152 @@ describe.skipIf(!available)("native analyser facts", () => {
   });
 });
 
+
+describe.skipIf(!available)("native analyser variables", () => {
+  const varsOf = (source: string) =>
+    extractFileFacts(source, "/a.tsx").vars.map((variable) => ({
+      loc: `${variable.loc.line}:${variable.loc.column}`,
+      kind: variable.kind,
+      type: variable.type,
+      nameType: variable.nameType,
+      name: variable.name,
+      declarationKind: variable.declarationKind,
+    }));
+
+  it("emits a declarator entry and a separate element entry for JSX initializers", () => {
+    // The Babel analyser never reuses the declarator variable for the element:
+    // its JSX branch falls through to the data branch, which overwrites the
+    // variable's runtime type, so the JSX visitor creates `jsx@line:column`.
+    expect(varsOf("const title = (<span />);")).toEqual([
+      {
+        loc: "1:6",
+        kind: "normal",
+        type: "jsx",
+        nameType: "identifier",
+        name: "title",
+        declarationKind: "const",
+      },
+      {
+        loc: "1:15",
+        kind: "normal",
+        type: "jsx",
+        nameType: "identifier",
+        name: "jsx@1:15",
+        declarationKind: null,
+      },
+    ]);
+
+    expect(
+      varsOf("const el = (<div><b /></div>);").map((v) => [v.loc, v.name]),
+    ).toEqual([
+      ["1:6", "el"],
+      ["1:12", "jsx@1:12"],
+      ["1:17", "jsx@1:17"],
+    ]);
+  });
+
+  it("classifies top-level components, hooks and classes", () => {
+    const component = varsOf(
+      'import React from "react";\nexport function App() {\n  return <div><span /></div>;\n}',
+    );
+    expect(component).toEqual([
+      {
+        loc: "2:16",
+        kind: "component",
+        type: "function",
+        nameType: "identifier",
+        name: "App",
+        declarationKind: null,
+      },
+    ]);
+    expect(
+      extractFileFacts(
+        'import React from "react";\nexport function App() {\n  return <div><span /></div>;\n}',
+        "/a.tsx",
+      ).vars[0]?.childCount,
+    ).toBe(2);
+
+    expect(varsOf("export function useThing() { return 1; }")).toEqual([
+      {
+        loc: "1:16",
+        kind: "hook",
+        type: "function",
+        nameType: "identifier",
+        name: "useThing",
+        declarationKind: null,
+      },
+    ]);
+
+    const klass = varsOf(
+      'import React from "react";\nclass K {\n  render() { return <div />; }\n}',
+    );
+    expect(klass).toEqual([
+      {
+        loc: "2:6",
+        kind: "component",
+        type: "class",
+        nameType: "identifier",
+        name: "K",
+        declarationKind: null,
+      },
+    ]);
+    expect(
+      extractFileFacts(
+        'import React from "react";\nclass K {\n  render() { return <div />; }\n}',
+        "/a.tsx",
+      ).vars[0]?.childCount,
+    ).toBe(1);
+  });
+
+  it("names inline state updater callbacks after their setter", () => {
+    const vars = varsOf(
+      'import { useState } from "react";\nconst [x, setX] = useState(0);\nsetX((v) => v + 1);',
+    );
+    expect(vars.find((v) => v.name === "setXUpdater")).toMatchObject({
+      loc: "3:5",
+      kind: "normal",
+      type: "function",
+      declarationKind: "const",
+    });
+  });
+
+  it("uses pattern display names for object and array declarators", () => {
+    expect(varsOf("const { a, b: c } = obj;\nconst [d, ...rest] = arr;")).toEqual([
+      {
+        loc: "1:6",
+        kind: "normal",
+        type: "data",
+        nameType: "object",
+        name: "{\n  a,\n  b: c\n}",
+        declarationKind: "const",
+      },
+      {
+        loc: "2:6",
+        kind: "normal",
+        type: "data",
+        nameType: "array",
+        name: "[d, ...rest]",
+        declarationKind: "const",
+      },
+    ]);
+  });
+
+  it("emits enum members, namespaces and declare-function entries", () => {
+    expect(
+      varsOf("declare function f(): void;\nenum E { A, B }\nnamespace N { export const x = 1; }").map(
+        (v) => [v.loc, v.kind, v.type, v.name, v.declarationKind],
+      ),
+    ).toEqual([
+      ["1:17", "normal", "function", "f", "const"],
+      ["2:5", "normal", "data", "E", "const"],
+      ["2:9", "normal", "data", "A", "const"],
+      ["2:12", "normal", "data", "B", "const"],
+      ["3:10", "normal", "data", "N", "const"],
+      ["3:27", "normal", "data", "x", "const"],
+    ]);
+  });
+});
+
 if (!available) {
   describe("native analyser facts", () => {
     it.skip("skipped: run `pnpm --filter @nexiq/analyser native:build`", () => {});

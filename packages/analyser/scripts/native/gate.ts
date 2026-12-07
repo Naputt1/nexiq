@@ -488,7 +488,10 @@ function printGroup(label: string, group: GroupStats): void {
 }
 
 function main() {
-  const argv = minimist(process.argv.slice(2), {
+  const rawArgs = process.argv.slice(2);
+  // pnpm forwards a literal `--` between the script and its flags; minimist
+  // treats it as end-of-options and would drop every flag.
+  const argv = minimist(rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs, {
     string: ["dump", "root", "persist", "only"],
     boolean: ["help"],
     alias: { h: "help" },

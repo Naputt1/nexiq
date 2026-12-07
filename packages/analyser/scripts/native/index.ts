@@ -82,6 +82,21 @@ export type NativeDiagnostic = {
   loc: NativeLoc;
 };
 
+export type NativeVar = {
+  /** `normal` | `component` | `hook` | `class`. */
+  kind: string;
+  /** `identifier` | `object` | `array`. */
+  nameType: string;
+  /** Display name, including `anonymous@line:column` / `jsx@line:column`. */
+  name: string;
+  /** `function` | `data` | `jsx` | `class`. */
+  type: string;
+  loc: NativeLoc;
+  /** Direct children the native walk can derive (M3b/M4 may add more). */
+  childCount: number;
+  declarationKind: string | null;
+};
+
 export type FileFacts = {
   path: string;
   imports: NativeImport[];
@@ -90,6 +105,7 @@ export type FileFacts = {
   declarations: NativeDeclaration[];
   flags: NativeFlags;
   diagnostics: NativeDiagnostic[];
+  vars: NativeVar[];
 };
 
 type Addon = {
@@ -144,6 +160,9 @@ export function extractFileFacts(source: string, filePath: string): FileFacts {
     for (const specifier of statement.specifiers) {
       specifier.importedName ??= null;
     }
+  }
+  for (const variable of facts.vars) {
+    variable.declarationKind ??= null;
   }
   return facts;
 }
