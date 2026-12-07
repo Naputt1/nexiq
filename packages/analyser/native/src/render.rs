@@ -1213,12 +1213,11 @@ impl<'a> Sim<'a> {
                     self.jsx_src_usage.insert(jsx, crate::hash::id(&[tag]));
                 }
                 let first = tag.chars().next().unwrap_or('a');
-                if !allow_fallback
-                    && (is_dependency
-                        || first.is_lowercase()
-                        || tag == "Fragment"
-                        || kind == "loop")
-                {
+                let _ = first;
+                if !allow_fallback {
+                    // During traversal the JS analyser already has this srcId
+                    // on the JSX variable when comAddRender resolved it. Only
+                    // deferred (replayed) renders get it after usage collection.
                     self.jsx_src_usage.insert(jsx, src_id.clone());
                 }
             }

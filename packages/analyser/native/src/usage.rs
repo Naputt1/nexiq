@@ -51,6 +51,7 @@ struct Collector<'a> {
     ts_types: HashMap<String, String>,
     seen: HashSet<String>,
     prop_seen: HashSet<(String, String, u32, u32)>,
+    usage_props: HashMap<usize, HashSet<String>>,
     relations: Vec<RelationFact>,
 }
 
@@ -94,6 +95,7 @@ pub(crate) fn collect_usage(
         ts_types,
         seen: HashSet::new(),
         prop_seen: HashSet::new(),
+        usage_props: HashMap::new(),
         relations: Vec::new(),
     };
     collector.prop_pass();
@@ -645,6 +647,13 @@ impl<'a> Collector<'a> {
         }
     }
 
+    fn mark_usage_prop(&mut self, component: usize, name: &str) {
+        self.usage_props
+            .entry(component)
+            .or_default()
+            .insert(name.to_string());
+    }
+
     fn member_prop(&mut self, chain: &Option<Chain<'a>>, loc: LocFact) {
         let Some(chain) = chain else {
             return;
@@ -657,6 +666,7 @@ impl<'a> Collector<'a> {
         }
         let prop_name = self.prop_name(component);
         if let Some((prop, access_path)) = props_access(chain, prop_name.as_deref()) {
+            self.mark_usage_prop(component, &prop);
             self.emit_prop(
                 component,
                 &prop,
@@ -670,11 +680,16 @@ impl<'a> Collector<'a> {
         let Expression::Identifier(base) = chain.base else {
             return;
         };
-        if !self
-            .component_props(component)
-            .iter()
-            .any(|name| name == base.name.as_str())
-        {
+        let known = if self.arena.candidates[component].type_ == "function" {
+            self.component_props(component)
+                .iter()
+                .any(|name| name == base.name.as_str())
+        } else {
+            self.usage_props
+                .get(&component)
+                .is_some_and(|names| names.contains(base.name.as_str()))
+        };
+        if !known {
             return;
         }
         let mut access_path = vec![base.name.to_string()];
@@ -722,6 +737,7 @@ impl<'a> Collector<'a> {
         }
         for (name, prop_loc) in accessed_props(object, self.lines) {
             let loc = prop_loc.unwrap_or(loc);
+            self.mark_usage_prop(component, &name);
             self.emit_prop(component, &name, loc, &[name.clone()], None, &name);
         }
     }
@@ -760,6 +776,7 @@ impl<'a> Collector<'a> {
                 AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
                     let name = property.binding.name.to_string();
                     let loc = self.loc(property.binding.span.start);
+                    self.mark_usage_prop(component, &name);
                     self.emit_prop(component, &name, loc, &[name.clone()], None, &name);
                 }
                 AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
@@ -767,6 +784,7 @@ impl<'a> Collector<'a> {
                         continue;
                     };
                     let loc = self.loc(property.name.span().start);
+                    self.mark_usage_prop(component, &name);
                     self.emit_prop(component, &name, loc, &[name.clone()], None, &name);
                 }
             }

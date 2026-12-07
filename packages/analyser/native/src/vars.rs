@@ -686,6 +686,7 @@ pub(crate) fn extract_variable_model(
             }
         }
     }
+    collect_emitted_jsx_src(&vars, path, &mut jsx_src);
     let relations = crate::usage::collect_usage(
         path,
         lines,
@@ -702,6 +703,27 @@ pub(crate) fn extract_variable_model(
         block_scopes,
         blocked_vars,
         relations,
+    }
+}
+
+fn collect_emitted_jsx_src(vars: &[VarFact], path: &str, out: &mut HashMap<String, String>) {
+    for var in vars {
+        if var.type_ == "jsx" {
+            if let Some(src) = var.src_id.as_deref() {
+                let hex = src.len() == 16 && src.chars().all(|c| c.is_ascii_hexdigit());
+                let path_src = src.starts_with(&format!("{path}:"));
+                if !hex && !src.starts_with("unresolved:") {
+                    out.entry(var.id.clone()).or_insert_with(|| {
+                        if path_src || !src.contains(':') {
+                            src.to_string()
+                        } else {
+                            var.id.clone()
+                        }
+                    });
+                }
+            }
+        }
+        collect_emitted_jsx_src(&var.var, path, out);
     }
 }
 
