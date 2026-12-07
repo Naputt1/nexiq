@@ -249,6 +249,8 @@ export class SqliteDB extends BaseSqliteDB {
   private loadFileBlockedVarsStmt!: Database.Statement;
   private deleteFileBlockedVarsStmt!: Database.Statement;
   private loadUsageRelationsStmt!: Database.Statement;
+  private loadEntityRowsStmt!: Database.Statement;
+  private loadImportTypeRowsStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
 
   private initStatements() {
@@ -340,6 +342,16 @@ export class SqliteDB extends BaseSqliteDB {
        JOIN files f ON f.id = rel.file_id
        WHERE rel.file_id = ? AND rel.kind != 'import'
        ORDER BY rel.rowid`,
+    );
+    // Cached per-file entity queries. Preparing these inside the loader
+    // re-planned the same join on every rehydrated file (3.9k times on the
+    // large fixture), which dominated the cold workspace merge.
+    this.loadEntityRowsStmt = this.db.prepare(
+      "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? ORDER BY e.rowid",
+    );
+    this.loadImportTypeRowsStmt = this.db.prepare(
+      `SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id
+       WHERE s.file_id = ? AND e.kind IN ('import', 'type') ORDER BY e.rowid`,
     );
     this.saveFileResultsTransaction = this.db.transaction(
       (data: FileResultWithPackage | File) => {
@@ -986,20 +998,11 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   private loadEntityRows(fileId: number): EntityRow[] {
-    return this.db
-      .prepare(
-        "SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? ORDER BY e.rowid",
-      )
-      .all(fileId) as EntityRow[];
+    return this.loadEntityRowsStmt.all(fileId) as EntityRow[];
   }
 
   private loadImportTypeRows(fileId: number): EntityRow[] {
-    return this.db
-      .prepare(
-        `SELECT e.* FROM entities e JOIN scopes s ON e.scope_id = s.id
-         WHERE s.file_id = ? AND e.kind IN ('import', 'type') ORDER BY e.rowid`,
-      )
-      .all(fileId) as EntityRow[];
+    return this.loadImportTypeRowsStmt.all(fileId) as EntityRow[];
   }
 
   /**
@@ -1605,6 +1608,7 @@ export class SqliteDB extends BaseSqliteDB {
   public loadFileResults(
     filePath: string,
     remember = false,
+    options?: { relations?: boolean },
   ): ComponentFile | undefined {
     // Fast path: the blob written alongside the rows. File blobs omit
     // `relations` (the rows are the source of truth), `import`/`tsTypes`
@@ -1638,6 +1642,11 @@ export class SqliteDB extends BaseSqliteDB {
       const backfillStarExports = cached.starExports === undefined;
       const backfillDefaultExport = cached.defaultExport === undefined;
       const backfillVar = cached.var === undefined;
+      // The workspace merge streams files only to rewrite import/type targets
+      // and collect usage edges; it never reads usage relations. Skipping the
+      // per-file relation query and its JSON parse is the difference between
+      // a ~2s and a ~0.6s merge on the large fixture.
+      const includeRelations = options?.relations !== false;
       if (
         backfillRelations ||
         backfillImport ||
@@ -1698,16 +1707,16 @@ export class SqliteDB extends BaseSqliteDB {
         }
 
         const relations = backfillRelations
-          ? (fileRow
-              ? this.loadUsageRelations(fileRow.id).map((rel) => ({
-                  from_id: rel.from_id,
-                  to_id: rel.to_id,
-                  kind: rel.kind,
-                  line: rel.line,
-                  column: rel.column,
-                  data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
-                }))
-              : [])
+          ? fileRow && includeRelations
+            ? this.loadUsageRelations(fileRow.id).map((rel) => ({
+                from_id: rel.from_id,
+                to_id: rel.to_id,
+                kind: rel.kind,
+                line: rel.line,
+                column: rel.column,
+                data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+              }))
+            : []
           : cached.relations;
 
         const rebuilt: ComponentFile = {
