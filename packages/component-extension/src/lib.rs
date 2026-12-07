@@ -578,18 +578,18 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             return true;
         }
         let top = top_level_scope_id(scope_id);
-        if !is_top_level {
-            return expanded_ids.contains(top.as_str());
-        }
         if expanded_ids.contains(top.as_str()) {
             return true;
         }
-        if !use_package_combos {
-            return true;
+        if !is_top_level {
+            return false;
         }
-        package_combo_for_scope(scope_id)
-            .map(|package_combo| expanded_ids.contains(package_combo.as_str()))
-            .unwrap_or(true)
+        if use_package_combos {
+            return package_combo_for_scope(scope_id)
+                .map(|package_combo| expanded_ids.contains(package_combo.as_str()))
+                .unwrap_or(false);
+        }
+        false
     };
     let mut added_combos = HashSet::new();
     let mut added_nodes = HashSet::new();
@@ -797,7 +797,9 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         if let Some(path_str) = &symbol.path {
             if !path_str.is_empty()
                 && path_str != "[]"
-                && entities.iter().any(|e| e.id == symbol.entity_id && e.kind == "hook")
+                && entity_by_id
+                    .get(symbol.entity_id.as_str())
+                    .is_some_and(|e| e.kind == "hook")
             {
                 hook_entities_with_paths.insert(symbol.entity_id.clone());
             }
