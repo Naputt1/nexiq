@@ -73,6 +73,10 @@ Inputs are concatenated with no separator. The JS memoisation cache does not
 change values. Buffers hash their raw bytes. Leading-zero nibbles are dropped by
 both `BigInt::toString(16)` and Rust `{:x}`; vector 8 pins that behaviour.
 
+The parity harness also surfaced a cache-key collision in the JS implementation
+([#140](https://github.com/Naputt1/nexiq/issues/140)); it does not change the hash
+algorithm, and all vectors have `id == id2`.
+
 ## Caveats
 
 - Timings are warm in-memory parse only; the reported 2.05 s `workerParse`
