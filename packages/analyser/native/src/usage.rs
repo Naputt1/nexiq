@@ -515,6 +515,18 @@ impl<'a> Collector<'a> {
         if let Some(target) = self.find_react_state_target(owner, name) {
             return Some(target);
         }
+        if owner.is_some_and(|owner| self.candidate_index(&owner.id).is_none()) {
+            if let Some(index) = react_function_at(self.arena, loc) {
+                let synthetic = Owner {
+                    id: self.arena.ids[index].clone(),
+                    kind: "component",
+                    parent: None,
+                };
+                if let Some(target) = self.find_react_state_target(Some(&synthetic), name) {
+                    return Some(target);
+                }
+            }
+        }
         self.reference_id(name, loc)
             .map(|id| Target { id, hidden: None })
     }
@@ -1071,23 +1083,6 @@ impl<'a> Collector<'a> {
         let effective = owner.clone().unwrap_or_else(|| self.module_owner());
         if target.id == effective.id {
             return;
-        }
-        let member_object = matches!(
-            self.nodes.kind(self.nodes.parent_id(node_id)),
-            AstKind::StaticMemberExpression(_) | AstKind::ComputedMemberExpression(_)
-        );
-        if !member_object {
-        if let Some(index) = self.candidate_index(&effective.id) {
-            if crate::vars::hidden_from_variable_tree(self.arena, index) {
-                let mut current = self.arena.parent[index];
-                while let Some(parent) = current {
-                    if self.arena.ids[parent] == target.id && self.is_component(parent) {
-                        return;
-                    }
-                    current = self.arena.parent[parent];
-                }
-            }
-        }
         }
         if owner.is_none() && !target.id.starts_with("symbol:import:") {
             return;
