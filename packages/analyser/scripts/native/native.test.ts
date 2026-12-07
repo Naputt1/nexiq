@@ -439,6 +439,234 @@ function C() {
   });
 });
 
+describe.skipIf(!available)("native analyser types", () => {
+  const typesOf = (source: string) => extractFileFacts(source, "/proj/src/types.ts").tsTypes;
+
+  it("extracts type aliases with unions, refs and literal bodies", () => {
+    const declarations = typesOf(`
+      type Id = string;
+      type Box<T> = T | null;
+      type Props = { a: string; b?: number; [key: string]: unknown };
+      type Fn = (a: string, ...rest: number[]) => void;
+      type WithThis = (this: Window, event: Event) => void;
+    `);
+
+    expect(declarations.map((declaration) => declaration.name.name)).toEqual([
+      "Id",
+      "Box",
+      "Props",
+      "Fn",
+      "WithThis",
+    ]);
+    expect(declarations[0]?.body).toEqual({ type: "string" });
+    expect(declarations[1]?.body).toEqual({
+      type: "union",
+      members: [
+        { type: "ref", refType: "named", name: "T" },
+        { type: "null" },
+      ],
+    });
+    expect(declarations[2]?.body).toEqual({
+      type: "type-literal",
+      members: [
+        {
+          signatureType: "property",
+          name: "a",
+          type: { type: "string" },
+          loc: { line: 4, column: 21 },
+        },
+        {
+          signatureType: "property",
+          name: "b",
+          type: { type: "number" },
+          optional: true,
+          loc: { line: 4, column: 32 },
+        },
+        {
+          signatureType: "index",
+          type: { type: "unknown" },
+          parameter: { name: "key", type: { type: "string" } },
+        },
+      ],
+    });
+    expect(declarations[3]?.body).toMatchObject({
+      type: "function",
+      parameters: [
+        {
+          param: { type: "named", name: "a" },
+          typeData: { type: "string" },
+        },
+        {
+          param: { type: "rest-element", name: "rest" },
+          typeData: { type: "array", element: { type: "number" } },
+        },
+      ],
+      return: { type: "void" },
+    });
+    expect(declarations[4]?.body).toMatchObject({
+      type: "function",
+      parameters: [
+        {
+          param: { type: "named", name: "this" },
+          typeData: { type: "ref", refType: "named", name: "Window" },
+        },
+        {
+          param: { type: "named", name: "event" },
+          typeData: { type: "ref", refType: "named", name: "Event" },
+        },
+      ],
+    });
+  });
+
+  it("extracts interfaces with extends, params and method signatures", () => {
+    const declarations = typesOf(`
+      interface Base<T> extends A.B, C {
+        x: T;
+        m?(y?: string): void;
+      }
+    `);
+
+    expect(declarations).toHaveLength(1);
+    expect(declarations[0]).toMatchObject({
+      type: "interface",
+      name: { type: "identifier", name: "Base" },
+      extends: ["A.B", "C"],
+      params: { T: { name: "T" } },
+    });
+    expect(declarations[0]?.body).toEqual([
+      {
+        signatureType: "property",
+        name: "x",
+        type: { type: "ref", refType: "named", name: "T" },
+        loc: { line: 3, column: 8 },
+      },
+      {
+        signatureType: "method",
+        name: "m",
+        params: [],
+        parameters: [
+          {
+            param: { type: "named", name: "y" },
+            typeData: { type: "string" },
+            optional: true,
+          },
+        ],
+        return: { type: "void" },
+        optional: true,
+        loc: { line: 4, column: 8 },
+      },
+    ]);
+  });
+
+  it("preserves explicit type parentheses", () => {
+    const declarations = typesOf("type P = (string | null);");
+
+    expect(declarations[0]?.body).toEqual({
+      type: "parenthesis",
+      members: {
+        type: "union",
+        members: [{ type: "string" }, { type: "null" }],
+      },
+    });
+  });
+
+  it("supports object and array pattern parameters", () => {    const declarations = typesOf(`
+      type P = ({ a, b: [c] }: { a: string; b: number[] }) => void;
+    `);
+
+    expect(declarations[0]?.body).toMatchObject({
+      type: "function",
+      parameters: [
+        {
+          param: {
+            type: "object-pattern",
+            property: [
+              { type: "object-property", shorthand: true, key: "a" },
+              {
+                type: "object-property",
+                shorthand: false,
+                key: "b",
+                value: {
+                  type: "array-pattern",
+                  elements: [{ type: "named", name: "c" }],
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+  });
+
+  it("parses JSX inside a .ts file without dropping facts", () => {
+    const facts = extractFileFacts(
+      `type A = string;
+export function App() {
+  return <div>ok</div>;
+}`,
+      "/proj/src/App.ts",
+    );
+
+    expect(facts.diagnostics).toEqual([]);
+    expect(facts.tsTypes.map((declaration) => declaration.name.name)).toEqual([
+      "A",
+    ]);
+    expect(facts.exports.map((entry) => entry.name)).toEqual(["App"]);
+  });
+
+  it("still parses angle-bracket type assertions in .ts", () => {
+    const facts = extractFileFacts(
+      "const value = <Foo>input; type A = string;",
+      "/proj/src/assert.ts",
+    );
+
+    expect(facts.diagnostics).toEqual([]);
+    expect(facts.tsTypes.map((declaration) => declaration.name.name)).toEqual([
+      "A",
+    ]);
+  });
+});
+
+describe.skipIf(!available)("native analyser entry points", () => {
+  it("detects createRoot().render() and hydrateRoot()", () => {
+    const source = `
+      import { createRoot } from "react-dom/client";
+      import * as ReactDOM from "react-dom/client";
+      const root = createRoot(container);
+      root.render(<App />);
+      ReactDOM.hydrateRoot(container, <Root />);
+    `;
+
+    const facts = extractFileFacts(source, "/proj/src/main.tsx");
+    expect(facts.entryPoint).toMatchObject({
+      kind: "hydrateRoot",
+      component: "Root",
+    });
+  });
+
+  it("detects a namespace createRoot().render() call", () => {
+    const source = `
+      import * as ReactDOM from "react-dom/client";
+      ReactDOM.createRoot(container).render(<App />);
+    `;
+
+    const facts = extractFileFacts(source, "/proj/src/main.tsx");
+    expect(facts.entryPoint).toMatchObject({
+      kind: "createRoot",
+      component: "App",
+    });
+  });
+
+  it("stays absent without a React root call", () => {
+    const facts = extractFileFacts(
+      "import { createRoot } from 'other'; createRoot(el);",
+      "/proj/src/main.tsx",
+    );
+
+    expect(facts.entryPoint).toBeNull();
+  });
+});
+
 if (!available) {
   describe("native analyser facts", () => {
     it.skip("skipped: run `pnpm --filter @nexiq/analyser native:build`", () => {});

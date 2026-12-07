@@ -30,6 +30,8 @@
     "native:vars-gate": "tsx scripts/native/varsGate.ts",
     "native:blocks": "tsx scripts/native/blocks.ts",
     "native:blocks-gate": "tsx scripts/native/blocksGate.ts",
+    "native:types": "tsx scripts/native/types.ts",
+    "native:types-gate": "tsx scripts/native/typesGate.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"

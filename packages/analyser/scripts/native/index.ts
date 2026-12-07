@@ -139,6 +139,34 @@ export type NativeBlockedVar = {
   childCount: number;
 };
 
+/** A type declaration name, before the analyser derives its id. */
+export type NativeTsTypeName = {
+  type: "identifier";
+  name: string;
+  loc: NativeLoc;
+};
+
+/**
+ * One `TypeDataDeclare` without the analyser-derived `id` / `name.id`.
+ * `body` and the optional fields are the `TypeData` tree from
+ * `src/analyzer/type/helper.ts`; the gate deep-compares them.
+ */
+export type NativeTsType = {
+  type: "type" | "interface";
+  name: NativeTsTypeName;
+  loc: NativeLoc;
+  body?: unknown;
+  extends?: string[];
+  params?: unknown;
+};
+
+/** `ComponentFile.entryPoint`, without the analyser resolving imports. */
+export type NativeEntryPoint = {
+  kind: "createRoot" | "hydrateRoot";
+  loc: NativeLoc;
+  component?: string;
+};
+
 export type FileFacts = {
   path: string;
   imports: NativeImport[];
@@ -150,10 +178,18 @@ export type FileFacts = {
   vars: NativeVar[];
   blockScopes: NativeBlockScope[];
   blockedVars: NativeBlockedVar[];
+  tsTypes: NativeTsType[];
+  entryPoint: NativeEntryPoint | null;
+};
+
+/** Wire shape: JSON payloads are parsed by `extractFileFacts`. */
+type RawFileFacts = Omit<FileFacts, "tsTypes" | "entryPoint"> & {
+  tsTypesJson: string;
+  entryPointJson: string | null | undefined;
 };
 
 type Addon = {
-  extractFileFacts(source: string, path: string): FileFacts;
+  extractFileFacts(source: string, path: string): RawFileFacts;
 };
 
 let addon: Addon | null | undefined;
@@ -197,7 +233,15 @@ export function loadNative(): Addon {
 
 /** Extract facts for one file. The addon is loaded on first use. */
 export function extractFileFacts(source: string, filePath: string): FileFacts {
-  const facts = loadNative().extractFileFacts(source, filePath);
+  const { tsTypesJson, entryPointJson, ...raw } =
+    loadNative().extractFileFacts(source, filePath);
+  const facts: FileFacts = {
+    ...raw,
+    tsTypes: JSON.parse(tsTypesJson) as NativeTsType[],
+    entryPoint: entryPointJson
+      ? (JSON.parse(entryPointJson) as NativeEntryPoint)
+      : null,
+  };
   // napi maps `Option<String>::None` to `undefined`; the persisted analyser
   // shape uses `null` for imports without an imported name.
   for (const statement of facts.imports) {

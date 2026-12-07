@@ -7,6 +7,7 @@
 //! specifier through the analyser's own resolver before diffing against a
 //! golden dump.
 
+mod types;
 mod vars;
 
 use napi::bindgen_prelude::*;
@@ -111,6 +112,12 @@ pub struct FileFacts {
     pub vars: Vec<VarFact>,
     pub block_scopes: Vec<BlockScopeFact>,
     pub blocked_vars: Vec<BlockedVarFact>,
+    /// `TypeDataDeclare` records without the analyser-derived `id`/`name.id`,
+    /// serialized as JSON.
+    pub ts_types_json: String,
+    /// `EntryPoint` as JSON when the file calls `createRoot(...).render` or
+    /// `hydrateRoot(...)`.
+    pub entry_point_json: Option<String>,
 }
 
 /// Map byte offsets to Babel-style locations (1-based line, 0-based UTF-16
@@ -662,33 +669,41 @@ impl<'a> Extractor<'a> {
 }
 
 /// Extract analyser facts for one file.
+///
+/// Babel enables both the `typescript` and `jsx` plugins for every file, so a
+/// `.ts` file may contain JSX (`packages/sample-project/gaps/src/types.ts`
+/// does) while an angle-bracket type assertion is still valid TS. Oxc has a
+/// single source variant, so prefer plain TypeScript and retry as TSX when
+/// that parse fails: a genuine `.ts` JSX file errors without JSX, while a
+/// `.ts` file with `<T>value` assertions parses cleanly and never retries.
 #[napi]
 pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
-    let allocator = Allocator::default();
-    let source_type = match SourceType::from_path(&path) {
-        // Babel's parser config always enables the `jsx` plugin, so `.js`
-        // files may contain JSX (`tests/react-tippy_mock.js` does). Enable it
-        // for the JavaScript extensions; `.ts` stays generic-only so
-        // `<T>(x: T) => x` keeps parsing as a type parameter list, exactly as
-        // Babel's typescript plugin does.
-        Ok(source_type) => {
-            let is_javascript = path
-                .rsplit('.')
-                .next()
-                .map(|extension| matches!(extension, "js" | "jsx" | "mjs" | "cjs"))
-                .unwrap_or(false);
-            if is_javascript {
-                source_type.with_jsx(true)
-            } else {
-                source_type
-            }
-        }
+    let base = match SourceType::from_path(&path) {
+        Ok(source_type) => source_type,
         Err(_) => SourceType::tsx(),
     };
-    let ret = Parser::new(&allocator, &source, source_type)
+    let base = if base.is_typescript() {
+        base
+    } else {
+        base.with_jsx(true)
+    };
+    let first = extract_with(&source, &path, base)?;
+    if base.is_typescript() && !base.is_jsx() && !first.diagnostics.is_empty() {
+        let retry = extract_with(&source, &path, base.with_jsx(true))?;
+        if retry.diagnostics.len() < first.diagnostics.len() {
+            return Ok(retry);
+        }
+    }
+    Ok(first)
+}
+
+fn extract_with(source: &str, path: &str, source_type: SourceType) -> Result<FileFacts> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, source_type)
         .with_options(ParseOptions {
-            // Babel's AST has no ParenthesizedExpression node.
-            preserve_parens: false,
+            // Babel's AST has no ParenthesizedExpression node, but it does keep
+            // `TSParenthesizedType`; oxc ties both to this flag.
+            preserve_parens: true,
             ..ParseOptions::default()
         })
         .parse();
@@ -742,9 +757,17 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
         &extractor.imports,
         flags.has_jsx || flags.has_jsx_like,
     );
+    let types = types::extract_type_model(semantic.nodes(), &lines, &extractor.imports);
+    let ts_types_json = serde_json::to_string(&types.declarations)
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let entry_point_json = types
+        .entry_point
+        .map(|entry_point| serde_json::to_string(&entry_point))
+        .transpose()
+        .map_err(|error| Error::from_reason(error.to_string()))?;
 
     Ok(FileFacts {
-        path,
+        path: path.to_string(),
         imports: extractor.imports,
         exports: extractor.exports,
         star_exports: extractor.star_exports,
@@ -754,5 +777,7 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
         vars: variables.vars,
         block_scopes: variables.block_scopes,
         blocked_vars: variables.blocked_vars,
+        ts_types_json,
+        entry_point_json,
     })
 }

@@ -1,9 +1,11 @@
-# Native analyser facts (M2/M3a/M3b)
+# Native analyser facts (M2/M3a/M3b/M3c)
 
 An optional, oxc-backed Rust addon that extracts per-file analyser facts
 (`imports`, `exports`, `starExports`, `declarations`, `flags`, `diagnostics`)
-top-level variable records (`vars`, M3a), and the block-scope model
-(`blockScopes` + `blockedVars`, M3b), plus CLIs that dump and gate them. It is **not wired into the analysis pipeline yet** (that is M6) and it is
+top-level variable records (`vars`, M3a), the block-scope model
+(`blockScopes` + `blockedVars`, M3b), and TypeScript type declarations
+(`tsTypes`) plus `entryPoint` (M3c), plus CLIs that dump and gate them. It is
+**not wired into the analysis pipeline yet** (that is M6) and it is
 **not needed to build, test, lint, typecheck or run the analyser**.
 
 - Crate: [`native/`](../../native) (standalone Cargo crate, not a pnpm
@@ -49,6 +51,8 @@ const facts = extractFileFacts(source, "/abs/path/App.tsx");
 | `vars` | `{ kind, nameType, name, type, loc, childCount, declarationKind }` (top-level only, M3a) |
 | `blockScopes` | `{ start, end, parent: { kind: "block" \| "variable" \| "root", start?, end?, owner? } }` (M3b) |
 | `blockedVars` | `{ blockStart, blockEnd, kind, nameType, name, type, line, column, childCount }[]` (direct entries, M3b) |
+| `tsTypes` | `TypeDataDeclare[]` without analyser ids: `{ type, name: { type, name, loc }, body?, extends?, params? }` (M3c) |
+| `entryPoint` | `{ kind: "createRoot" \| "hydrateRoot", loc, component? }` or `null` (M3c) |
 
 Field names are the persisted analyser names: `type` is
 `ComponentFileImport.type` / `ComponentFileExport.type`, `exportKind` is
@@ -124,6 +128,51 @@ manifest key). Dump format v2 records `sourcePath` for that reason.
 Not produced in M3b: nested children of blocked variables (state/memo/ref/
 call-hook variables, JSX message/loop/attribute entries) and ids. `childCount`
 on blocked entries is report-only.
+
+## Types and entry points (M3c)
+
+`tsTypes` mirrors `fileData.tsTypes` in source order: one declaration per
+`TSTypeAliasDeclaration` / `TSInterfaceDeclaration`, shaped exactly like
+`TypeDataDeclare` **before** `fileAddTsTypes` adds ids and resolves
+references. `body` is the full `TypeData` tree from
+`analyzer/type/helper.ts` — unions, intersections, literals, type literals
+(property/index/method/call/construct signatures), function and constructor
+types, tuples, mapped/conditional/infer types, import/query types, and
+function parameter patterns.
+
+Three parser details matter:
+
+- **JSX in `.ts` files.** Babel enables the `jsx` plugin for every extension,
+  so a `.ts` file may contain JSX; oxc ties JSX to the source variant. A plain
+  TypeScript parse is tried first (so `<T>value` assertions still work) and the
+  file is retried as TSX only when that parse reports diagnostics, keeping the
+  parse with fewer errors. Without the retry a `.ts` file with JSX loses every
+  fact (#158).
+- **Type parentheses are preserved.** Oxc's `preserve_parens: true` also keeps
+  `TSParenthesizedType`, which Babel emits; setting it false drops
+  `{ type: "parenthesis" }` nodes (42 files differed on the large fixture).
+  `ParenthesizedExpression` is stripped separately in the JS fact extractor.
+- **`this` and rest parameters.** Oxc stores `(this: T)` in
+  `TSFunctionType.this_param` and rest parameters in `FormalParameters.rest`;
+  Babel exposes both as ordinary entries. The port prepends
+  `{ param: { type: "named", name: "this" }, typeData }` and emits
+  `{ param: { type: "rest-element", name } }`.
+
+`entryPoint` mirrors `callExpression.ts`: the last matching
+`createRoot(...).render(...)` or `hydrateRoot(...)` call wins, requires the
+callee to be imported from `react-dom/client` (identifier or namespace
+member), and records the call's start `loc` plus the JSX component name when
+the root child is a JSX element or fragment.
+
+Ids are not computed in Rust. The gate derives them like the analyser:
+`file.getNewVarID(name, file.var)` returns the **export id** when a same-named
+export exists, else `getDeterministicId(sourcePath, name)`; `name.id` is
+always `getDeterministicId(name)`. Injection of local reference ids
+(`resolveTsTypeID`) is undone by the gate, which maps expected ids back to
+local variable/type/import names before deep comparison.
+
+Not produced in M3c: class member/prop/method children and React component
+props (M4).
 
 ## Facts CLI
 
@@ -218,9 +267,30 @@ deferred to M4.
 
 `native:blocks` dumps `{ path, blockScopes, blockedVars }` NDJSON for probes.
 
+## Types gate (M3c)
+
+```sh
+pnpm --filter @nexiq/analyser native:types-gate -- \
+  --dump /tmp/golden/large --root benchmarks/projects/large
+```
+
+Per file the gate rebuilds the expected declarations from `fileData.tsTypes`
+(undoing id injection and deriving the same ids as `addTsTypes`), then:
+
+- compares the id key sets exactly (missing/extra);
+- deep-compares each declaration: `type`, `name`, `loc`, `body`, `extends`,
+  `params`, including nested refs and literal members;
+- compares `entryPoint` presence/absence and, when present, its exact value.
+
+On the large fixture (3,931 files, 2,573 declarations in 1,432 files, 0 entry
+points) the gate is exact: 0 differing files, 0 missing, 0 extra, 0 entry
+point mismatches. Declaration kinds: 2,217 `type`, 356 `interface`.
+`native:types` dumps `{ path, tsTypes, entryPoint }` NDJSON for probes.
+
 ## Tests and CI
 
-`scripts/native/native.test.ts` (facts, vars and block-scope suites) skips itself when the
+`scripts/native/native.test.ts` (facts, vars, block-scope, type and
+entry-point suites) skips itself when the
 addon is absent (`isNativeAvailable()`), so `pnpm test:analyze`,
 `pnpm typecheck` and `pnpm lint` pass on a machine without Rust. CI must not
 install cargo and must not run `native:build`.
@@ -228,8 +298,10 @@ install cargo and must not run `native:build`.
 ## Measured on the large fixture (3,931 files, 23.6 MiB)
 
 Single-threaded extraction: 0.33 s at M3a (facts + top-level vars); 0.36-0.45 s
-at M3b (plus block model), 5,310-8,636 files/s, 30.4-49.4 MiB/s depending on
-page cache.
-Addon size: 1,346,848 bytes (1.28 MiB) at M3b vs 1,313,776 bytes (1.25 MiB) at
-M3a (+33,072) and 1,280,624 bytes (1.22 MiB) at M2. See the M2 PR body for the Babel parse baseline (472.8 ms for
+at M3b (plus block model); extract 0.47 s at M3c (plus types and entry
+points), 7,074-8,378 files/s, 40.5-48.0 MiB/s (read 0.09-0.36 s depending on
+page cache).
+Addon size: 1,462,544 bytes (1.39 MiB) at M3c vs 1,346,848 bytes (1.28 MiB) at
+M3b (+115,696), 1,313,776 bytes (1.25 MiB) at M3a (+33,072) and 1,280,624
+bytes (1.22 MiB) at M2. See the M2 PR body for the Babel parse baseline (472.8 ms for
 the whole fixture).
