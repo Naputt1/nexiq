@@ -1,10 +1,10 @@
-# Native analyser facts (M2)
+# Native analyser facts (M2/M3a)
 
 An optional, oxc-backed Rust addon that extracts per-file analyser facts
 (`imports`, `exports`, `starExports`, `declarations`, `flags`, `diagnostics`)
-and a CLI that dumps them. It is **not wired into the analysis pipeline yet**
-(that is M6) and it is **not needed to build, test, lint, typecheck or run the
-analyser**.
+and top-level variable records (`vars`, M3a), plus CLIs that dump and gate
+them. It is **not wired into the analysis pipeline yet** (that is M6) and it is
+**not needed to build, test, lint, typecheck or run the analyser**.
 
 - Crate: [`native/`](../../native) (standalone Cargo crate, not a pnpm
   workspace package).
@@ -46,6 +46,7 @@ const facts = extractFileFacts(source, "/abs/path/App.tsx");
 | `declarations` | `{ name, kind, loc }` (skeleton only — M3) |
 | `flags` | `{ hasJSX, hasJSXLike, hasUseLike, hasClass, isEntryLike, mayReact }` |
 | `diagnostics` | `{ message, loc }` |
+| `vars` | `{ kind, nameType, name, type, loc, childCount, declarationKind }` (top-level only, M3a) |
 
 Field names are the persisted analyser names: `type` is
 `ComponentFileImport.type` / `ComponentFileExport.type`, `exportKind` is
@@ -55,6 +56,39 @@ not done in Rust.
 
 `export ... from` statements appear in `imports` with `reExport: true`, because
 the Babel analyser records them as imports too (keyed by the exported name).
+
+## Variables (M3a)
+
+`vars` mirrors the **top-level** entries of the persisted `fileData.var`
+record: one entry per module-scope variable that the Babel analyser creates,
+with the same `kind` (`normal`, `component`, `hook`, `class`), display name
+(`nameType` `identifier` / `object` / `array`), `type` (`data`, `function`,
+`jsx`, `class`), `loc`, and `declarationKind`. Names include the analyser's
+synthetic forms (`anonymous@line:column`, `jsx@line:column`,
+`<setter>Updater`) and Babel-generated pattern text for destructuring,
+including the multiline object formatting.
+
+Two behaviours are easy to get wrong:
+
+- **A JSX initializer yields two entries.** `const x = (<div />)` produces the
+  declarator entry (`x`, type `jsx`, at the id) *and* `jsx@line:column` at the
+  element. The Babel declarator branch falls through to the independent data
+  branch, which merges a `DataVariable` into the JSX variable at the same loc
+  and overwrites its runtime `type`; the JSX visitor therefore never takes its
+  declarator-reuse path. A fragment initializer has no declarator JSX entry
+  (that branch only matches `JSXElement`), so `const x = <>…</>` is `data` plus
+  the fragment entry.
+- **Top-level only changes branch selection.** `Program` vs any other scope
+  changes how declarators classify (for example a top-level arrow initializer
+  becomes a named function variable, while the same initializer inside a
+  function body stays `data`). The native walk mirrors the Babel scope checks
+  and the analyser's block-scope registration.
+
+Not produced in M3a: ids (they depend on resolution/merging), nested
+variables (`var` bodies), and render/children metadata. `childCount` is the
+best-effort count of directly nested entries the native walk can see and is
+**report-only**; state, memo, callback, ref, context, call-hook, effect,
+method, property and render children arrive with M3b/M4.
 
 ## Facts CLI
 
@@ -97,15 +131,42 @@ Exit codes: `0` exact, `1` contract diff, `2` usage/setup error. Options:
 `--persist <dir>` (default `<dump>.cache` when present), `--only` (repeatable),
 `--limit`, `--max-details` (default 5).
 
+## Variables gate (M3a)
+
+```sh
+pnpm --filter @nexiq/analyser native:vars-gate -- \
+  --dump /tmp/golden/large --root benchmarks/projects/large
+```
+
+Per file, the gate compares **top-level** `fileData.var` entries against the
+native records:
+
+- count equality per file;
+- multiset equality of `(kind, nameType, name, loc.line, loc.column)` — every
+  expected entry matched exactly once, no missing or extra entries;
+- `childCount` and ids are reported only (ids are not derived before M3b, so
+  the gate must not fake or require them).
+
+On the large fixture (3,931 files, 11,004 top-level vars) the gate is exact:
+0 missing, 0 extra. Categories: `normal/identifier` 9,427,
+`component/identifier` 1,348, `hook/identifier` 95, `class/identifier` 90,
+`normal/object` 44.
+
+`native:vars` dumps the same records as NDJSON (`{ path, vars }`) for probes,
+with single-threaded read/extract throughput.
+
 ## Tests and CI
 
-`scripts/native/native.test.ts` skips itself when the addon is absent
-(`isNativeAvailable()`), so `pnpm test:analyze`, `pnpm typecheck` and
-`pnpm lint` pass on a machine without Rust. CI must not install cargo and must
-not run `native:build`.
+`scripts/native/native.test.ts` (facts and vars suites) skips itself when the
+addon is absent (`isNativeAvailable()`), so `pnpm test:analyze`,
+`pnpm typecheck` and `pnpm lint` pass on a machine without Rust. CI must not
+install cargo and must not run `native:build`.
 
 ## Measured on the large fixture (3,931 files, 23.6 MiB)
 
-See the M2 PR body for the measured table: single-threaded facts throughput vs
-the M0 Babel parse baseline (472.8 ms for the whole fixture), addon size and
-build time.
+Single-threaded facts extraction on the M3a gate: 0.33 s for parse + semantic
++ facts + vars; end-to-end 0.4-0.7 s depending on page cache (5,512-9,405
+files/s, 31.5-53.8 MiB/s).
+Addon size: 1,313,776 bytes (1.25 MiB) vs 1,280,624 bytes (1.22 MiB) at M2,
++33,152 bytes. See the M2 PR body for the Babel parse baseline (472.8 ms for
+the whole fixture).

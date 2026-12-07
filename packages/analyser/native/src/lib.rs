@@ -7,16 +7,21 @@
 //! specifier through the analyser's own resolver before diffing against a
 //! golden dump.
 
+mod vars;
+
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_ast::AstKind;
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{SourceType, Span};
 
+pub use vars::VarFact;
+
 #[napi(object)]
+#[derive(Clone, Copy)]
 pub struct LocFact {
     /// 1-based line.
     pub line: u32,
@@ -101,17 +106,18 @@ pub struct FileFacts {
     pub declarations: Vec<DeclarationFact>,
     pub flags: FlagsFact,
     pub diagnostics: Vec<DiagnosticFact>,
+    pub vars: Vec<VarFact>,
 }
 
 /// Map byte offsets to Babel-style locations (1-based line, 0-based UTF-16
 /// column). Columns count UTF-16 code units, not bytes or code points.
-struct Lines<'a> {
+pub(crate) struct Lines<'a> {
     source: &'a str,
     starts: Vec<u32>,
 }
 
 impl<'a> Lines<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         let mut starts = vec![0u32];
         for (i, b) in source.bytes().enumerate() {
             if b == b'\n' {
@@ -121,7 +127,7 @@ impl<'a> Lines<'a> {
         Self { source, starts }
     }
 
-    fn loc(&self, offset: u32) -> LocFact {
+    pub(crate) fn loc(&self, offset: u32) -> LocFact {
         let line_index = self.starts.partition_point(|s| *s <= offset) - 1;
         let start = self.starts[line_index] as usize;
         let end = (offset as usize).min(self.source.len());
@@ -207,7 +213,7 @@ fn import_kind_str(kind: ImportOrExportKind) -> &'static str {
     }
 }
 
-fn strip_parens<'a, 'b>(expression: &'b Expression<'a>) -> &'b Expression<'a> {
+pub(crate) fn strip_parens<'a, 'b>(expression: &'b Expression<'a>) -> &'b Expression<'a> {
     let mut current = expression;
     while let Expression::ParenthesizedExpression(paren) = current {
         current = &paren.expression;
@@ -215,7 +221,7 @@ fn strip_parens<'a, 'b>(expression: &'b Expression<'a>) -> &'b Expression<'a> {
     current
 }
 
-fn callee_name(callee: &Expression<'_>) -> Option<String> {
+pub(crate) fn callee_name(callee: &Expression<'_>) -> Option<String> {
     match strip_parens(callee) {
         Expression::Identifier(identifier) => Some(identifier.name.to_string()),
         Expression::StaticMemberExpression(member) => Some(member.property.name.to_string()),
@@ -675,7 +681,13 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
         }
         Err(_) => SourceType::tsx(),
     };
-    let ret = Parser::new(&allocator, &source, source_type).parse();
+    let ret = Parser::new(&allocator, &source, source_type)
+        .with_options(ParseOptions {
+            // Babel's AST has no ParenthesizedExpression node.
+            preserve_parens: false,
+            ..ParseOptions::default()
+        })
+        .parse();
     let lines = Lines::new(&source);
     let flags = classify(&source);
 
@@ -720,6 +732,13 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
         extractor.visit_statement(statement);
     }
 
+    let vars = vars::extract_vars(
+        semantic.nodes(),
+        &lines,
+        &extractor.imports,
+        flags.has_jsx || flags.has_jsx_like,
+    );
+
     Ok(FileFacts {
         path,
         imports: extractor.imports,
@@ -728,5 +747,6 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
         declarations: extractor.declarations,
         flags,
         diagnostics,
+        vars,
     })
 }

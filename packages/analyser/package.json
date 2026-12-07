@@ -26,6 +26,8 @@
     "native:build": "node scripts/native/build.mjs",
     "native:facts": "tsx scripts/native/facts.ts",
     "native:gate": "tsx scripts/native/gate.ts",
+    "native:vars": "tsx scripts/native/vars.ts",
+    "native:vars-gate": "tsx scripts/native/varsGate.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
