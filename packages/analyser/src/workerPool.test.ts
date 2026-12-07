@@ -219,8 +219,11 @@ setTimeout(() => process.exit(1), 10);`,
 
     const pool = new WorkerPool(1, idleCrashWorker, undefined, fallback);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(pool.isAlive).toBe(false);
+      // The worker exits 10ms after ready; poll instead of a fixed sleep so a
+      // slow CI runner cannot beat the death event.
+      await vi.waitFor(() => {
+        expect(pool.isAlive).toBe(false);
+      }, { timeout: 5_000, interval: 20 });
       expect(fallback).not.toHaveBeenCalled();
     } finally {
       await pool.terminate();
