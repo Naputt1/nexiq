@@ -102,6 +102,31 @@ import tmp from "tmp";
 
 const execAsync = promisify(exec);
 
+/** Default bound on a forked analysis, matching the historical 600s value. */
+const DEFAULT_ANALYSIS_TIMEOUT_S = 600;
+
+/**
+ * Forked analysis timeout in milliseconds from `NEXIQ_ANALYSIS_TIMEOUT_S`
+ * (seconds), default 600s.
+ *
+ * `0` disables the timeout: a very large monorepo can spend longer than any
+ * fixed bound in the post-package workspace merge, and killing it at an
+ * arbitrary limit throws away work that was already done. Negative or
+ * non-integer values fall back to the default rather than silently disabling
+ * the watchdog.
+ */
+export function readAnalysisTimeoutMs(): number {
+  const raw = process.env.NEXIQ_ANALYSIS_TIMEOUT_S;
+  if (raw === undefined || raw === "") {
+    return DEFAULT_ANALYSIS_TIMEOUT_S * 1000;
+  }
+  const seconds = Number(raw);
+  if (!Number.isInteger(seconds) || seconds < 0) {
+    return DEFAULT_ANALYSIS_TIMEOUT_S * 1000;
+  }
+  return seconds * 1000;
+}
+
 /**
  * Import an extension module from a directory that contains the extension's
  * package.json. Returns null when the directory does not exist or the module
@@ -878,16 +903,28 @@ export class ProjectManager {
       });
     });
 
-    const timeout = 600_000;
+    const timeoutMs = readAnalysisTimeoutMs();
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
       await Promise.race([
         exitPromise.finally(() => clearTimeout(timeoutHandle)),
         new Promise<never>((_, reject) => {
+          // 0 disables the watchdog: the worker's own exit decides.
+          if (timeoutMs === 0) return;
           timeoutHandle = setTimeout(() => {
             child.kill();
-            reject(new Error(`Analysis timed out after ${timeout / 1000}s`));
-          }, timeout);
+            const elapsedSeconds = ((Date.now() - workerStartMs) / 1000).toFixed(
+              1,
+            );
+            const stderrTail = stderrBuf.slice(-500);
+            reject(
+              new Error(
+                `Analysis timed out after ${elapsedSeconds}s (limit ${timeoutMs / 1000}s) for ${srcDir}. Last worker stderr: ${
+                  stderrTail || "(no stderr output)"
+                }`,
+              ),
+            );
+          }, timeoutMs);
         }),
       ]);
     } catch (e) {
