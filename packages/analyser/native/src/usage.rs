@@ -11,8 +11,8 @@ use oxc_span::{GetSpan, Span};
 
 use crate::hash;
 use crate::vars::{
-    deepest_variable_at, get_variable_id, is_react_variable, react_function_at, scope_contains,
-    Extras, ImportInfo, NameId, VarArena,
+    deepest_variable_at, get_variable_id, hidden_from_variable_tree, is_react_variable,
+    react_function_at, scope_contains, Extras, ImportInfo, NameId, VarArena,
 };
 use crate::{Lines, LocFact, RelationFact};
 
@@ -423,9 +423,24 @@ impl<'a> Collector<'a> {
     }
 
     fn find_react_state_target(&self, owner: Option<&Owner>, name: &str) -> Option<Target> {
-        let mut current = owner.and_then(|owner| self.candidate_index(&owner.id).or(owner.parent));
+        let mut current = owner.and_then(|owner| {
+            if let Some(index) = self.candidate_index(&owner.id) {
+                if hidden_from_variable_tree(self.arena, index) {
+                    return None;
+                }
+                Some(index)
+            } else {
+                owner.parent
+            }
+        });
         while let Some(index) = current {
             if is_react_variable(&self.arena.candidates[index]) {
+                if let Some(state) = self.class_assigned_state_var(index, name) {
+                    return Some(Target {
+                        id: state.id.clone(),
+                        hidden: None,
+                    });
+                }
                 for state_id in &self.extras.states[index] {
                     let Some(state_index) = self.candidate_index(state_id) else {
                         continue;
@@ -469,24 +484,6 @@ impl<'a> Collector<'a> {
         }
         if let Some(target) = self.find_react_state_target(owner, name) {
             return Some(target);
-        }
-        if let Some(owner) = owner {
-            let mut current = self.candidate_index(&owner.id);
-            while let Some(index) = current {
-                let candidate = &self.arena.candidates[index];
-                if candidate.kind == "class" || candidate.type_ == "class" {
-                    if let Some(state) = self.extras.state_vars[index]
-                        .iter()
-                        .find(|state| state.name == name)
-                    {
-                        return Some(Target {
-                            id: state.id.clone(),
-                            hidden: None,
-                        });
-                    }
-                }
-                current = self.arena.parent[index];
-            }
         }
         self.reference_id(name, loc)
             .map(|id| Target { id, hidden: None })
@@ -626,12 +623,14 @@ impl<'a> Collector<'a> {
         for node_id in node_ids {
             match self.nodes.kind(node_id) {
                 AstKind::StaticMemberExpression(member) => {
+                    let loc = self.loc(member.span.start);
                     let chain = chain_from_static(member);
-                    self.member_prop(&chain, self.loc(member.span.start));
+                    self.member_prop(&chain, loc);
                 }
                 AstKind::ComputedMemberExpression(member) => {
+                    let loc = self.loc(member.span.start);
                     let chain = chain_from_computed(member);
-                    self.member_prop(&chain, self.loc(member.span.start));
+                    self.member_prop(&chain, loc);
                 }
                 AstKind::VariableDeclarator(declarator) => {
                     self.destructuring_prop(&declarator.id, declarator.init.as_ref());
@@ -1090,6 +1089,20 @@ impl<'a> Collector<'a> {
         }
     }
 
+    fn owner_component(&self, owner: &Owner) -> Option<usize> {
+        let mut current = self.candidate_index(&owner.id).or(owner.parent);
+        while let Some(candidate) = current {
+            if hidden_from_variable_tree(self.arena, candidate) {
+                return None;
+            }
+            if self.is_component(candidate) {
+                return Some(candidate);
+            }
+            current = self.arena.parent[candidate];
+        }
+        None
+    }
+
     fn handle_state_setter(
         &mut self,
         call: &'a CallExpression<'a>,
@@ -1120,17 +1133,12 @@ impl<'a> Collector<'a> {
                 if index == 0 {
                     self.add_dependency(param_var, &target.id, identifier.name.as_str());
                 } else if index == 1 {
-                    let mut current = self.candidate_index(&owner.id).or(owner.parent);
-                    while let Some(candidate) = current {
-                        if self.is_component(candidate) {
-                            self.add_dependency(
-                                param_var,
-                                &self.arena.ids[candidate],
-                                identifier.name.as_str(),
-                            );
-                            break;
-                        }
-                        current = self.arena.parent[candidate];
+                    if let Some(component) = self.owner_component(owner) {
+                        self.add_dependency(
+                            param_var,
+                            &self.arena.ids[component],
+                            identifier.name.as_str(),
+                        );
                     }
                 }
             }
@@ -1153,28 +1161,34 @@ impl<'a> Collector<'a> {
                 continue;
             };
             let state_name = key.name.as_str();
-            let mut current = self.candidate_index(&owner.id).or(owner.parent);
-            while let Some(candidate) = current {
-                if self.is_component(candidate) {
-                    let state_id = self.arena.var_scope[candidate]
+            if let Some(candidate) = self.owner_component(owner) {
+                let is_class = self.arena.candidates[candidate].kind == "class"
+                    || self.arena.candidates[candidate].type_ == "class";
+                let key_loc = self.loc(key.span.start);
+                let state_id = if is_class {
+                    self.extras.state_vars[candidate]
+                        .iter()
+                        .find(|state| state.name == state_name && state.loc.line == key_loc.line)
+                        .map(|state| state.id.clone())
+                        .or_else(|| self.class_write_target(candidate, state_name))
+                } else {
+                    self.arena.var_scope[candidate]
                         .and_then(|scope| self.arena.name_maps[scope].get(state_name).cloned())
                         .or_else(|| {
                             self.extras.state_vars[candidate]
                                 .iter()
                                 .find(|state| state.name == state_name)
                                 .map(|state| state.id.clone())
-                        });
-                    if let Some(state_id) = state_id {
-                        let loc = self.loc(key.span.start);
-                        let extras = vec![
-                            Extra::Str("displayLabel", state_name),
-                            Extra::Str("hiddenIntermediate", "state-setter"),
-                        ];
-                        self.emit("usage-write", &owner.id, &state_id, loc, owner, &extras);
-                    }
-                    break;
+                        })
+                };
+                if let Some(state_id) = state_id {
+                    let loc = self.loc(key.span.start);
+                    let extras = vec![
+                        Extra::Str("displayLabel", state_name),
+                        Extra::Str("hiddenIntermediate", "state-setter"),
+                    ];
+                    self.emit("usage-write", &owner.id, &state_id, loc, owner, &extras);
                 }
-                current = self.arena.parent[candidate];
             }
         }
     }
@@ -1262,9 +1276,25 @@ impl<'a> Collector<'a> {
         let Some(chain) = chain else {
             return;
         };
-        let Some(target) = self.member_target_for_chain(node_id, chain) else {
+        let Some(mut target) = self.member_target_for_chain(node_id, chain) else {
             return;
         };
+        if chain.segments.len() == 1 && matches!(chain.base, Expression::ThisExpression(_)) {
+            if let Some(class) = self.class_for(node_id) {
+                let name = &chain.segments[0];
+                if let Some(id) = self.class_write_target(class, name) {
+                    target.id = id;
+                }
+                if name == "state" && self.class_state_object_assignment(class) {
+                    if let Some(state) = self.extras.state_vars[class]
+                        .iter()
+                        .find(|state| state.name == "state")
+                    {
+                        target.id = state.id.clone();
+                    }
+                }
+            }
+        }
         if target.id == owner.id {
             return;
         }
@@ -1426,7 +1456,7 @@ impl<'a> Collector<'a> {
                     .get("state")
                     .cloned()
                     .or_else(|| {
-                        if !self.class_assigns_state_key(class, "state") {
+                        if !self.class_has_state_assignment(class) {
                             return None;
                         }
                         self.extras.state_vars[class]
@@ -1451,7 +1481,72 @@ impl<'a> Collector<'a> {
     /// class scope when the constructor actually assigns that key on
     /// `this.state`; state members harvested from a TS `type State` live in the
     /// tree but are not name-resolvable there.
-    fn class_assigns_state_key(&self, class: usize, key: &str) -> bool {
+    fn class_state_object_assignment(&self, class: usize) -> bool {
+        let class_loc = self.arena.candidates[class].loc;
+        let Some(span) = self.nodes.iter().find_map(|node| match node.kind() {
+            AstKind::Class(class_node)
+                if class_node
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| self.loc(id.span.start) == class_loc) =>
+            {
+                Some(class_node.span())
+            }
+            _ => None,
+        }) else {
+            return false;
+        };
+        self.nodes.iter().any(|node| {
+            let node_span = node.kind().span();
+            if node_span.start < span.start || node_span.end > span.end {
+                return false;
+            }
+            let AstKind::AssignmentExpression(assignment) = node.kind() else {
+                return false;
+            };
+            matches!(
+                assignment.left.as_simple_assignment_target(),
+                Some(SimpleAssignmentTarget::StaticMemberExpression(member))
+                    if matches!(member.object, Expression::ThisExpression(_))
+                        && member.property.name == "state"
+                        && matches!(assignment.right, Expression::ObjectExpression(_))
+            )
+        })
+    }
+
+    fn class_has_state_assignment(&self, class: usize) -> bool {
+        let class_loc = self.arena.candidates[class].loc;
+        let Some(span) = self.nodes.iter().find_map(|node| match node.kind() {
+            AstKind::Class(class_node)
+                if class_node
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| self.loc(id.span.start) == class_loc) =>
+            {
+                Some(class_node.span())
+            }
+            _ => None,
+        }) else {
+            return false;
+        };
+        self.nodes.iter().any(|node| {
+            let node_span = node.kind().span();
+            if node_span.start < span.start || node_span.end > span.end {
+                return false;
+            }
+            let AstKind::AssignmentExpression(assignment) = node.kind() else {
+                return false;
+            };
+            matches!(
+                assignment.left.as_simple_assignment_target(),
+                Some(SimpleAssignmentTarget::StaticMemberExpression(member))
+                    if matches!(member.object, Expression::ThisExpression(_))
+                        && member.property.name == "state"
+            )
+        })
+    }
+
+    fn class_state_assignment_loc(&self, class: usize, key: &str) -> Option<LocFact> {
         let class_loc = self.arena.candidates[class].loc;
         let span = self
             .nodes
@@ -1466,40 +1561,124 @@ impl<'a> Collector<'a> {
                     Some(class_node.span())
                 }
                 _ => None,
-            });
-        let Some(span) = span else {
-            return false;
-        };
-        self.nodes.iter().any(|node| {
+            })?;
+        self.nodes.iter().find_map(|node| {
             let node_span = node.kind().span();
             if node_span.start < span.start || node_span.end > span.end {
-                return false;
+                return None;
             }
-            let AstKind::AssignmentExpression(assignment) = node.kind() else {
-                return false;
-            };
-            let Some(SimpleAssignmentTarget::StaticMemberExpression(member)) =
-                assignment.left.as_simple_assignment_target()
-            else {
-                return false;
-            };
-            if !matches!(member.object, Expression::ThisExpression(_))
-                || member.property.name != "state"
-            {
-                return false;
+            match node.kind() {
+                AstKind::AssignmentExpression(assignment) => {
+                    let Some(SimpleAssignmentTarget::StaticMemberExpression(member)) =
+                        assignment.left.as_simple_assignment_target()
+                    else {
+                        return None;
+                    };
+                    if !matches!(member.object, Expression::ThisExpression(_))
+                        || member.property.name != "state"
+                    {
+                        return None;
+                    }
+                    let Expression::ObjectExpression(object) = &assignment.right else {
+                        return None;
+                    };
+                    let found = object.properties.iter().any(|property| {
+                        matches!(
+                            property,
+                            ObjectPropertyKind::ObjectProperty(property)
+                                if !property.computed
+                                    && matches!(&property.key, PropertyKey::StaticIdentifier(name) if name.name == key)
+                        )
+                    });
+                    found.then(|| self.loc(member.property.span.start))
+                }
+                AstKind::PropertyDefinition(property)
+                    if !property.computed
+                        && matches!(&property.key, PropertyKey::StaticIdentifier(name) if name.name == "state") =>
+                {
+                    let Some(Expression::ObjectExpression(object)) = &property.value else {
+                        return None;
+                    };
+                    let found = object.properties.iter().any(|property| {
+                        matches!(
+                            property,
+                            ObjectPropertyKind::ObjectProperty(property)
+                                if !property.computed
+                                    && matches!(&property.key, PropertyKey::StaticIdentifier(name) if name.name == key)
+                        )
+                    });
+                    found.then(|| self.loc(property.key.span().start))
+                }
+                _ => None,
             }
-            let Expression::ObjectExpression(object) = &assignment.right else {
-                return false;
-            };
-            object.properties.iter().any(|property| {
-                matches!(
-                    property,
-                    ObjectPropertyKind::ObjectProperty(property)
-                        if !property.computed
-                            && matches!(&property.key, PropertyKey::StaticIdentifier(name) if name.name == key)
-                )
-            })
         })
+    }
+
+    fn class_write_target(&self, class: usize, name: &str) -> Option<String> {
+        let mut best: Option<(LocFact, String)> = None;
+        if let Some(id) = self.class_scope_id(class, name) {
+            if let Some(index) = self.arena.ids.iter().position(|candidate| *candidate == id) {
+                let loc = self.arena.candidates[index].loc;
+                best = Some((loc, id));
+            }
+        }
+        let class_span = self.class_span(class)?;
+        for (index, candidate) in self.arena.candidates.iter().enumerate() {
+            if candidate.name != name || candidate.kind != "property" {
+                continue;
+            }
+            if candidate.loc.line < class_span.0.line
+                || candidate.loc.line > class_span.1.line
+            {
+                continue;
+            }
+            if best.as_ref().is_none_or(|(_, id)| *id != self.arena.ids[index]) {
+                if best.as_ref().is_none_or(|(loc, _)| self.loc_later(candidate.loc, *loc)) {
+                    best = Some((candidate.loc, self.arena.ids[index].clone()));
+                }
+            }
+        }
+        if let Some(state) = self.class_assigned_state_var(class, name) {
+            if best.as_ref().is_none_or(|(loc, _)| self.loc_later(state.loc, *loc)) {
+                best = Some((state.loc, state.id.clone()));
+            }
+        }
+        best.map(|(_, id)| id)
+    }
+
+    fn loc_later(&self, left: LocFact, right: LocFact) -> bool {
+        (left.line, left.column) > (right.line, right.column)
+    }
+
+    fn class_span(&self, class: usize) -> Option<(LocFact, LocFact)> {
+        let class_loc = self.arena.candidates[class].loc;
+        self.nodes.iter().find_map(|node| match node.kind() {
+            AstKind::Class(class_node)
+                if class_node
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| self.loc(id.span.start) == class_loc) =>
+            {
+                Some((self.loc(class_node.span.start), self.loc(class_node.span.end)))
+            }
+            _ => None,
+        })
+    }
+
+    fn class_scope_id(&self, class: usize, name: &str) -> Option<String> {
+        self.arena.var_scope[class]
+            .and_then(|scope| self.arena.name_maps[scope].get(name).cloned())
+    }
+
+    fn class_assigned_state_var(
+        &self,
+        class: usize,
+        name: &str,
+    ) -> Option<&crate::vars::VarFact> {
+        let loc = self.class_state_assignment_loc(class, name)?;
+        self.extras.state_vars[class]
+            .iter()
+            .find(|state| state.name == name && state.loc == loc)
     }
 
     fn class_for(&self, node_id: oxc_syntax::node::NodeId) -> Option<usize> {
@@ -1833,7 +2012,7 @@ impl<'a> ArrowBody<'a> {
             },
             ArrowBody::Function(body) => return last_return_object(body),
         };
-        match expression {
+        match strip_parens(expression) {
             Expression::ObjectExpression(object) => Some(object),
             _ => None,
         }
@@ -1846,8 +2025,8 @@ fn last_return_object<'a>(body: &'a FunctionBody<'a>) -> Option<&'a ObjectExpres
         return None;
     };
     let expression = return_statement.argument.as_ref()?;
-    match expression {
-        Expression::ObjectExpression(object) => Some(&**object),
+    match strip_parens(expression) {
+        Expression::ObjectExpression(object) => Some(object),
         _ => None,
     }
 }
