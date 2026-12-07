@@ -87,6 +87,11 @@ into a PR body.
 - Performance claims need measurements: `benchmarks/analysis` (stale dist is
   rejected by design) or a `tsx` probe against `benchmarks/projects/large`.
   Report before/after numbers, not estimates.
+- Graph fidelity is measured by the golden harness:
+  `pnpm --filter @nexiq/analyser golden:dump -- --root benchmarks/projects/large
+  --out /tmp/golden/a` then `golden:diff --expected /tmp/golden/a --actual …`.
+  A graph change must keep the large-fixture self-diff at zero; see
+  `packages/analyser/scripts/golden/README.md`.
 
 ### Feature tracking
 

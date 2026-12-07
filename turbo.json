@@ -10,7 +10,7 @@
     },
     "test": {
       "dependsOn": ["build"],
-      "inputs": ["src/**", "tests/**", "vitest.config.ts", "package.json"]
+      "inputs": ["src/**", "scripts/**", "tests/**", "test/**", "vitest.config.ts", "package.json"]
     },
     "lint": {
       "dependsOn": ["build"]

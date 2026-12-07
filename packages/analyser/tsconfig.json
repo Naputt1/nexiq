@@ -51,6 +51,7 @@
   },
   "include": [
     "src",
+    "scripts",
     "*.config.ts",
   ],
   "ts-node": {

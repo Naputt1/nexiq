@@ -21,6 +21,8 @@
     "dev": "tsup --watch --onSuccess \"node dist/analyzer.js ./sample-project ./out/graph.json\"",
     "start": "node dist/analyzer.js ./sample-project ./out/graph.json",
     "snapshot": "pnpm build && echo 'Build complete' && tsx src/snapshot.ts",
+    "golden:dump": "tsx scripts/golden/dump.ts",
+    "golden:diff": "tsx scripts/golden/diff.ts",
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
