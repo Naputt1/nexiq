@@ -895,6 +895,14 @@ export interface GraphViewTask {
   runSqlite?: (
     context: TaskContext,
   ) => void | Promise<void> | Uint8Array | Promise<Uint8Array>;
+  /**
+   * Run a lightweight lazy request, such as the initial skeleton or a package
+   * expansion. The task owns the source schema and must not assume that
+   * source tables have been aggregated into `context.db`.
+   */
+  runLazySqlite?: (
+    context: TaskContext,
+  ) => void | Promise<void> | Uint8Array | Promise<Uint8Array>;
 }
 
 export interface DetailSectionProps<TGraph = unknown> {

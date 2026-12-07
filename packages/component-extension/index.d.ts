@@ -10,5 +10,6 @@ export interface TaskContext {
   sqliteBuffer?: Buffer
   lazy?: boolean
   expandedIds?: Array<string>
+  analysisPaths?: Array<string>
 }
 export declare function runComponentTaskSqlite(context: TaskContext): Buffer

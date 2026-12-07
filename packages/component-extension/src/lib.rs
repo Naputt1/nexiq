@@ -15,6 +15,160 @@ pub struct TaskContext {
     pub sqlite_buffer: Option<Buffer>,
     pub lazy: Option<bool>,
     pub expanded_ids: Option<Vec<String>>,
+    pub analysis_paths: Option<Vec<String>>,
+}
+
+fn serialize_connection(conn: &Connection) -> Result<Buffer> {
+    conn.execute_batch("COMMIT").ok();
+    conn.execute_batch("ROLLBACK").ok();
+    let mut size: i64 = 0;
+    unsafe {
+        let db = conn.handle();
+        let ptr =
+            rusqlite::ffi::sqlite3_serialize(db, b"main\0".as_ptr() as *const i8, &mut size, 0u32);
+        if ptr.is_null() {
+            return Err(Error::from_reason("sqlite3_serialize failed"));
+        }
+        let result_vec = std::slice::from_raw_parts(ptr, size as usize).to_vec();
+        rusqlite::ffi::sqlite3_free(ptr as *mut std::ffi::c_void);
+        Ok(Buffer::from(result_vec))
+    }
+}
+
+fn insert_lazy_scope_combos(
+    conn: &Connection,
+    source_alias: &str,
+    prefix: &str,
+    parent: &str,
+) -> Result<()> {
+    let sql = format!(
+        "INSERT OR REPLACE INTO out_combos (id, name, type, parent_id, color, radius, collapsed, display_name, git_status, meta_json)
+         SELECT ?1 || s.id, s.id, 'scope', NULLIF(?2, ''), NULL, 18, 1, s.id, NULL, NULL
+         FROM {alias}.scopes s
+         WHERE s.kind != 'module'
+           AND NOT EXISTS (
+             SELECT 1 FROM {alias}.scopes p WHERE p.id = s.parent_id AND p.kind != 'module'
+           )",
+        alias = source_alias
+    );
+    conn.execute(&sql, params![prefix, parent])
+        .map_err(|e| Error::from_reason(format!("Failed to insert scope combos: {}", e)))?;
+    Ok(())
+}
+
+fn insert_lazy_skeleton(
+    conn: &Connection,
+    context: &TaskContext,
+    expanded_ids: &HashSet<String>,
+) -> Result<()> {
+    let mut ins_combo = conn
+        .prepare(
+            "INSERT OR REPLACE INTO out_combos (id, name, type, parent_id, color, radius, collapsed, display_name, git_status, meta_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .map_err(|e| Error::from_reason(format!("Failed to prepare combo insert: {}", e)))?;
+
+    let selected_packages = |rows: &[(String, String, String)]| -> Vec<(String, String, String)> {
+        match &context.analysis_paths {
+            Some(paths) if !paths.is_empty() => rows
+                .iter()
+                .filter(|(_, path, _)| paths.contains(path))
+                .cloned()
+                .collect(),
+            _ => rows.to_vec(),
+        }
+    };
+
+    let package_expansions: Vec<&String> = expanded_ids
+        .iter()
+        .filter(|id| id.starts_with("package:"))
+        .collect();
+    let source_has_workspace = conn
+        .prepare("SELECT 1 FROM source.workspace_packages")
+        .is_ok();
+
+    if source_has_workspace {
+        let mut stmt = conn
+            .prepare("SELECT package_id, path, db_path FROM source.workspace_packages")
+            .map_err(|e| Error::from_reason(format!("Failed to query workspace packages: {}", e)))?;
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| Error::from_reason(format!("Failed to read workspace packages: {}", e)))?
+            .filter_map(|row| row.ok())
+            .collect();
+        let selected = selected_packages(&rows);
+
+        if package_expansions.is_empty() {
+            for (package_id, _, _) in &selected {
+                ins_combo
+                    .execute(params![
+                        format!("package:{}", package_id),
+                        package_id,
+                        "package",
+                        Option::<String>::None,
+                        Option::<String>::None,
+                        24,
+                        1,
+                        package_id,
+                        Option::<String>::None,
+                        Option::<String>::None
+                    ])
+                    .map_err(|e| Error::from_reason(format!("Failed to insert package combo: {}", e)))?;
+            }
+            return Ok(());
+        }
+
+        for (index, (package_id, _, db_path)) in selected.iter().enumerate() {
+            let combo_id = format!("package:{}", package_id);
+            if !expanded_ids.contains(&combo_id) {
+                continue;
+            }
+            let absolute_db_path = if Path::new(db_path).is_absolute() {
+                db_path.clone()
+            } else {
+                Path::new(&context.project_root)
+                    .join(db_path)
+                    .to_string_lossy()
+                    .to_string()
+            };
+            let alias = format!("lazy_pkg_{}", index);
+            if conn
+                .execute(
+                    &format!("ATTACH DATABASE ?1 AS {}", alias),
+                    params![absolute_db_path],
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let prefix = format!("workspace:{}:", package_id);
+            insert_lazy_scope_combos(conn, &alias, &prefix, &combo_id)?;
+            conn.execute(&format!("DETACH DATABASE {}", alias), []).ok();
+        }
+        return Ok(());
+    }
+
+    let package_rows: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, '', '' FROM source.packages")
+        .map_err(|e| Error::from_reason(format!("Failed to query packages: {}", e)))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(|e| Error::from_reason(format!("Failed to read packages: {}", e)))?
+        .filter_map(|row| row.ok())
+        .collect();
+    let package_id = package_rows.first().map(|row| row.0.clone());
+
+    if package_expansions.is_empty() {
+        insert_lazy_scope_combos(conn, "source", "", "")?;
+        return Ok(());
+    }
+
+    if let Some(package_id) = package_id {
+        let combo_id = format!("package:{}", package_id);
+        if expanded_ids.contains(&combo_id) {
+            insert_lazy_scope_combos(conn, "source", "", &combo_id)?;
+        }
+    }
+
+    Ok(())
 }
 
 #[napi]
@@ -30,6 +184,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )
     .map_err(|e| Error::from_reason(format!("Failed to open temp SQLite: {}", e)))?;
+    conn.execute_batch("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
+        .ok();
 
     if let Some(ref sqlite_buffer) = context.sqlite_buffer {
         // Fast path: deserialize the shared DB buffer from the JS orchestrator.
@@ -65,7 +221,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             }
         }
     } else {
-        let cache_db_path = context.cache_db_path.ok_or_else(|| {
+        let cache_db_path = context.cache_db_path.clone().ok_or_else(|| {
             Error::from_reason("cache_db_path is required for native Rust task execution")
         })?;
 
@@ -202,6 +358,30 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // 5. Ensure output tables exist
     rust_core::init_output_tables(&conn)
         .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
+
+    // Lazy skeleton or package expansion: emit combos without aggregating the
+    // whole project. Scope expansion needs the full pass below.
+    if context.lazy.unwrap_or(false) && context.sqlite_buffer.is_none() {
+        let expanded: HashSet<String> = context
+            .expanded_ids
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let has_scope_expansion = expanded
+            .iter()
+            .any(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"));
+        if !has_scope_expansion {
+            conn.execute_batch("BEGIN")
+                .map_err(|e| Error::from_reason(format!("Failed to begin lazy transaction: {}", e)))?;
+            insert_lazy_skeleton(&conn, &context, &expanded)?;
+            let result = serialize_connection(&conn)?;
+            drop(conn);
+            std::fs::remove_file(&tmp_path).ok();
+            return Ok(result);
+        }
+    }
+
     // 6. Run logic
     // Fetch necessary data
     let files: Vec<FileRow> = conn
@@ -1507,26 +1687,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     drop(ins_node);
 
     // Serialize back to buffer
-    let result = {
-        let mut size: i64 = 0;
-        conn.execute_batch("COMMIT").ok();
-        conn.execute_batch("ROLLBACK").ok();
-        unsafe {
-            let db = conn.handle();
-            let ptr = rusqlite::ffi::sqlite3_serialize(
-                db,
-                b"main\0".as_ptr() as *const i8,
-                &mut size,
-                0u32,
-            );
-            if ptr.is_null() {
-                return Err(Error::from_reason("sqlite3_serialize failed"));
-            }
-            let result_vec = std::slice::from_raw_parts(ptr, size as usize).to_vec();
-            rusqlite::ffi::sqlite3_free(ptr as *mut std::ffi::c_void);
-            Buffer::from(result_vec)
-        }
-    };
+    let result = serialize_connection(&conn)?;
 
     drop(conn);
     std::fs::remove_file(&tmp_path).ok();
