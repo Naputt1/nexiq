@@ -172,6 +172,95 @@ fn insert_lazy_skeleton(
     Ok(())
 }
 
+fn create_scope_views(
+    conn: &Connection,
+    expanded_ids: &HashSet<String>,
+) -> Result<()> {
+    let scope_ids: Vec<&String> = expanded_ids
+        .iter()
+        .filter(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"))
+        .collect();
+    if scope_ids.is_empty() {
+        return Ok(());
+    }
+
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS nexiq_target_scope_ids (id TEXT PRIMARY KEY);
+         DELETE FROM nexiq_target_scope_ids;",
+    )
+    .map_err(|e| Error::from_reason(format!("Failed to prepare target scopes: {}", e)))?;
+
+    let mut insert = conn
+        .prepare("INSERT OR IGNORE INTO nexiq_target_scope_ids (id) VALUES (?1)")
+        .map_err(|e| Error::from_reason(format!("Failed to prepare scope insert: {}", e)))?;
+    for id in scope_ids {
+        insert
+            .execute(params![id])
+            .map_err(|e| Error::from_reason(format!("Failed to record target scope: {}", e)))?;
+    }
+    drop(insert);
+
+    conn.execute_batch(
+        "CREATE TEMP TABLE nexiq_target_scopes AS
+         WITH RECURSIVE sub(id) AS (
+           SELECT s.id FROM source.scopes s
+           JOIN nexiq_target_scope_ids t ON t.id = s.id
+           UNION
+           SELECT s.id FROM source.scopes s
+           JOIN sub ON s.parent_id = sub.id
+         )
+         SELECT id FROM sub;
+
+         CREATE TEMP TABLE nexiq_target_entities AS
+         SELECT e.id FROM source.entities e
+         WHERE e.scope_id IN (SELECT id FROM nexiq_target_scopes);
+
+         CREATE TEMP VIEW files AS SELECT * FROM source.files;
+         CREATE TEMP VIEW packages AS SELECT * FROM source.packages;
+         CREATE TEMP VIEW scopes AS SELECT * FROM source.scopes;
+         CREATE TEMP VIEW exports AS SELECT * FROM source.exports;
+         CREATE TEMP VIEW entities AS
+           SELECT * FROM source.entities
+           WHERE id IN (SELECT id FROM nexiq_target_entities);
+         CREATE TEMP VIEW symbols AS
+           SELECT * FROM source.symbols
+           WHERE scope_id IN (SELECT id FROM nexiq_target_scopes);
+         CREATE TEMP VIEW renders AS
+           SELECT * FROM source.renders
+           WHERE parent_entity_id IN (SELECT id FROM nexiq_target_entities);
+         CREATE TEMP VIEW relations AS
+           SELECT * FROM source.relations r
+           WHERE r.from_id IN (SELECT id FROM nexiq_target_scopes)
+              OR r.to_id IN (SELECT id FROM nexiq_target_scopes)
+              OR r.from_id IN (SELECT id FROM nexiq_target_entities)
+              OR r.to_id IN (SELECT id FROM nexiq_target_entities)
+              OR r.from_id IN (SELECT id FROM symbols)
+              OR r.to_id IN (SELECT id FROM symbols);",
+    )
+    .map_err(|e| Error::from_reason(format!("Failed to create scope views: {}", e)))?;
+
+    Ok(())
+}
+
+fn external_scope_map(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, scope_id FROM source.symbols
+             UNION ALL SELECT id, scope_id FROM source.entities
+             UNION ALL SELECT r.id, e.scope_id FROM source.renders r
+             JOIN source.entities e ON e.id = r.parent_entity_id",
+        )
+        .map_err(|e| Error::from_reason(format!("Failed to prepare external scopes: {}", e)))?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| Error::from_reason(format!("Failed to read external scopes: {}", e)))?;
+    for row in rows.flatten() {
+        map.insert(row.0, row.1);
+    }
+    Ok(map)
+}
+
 fn try_lazy_skeleton(
     conn: &Connection,
     context: &TaskContext,
@@ -271,8 +360,19 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
 
         rust_core::init_output_tables(&conn)
             .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
-        rust_core::create_source_views(&conn, "source")
-            .map_err(|e| Error::from_reason(format!("Failed to create source views: {}", e)))?;
+        if context.lazy.unwrap_or(false) {
+            let expanded: HashSet<String> = context
+                .expanded_ids
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            create_scope_views(&conn, &expanded)?;
+        } else {
+            rust_core::create_source_views(&conn, "source").map_err(|e| {
+                Error::from_reason(format!("Failed to create source views: {}", e))
+            })?;
+        }
     } else {
         let cache_db_path = context.cache_db_path.clone().ok_or_else(|| {
             Error::from_reason("cache_db_path is required for native Rust task execution")
@@ -673,6 +773,12 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             expanded_ids.insert(top.clone());
         }
     }
+
+    let external_scope = if lazy && context.source_db_path.is_some() {
+        external_scope_map(&conn).unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
 
     for sym in &symbols {
         if let Some(entity) = entity_by_id.get(sym.entity_id.as_str()).copied() {
@@ -1648,6 +1754,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 Some(entity.scope_id.as_str())
             } else if let Some(scope) = render_scope.get(id) {
                 Some(*scope)
+            } else if let Some(scope) = external_scope.get(id) {
+                Some(scope.as_str())
             } else {
                 None
             };
