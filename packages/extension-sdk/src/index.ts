@@ -512,9 +512,22 @@ export interface TaskContext {
    */
   detailBuffer?: SharedArrayBuffer;
   /**
+   * Read-only source database the task should query. Native tasks can attach it
+   * and expose its tables through views instead of receiving a serialized copy.
+   */
+  sourceDbPath?: string;
+  /**
    * Serialized SQLite database buffer containing both input data and output tables.
    */
   sqliteBuffer?: Uint8Array;
+  /**
+   * Generate a skeleton that can be expanded on demand instead of the full graph.
+   */
+  lazy?: boolean;
+  /**
+   * Combo or package ids whose children should be included in a lazy view.
+   */
+  expandedIds?: string[];
 }
 
 /**
@@ -885,6 +898,14 @@ export interface GraphViewTask {
    * The database is expected to be initialized with input data and out_* tables.
    */
   runSqlite?: (
+    context: TaskContext,
+  ) => void | Promise<void> | Uint8Array | Promise<Uint8Array>;
+  /**
+   * Run a lightweight lazy request, such as the initial skeleton or a package
+   * expansion. The task owns the source schema and must not assume that
+   * source tables have been aggregated into `context.db`.
+   */
+  runLazySqlite?: (
     context: TaskContext,
   ) => void | Promise<void> | Uint8Array | Promise<Uint8Array>;
 }

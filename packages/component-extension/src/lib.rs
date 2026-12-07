@@ -12,7 +12,285 @@ pub struct TaskContext {
     pub project_root: String,
     pub view_type: String,
     pub cache_db_path: Option<String>,
+    pub source_db_path: Option<String>,
     pub sqlite_buffer: Option<Buffer>,
+    pub lazy: Option<bool>,
+    pub expanded_ids: Option<Vec<String>>,
+    pub analysis_paths: Option<Vec<String>>,
+}
+
+fn serialize_connection(conn: &Connection) -> Result<Buffer> {
+    conn.execute_batch("COMMIT").ok();
+    conn.execute_batch("ROLLBACK").ok();
+    let mut size: i64 = 0;
+    unsafe {
+        let db = conn.handle();
+        let ptr =
+            rusqlite::ffi::sqlite3_serialize(db, b"main\0".as_ptr() as *const i8, &mut size, 0u32);
+        if ptr.is_null() {
+            return Err(Error::from_reason("sqlite3_serialize failed"));
+        }
+        let result_vec = std::slice::from_raw_parts(ptr, size as usize).to_vec();
+        rusqlite::ffi::sqlite3_free(ptr as *mut std::ffi::c_void);
+        Ok(Buffer::from(result_vec))
+    }
+}
+
+fn insert_lazy_scope_combos(
+    conn: &Connection,
+    source_alias: &str,
+    prefix: &str,
+    parent: &str,
+) -> Result<()> {
+    let sql = format!(
+        "INSERT OR REPLACE INTO out_combos (id, name, type, parent_id, color, radius, collapsed, display_name, git_status, meta_json)
+         SELECT ?1 || s.id, s.id, 'scope', NULLIF(?2, ''), NULL, 18, 1, s.id, NULL, NULL
+         FROM {alias}.scopes s
+         WHERE s.kind != 'module'
+           AND NOT EXISTS (
+             SELECT 1 FROM {alias}.scopes p WHERE p.id = s.parent_id AND p.kind != 'module'
+           )",
+        alias = source_alias
+    );
+    conn.execute(&sql, params![prefix, parent])
+        .map_err(|e| Error::from_reason(format!("Failed to insert scope combos: {}", e)))?;
+    Ok(())
+}
+
+fn insert_lazy_skeleton(
+    conn: &Connection,
+    context: &TaskContext,
+    expanded_ids: &HashSet<String>,
+) -> Result<()> {
+    let mut ins_combo = conn
+        .prepare(
+            "INSERT OR REPLACE INTO out_combos (id, name, type, parent_id, color, radius, collapsed, display_name, git_status, meta_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )
+        .map_err(|e| Error::from_reason(format!("Failed to prepare combo insert: {}", e)))?;
+
+    let selected_packages = |rows: &[(String, String, String)]| -> Vec<(String, String, String)> {
+        match &context.analysis_paths {
+            Some(paths) if !paths.is_empty() => rows
+                .iter()
+                .filter(|(_, path, _)| paths.contains(path))
+                .cloned()
+                .collect(),
+            _ => rows.to_vec(),
+        }
+    };
+
+    let package_expansions: Vec<&String> = expanded_ids
+        .iter()
+        .filter(|id| id.starts_with("package:"))
+        .collect();
+    let source_has_workspace = conn
+        .prepare("SELECT 1 FROM source.workspace_packages")
+        .is_ok();
+
+    if source_has_workspace {
+        let mut stmt = conn
+            .prepare("SELECT package_id, path, db_path FROM source.workspace_packages")
+            .map_err(|e| Error::from_reason(format!("Failed to query workspace packages: {}", e)))?;
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .map_err(|e| Error::from_reason(format!("Failed to read workspace packages: {}", e)))?
+            .filter_map(|row| row.ok())
+            .collect();
+        let selected = selected_packages(&rows);
+
+        if package_expansions.is_empty() {
+            for (package_id, _, _) in &selected {
+                ins_combo
+                    .execute(params![
+                        format!("package:{}", package_id),
+                        package_id,
+                        "package",
+                        Option::<String>::None,
+                        Option::<String>::None,
+                        24,
+                        1,
+                        package_id,
+                        Option::<String>::None,
+                        Option::<String>::None
+                    ])
+                    .map_err(|e| Error::from_reason(format!("Failed to insert package combo: {}", e)))?;
+            }
+            return Ok(());
+        }
+
+        for (index, (package_id, _, db_path)) in selected.iter().enumerate() {
+            let combo_id = format!("package:{}", package_id);
+            if !expanded_ids.contains(&combo_id) {
+                continue;
+            }
+            let absolute_db_path = if Path::new(db_path).is_absolute() {
+                db_path.clone()
+            } else {
+                Path::new(&context.project_root)
+                    .join(db_path)
+                    .to_string_lossy()
+                    .to_string()
+            };
+            let alias = format!("lazy_pkg_{}", index);
+            if conn
+                .execute(
+                    &format!("ATTACH DATABASE ?1 AS {}", alias),
+                    params![absolute_db_path],
+                )
+                .is_err()
+            {
+                continue;
+            }
+            let prefix = format!("workspace:{}:", package_id);
+            insert_lazy_scope_combos(conn, &alias, &prefix, &combo_id)?;
+            conn.execute(&format!("DETACH DATABASE {}", alias), []).ok();
+        }
+        return Ok(());
+    }
+
+    let package_rows: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, '', '' FROM source.packages")
+        .map_err(|e| Error::from_reason(format!("Failed to query packages: {}", e)))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .map_err(|e| Error::from_reason(format!("Failed to read packages: {}", e)))?
+        .filter_map(|row| row.ok())
+        .collect();
+    let package_id = package_rows.first().map(|row| row.0.clone());
+
+    if package_expansions.is_empty() {
+        insert_lazy_scope_combos(conn, "source", "", "")?;
+        return Ok(());
+    }
+
+    if let Some(package_id) = package_id {
+        let combo_id = format!("package:{}", package_id);
+        if expanded_ids.contains(&combo_id) {
+            insert_lazy_scope_combos(conn, "source", "", &combo_id)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn create_scope_views(
+    conn: &Connection,
+    expanded_ids: &HashSet<String>,
+) -> Result<()> {
+    let scope_ids: Vec<&String> = expanded_ids
+        .iter()
+        .filter(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"))
+        .collect();
+    if scope_ids.is_empty() {
+        return Ok(());
+    }
+
+    conn.execute_batch(
+        "CREATE TEMP TABLE IF NOT EXISTS nexiq_target_scope_ids (id TEXT PRIMARY KEY);
+         DELETE FROM nexiq_target_scope_ids;",
+    )
+    .map_err(|e| Error::from_reason(format!("Failed to prepare target scopes: {}", e)))?;
+
+    let mut insert = conn
+        .prepare("INSERT OR IGNORE INTO nexiq_target_scope_ids (id) VALUES (?1)")
+        .map_err(|e| Error::from_reason(format!("Failed to prepare scope insert: {}", e)))?;
+    for id in scope_ids {
+        insert
+            .execute(params![id])
+            .map_err(|e| Error::from_reason(format!("Failed to record target scope: {}", e)))?;
+    }
+    drop(insert);
+
+    conn.execute_batch(
+        "CREATE TEMP TABLE nexiq_target_scopes AS
+         WITH RECURSIVE sub(id) AS (
+           SELECT s.id FROM source.scopes s
+           JOIN nexiq_target_scope_ids t ON t.id = s.id
+           UNION
+           SELECT s.id FROM source.scopes s
+           JOIN sub ON s.parent_id = sub.id
+         )
+         SELECT id FROM sub;
+
+         CREATE TEMP TABLE nexiq_target_entities AS
+         SELECT e.id FROM source.entities e
+         WHERE e.scope_id IN (SELECT id FROM nexiq_target_scopes);
+
+         CREATE TEMP VIEW files AS SELECT * FROM source.files;
+         CREATE TEMP VIEW packages AS SELECT * FROM source.packages;
+         CREATE TEMP VIEW scopes AS SELECT * FROM source.scopes;
+         CREATE TEMP VIEW exports AS SELECT * FROM source.exports;
+         CREATE TEMP VIEW entities AS
+           SELECT * FROM source.entities
+           WHERE id IN (SELECT id FROM nexiq_target_entities);
+         CREATE TEMP VIEW symbols AS
+           SELECT * FROM source.symbols
+           WHERE scope_id IN (SELECT id FROM nexiq_target_scopes);
+         CREATE TEMP VIEW renders AS
+           SELECT * FROM source.renders
+           WHERE parent_entity_id IN (SELECT id FROM nexiq_target_entities);
+         CREATE TEMP VIEW relations AS
+           SELECT * FROM source.relations r
+           WHERE r.from_id IN (SELECT id FROM nexiq_target_scopes)
+              OR r.to_id IN (SELECT id FROM nexiq_target_scopes)
+              OR r.from_id IN (SELECT id FROM nexiq_target_entities)
+              OR r.to_id IN (SELECT id FROM nexiq_target_entities)
+              OR r.from_id IN (SELECT id FROM symbols)
+              OR r.to_id IN (SELECT id FROM symbols);",
+    )
+    .map_err(|e| Error::from_reason(format!("Failed to create scope views: {}", e)))?;
+
+    Ok(())
+}
+
+fn external_scope_map(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut map = HashMap::new();
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, scope_id FROM source.symbols
+             UNION ALL SELECT id, scope_id FROM source.entities
+             UNION ALL SELECT r.id, e.scope_id FROM source.renders r
+             JOIN source.entities e ON e.id = r.parent_entity_id",
+        )
+        .map_err(|e| Error::from_reason(format!("Failed to prepare external scopes: {}", e)))?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .map_err(|e| Error::from_reason(format!("Failed to read external scopes: {}", e)))?;
+    for row in rows.flatten() {
+        map.insert(row.0, row.1);
+    }
+    Ok(map)
+}
+
+fn try_lazy_skeleton(
+    conn: &Connection,
+    context: &TaskContext,
+    tmp_path: &str,
+) -> Result<Option<Buffer>> {
+    if !context.lazy.unwrap_or(false) {
+        return Ok(None);
+    }
+
+    let expanded: HashSet<String> = context
+        .expanded_ids
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let has_scope_expansion = expanded
+        .iter()
+        .any(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"));
+    if has_scope_expansion {
+        return Ok(None);
+    }
+
+    rust_core::init_output_tables(conn)
+        .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
+    conn.execute_batch("BEGIN")
+        .map_err(|e| Error::from_reason(format!("Failed to begin lazy transaction: {}", e)))?;
+    insert_lazy_skeleton(conn, context, &expanded)?;
+    let result = serialize_connection(conn)?;
+    std::fs::remove_file(tmp_path).ok();
+    Ok(Some(result))
 }
 
 #[napi]
@@ -28,6 +306,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )
     .map_err(|e| Error::from_reason(format!("Failed to open temp SQLite: {}", e)))?;
+    conn.execute_batch("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
+        .ok();
 
     if let Some(ref sqlite_buffer) = context.sqlite_buffer {
         // Fast path: deserialize the shared DB buffer from the JS orchestrator.
@@ -62,8 +342,39 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 )));
             }
         }
+    } else if let Some(source_db_path) = context.source_db_path.clone() {
+        // Source mode: read the database in place through views instead of
+        // copying every table into main or serializing a buffer.
+        conn.execute("ATTACH DATABASE ?1 AS source", params![source_db_path])
+            .map_err(|e| Error::from_reason(format!("Failed to attach source database: {}", e)))?;
+        conn.execute_batch(
+            "PRAGMA source.cache_size = -262144; PRAGMA source.mmap_size = 268435456;",
+        )
+        .ok();
+
+        if let Some(result) = try_lazy_skeleton(&conn, &context, &tmp_path)? {
+            drop(conn);
+            std::fs::remove_file(&tmp_path).ok();
+            return Ok(result);
+        }
+
+        rust_core::init_output_tables(&conn)
+            .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
+        if context.lazy.unwrap_or(false) {
+            let expanded: HashSet<String> = context
+                .expanded_ids
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            create_scope_views(&conn, &expanded)?;
+        } else {
+            rust_core::create_source_views(&conn, "source").map_err(|e| {
+                Error::from_reason(format!("Failed to create source views: {}", e))
+            })?;
+        }
     } else {
-        let cache_db_path = context.cache_db_path.ok_or_else(|| {
+        let cache_db_path = context.cache_db_path.clone().ok_or_else(|| {
             Error::from_reason("cache_db_path is required for native Rust task execution")
         })?;
 
@@ -75,6 +386,12 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         // 2. Attach the cache database read-only
         conn.execute("ATTACH DATABASE ?1 AS source", params![cache_db_path])
             .map_err(|e| Error::from_reason(format!("Failed to attach cache database: {}", e)))?;
+
+        if let Some(result) = try_lazy_skeleton(&conn, &context, &tmp_path)? {
+            drop(conn);
+            std::fs::remove_file(&tmp_path).ok();
+            return Ok(result);
+        }
 
         let is_monorepo = conn
             .prepare("SELECT 1 FROM source.workspace_packages")
@@ -200,6 +517,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // 5. Ensure output tables exist
     rust_core::init_output_tables(&conn)
         .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
+
     // 6. Run logic
     // Fetch necessary data
     let files: Vec<FileRow> = conn
@@ -407,6 +725,60 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             map.entry(symbol.entity_id.as_str()).or_insert(symbol);
             map
         });
+    let symbol_scope: HashMap<&str, &str> = symbols
+        .iter()
+        .map(|symbol| (symbol.id.as_str(), symbol.scope_id.as_str()))
+        .collect();
+    let render_scope: HashMap<&str, &str> = renders
+        .iter()
+        .filter_map(|render| {
+            scope_by_entity
+                .get(render.parent_entity_id.as_str())
+                .map(|scope| (render.id.as_str(), scope.id.as_str()))
+        })
+        .collect();
+    let mut scope_top_level: HashMap<String, String> = HashMap::new();
+    for scope in &scopes {
+        if scope.kind == "module" {
+            continue;
+        }
+        let mut current = scope.id.as_str();
+        loop {
+            let Some(parent) = scope_by_id
+                .get(current)
+                .and_then(|s| s.parent_id.as_deref())
+            else {
+                break;
+            };
+            let Some(parent_scope) = scope_by_id.get(parent).copied() else {
+                break;
+            };
+            if parent_scope.kind == "module" {
+                break;
+            }
+            current = parent;
+        }
+        scope_top_level.insert(scope.id.clone(), current.to_string());
+    }
+
+    let lazy = context.lazy.unwrap_or(false);
+    let mut expanded_ids: HashSet<String> = context
+        .expanded_ids
+        .clone()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    for id in expanded_ids.clone() {
+        if let Some(top) = scope_top_level.get(&id) {
+            expanded_ids.insert(top.clone());
+        }
+    }
+
+    let external_scope = if lazy && context.source_db_path.is_some() {
+        external_scope_map(&conn).unwrap_or_default()
+    } else {
+        HashMap::new()
+    };
 
     for sym in &symbols {
         if let Some(entity) = entity_by_id.get(sym.entity_id.as_str()).copied() {
@@ -458,6 +830,15 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // --- Pre-processing: Effect Scopes ---
     let mut effect_scopes: Vec<(String, i32, i32, i32, i32, i32)> = Vec::new();
     for entity in &entities {
+        if lazy {
+            let top = scope_top_level
+                .get(&entity.scope_id)
+                .map(String::as_str)
+                .unwrap_or(entity.scope_id.as_str());
+            if !expanded_ids.contains(top) && !expanded_ids.contains(entity.scope_id.as_str()) {
+                continue;
+            }
+        }
         let prefix = if entity.id.starts_with("workspace:") {
             let parts: Vec<&str> = entity.id.split(':').collect();
             if parts.len() >= 3 {
@@ -494,6 +875,44 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     }
 
     let use_package_combos = packages.len() > 1;
+    let top_level_scope_id = |scope_id: &str| -> String {
+        scope_top_level
+            .get(scope_id)
+            .cloned()
+            .unwrap_or_else(|| scope_id.to_string())
+    };
+    let package_combo_for_scope = |scope_id: &str| -> Option<String> {
+        scope_by_id
+            .get(scope_id)
+            .and_then(|scope| file_info_map.get(&scope.file_id))
+            .and_then(|file| file.package_id.as_ref())
+            .map(|package_id| format!("package:{}", package_id))
+    };
+    let is_scope_content_visible = |scope_id: &str| -> bool {
+        if !lazy {
+            return true;
+        }
+        let top = top_level_scope_id(scope_id);
+        expanded_ids.contains(top.as_str()) || expanded_ids.contains(scope_id)
+    };
+    let is_scope_combo_visible = |scope_id: &str, is_top_level: bool| -> bool {
+        if !lazy {
+            return true;
+        }
+        let top = top_level_scope_id(scope_id);
+        if expanded_ids.contains(top.as_str()) {
+            return true;
+        }
+        if !is_top_level {
+            return false;
+        }
+        if use_package_combos {
+            return package_combo_for_scope(scope_id)
+                .map(|package_combo| expanded_ids.contains(package_combo.as_str()))
+                .unwrap_or(false);
+        }
+        false
+    };
     let mut added_combos = HashSet::new();
     let mut added_nodes = HashSet::new();
 
@@ -649,10 +1068,17 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         if scope.kind == "module" {
             continue;
         }
+        let is_top_level = scope_top_level
+            .get(&scope.id)
+            .map(|top| top == &scope.id)
+            .unwrap_or(true);
+        if !is_scope_combo_visible(&scope.id, is_top_level) {
+            continue;
+        }
         let mut parent_id = scope.parent_id.clone().and_then(|pid| {
-            scopes
-                .iter()
-                .find(|s| s.id == pid && s.kind != "module")
+            scope_by_id
+                .get(pid.as_str())
+                .filter(|parent| parent.kind != "module")
                 .map(|_| pid)
         });
         if parent_id.is_none() && use_package_combos {
@@ -693,7 +1119,9 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         if let Some(path_str) = &symbol.path {
             if !path_str.is_empty()
                 && path_str != "[]"
-                && entities.iter().any(|e| e.id == symbol.entity_id && e.kind == "hook")
+                && entity_by_id
+                    .get(symbol.entity_id.as_str())
+                    .is_some_and(|e| e.kind == "hook")
             {
                 hook_entities_with_paths.insert(symbol.entity_id.clone());
             }
@@ -734,6 +1162,13 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         }
 
         let scope = scope_by_id.get(symbol.scope_id.as_str()).copied();
+        if lazy
+            && !scope
+                .map(|s| is_scope_content_visible(&s.id))
+                .unwrap_or(false)
+        {
+            continue;
+        }
         let file_info = scope.and_then(|s| file_info_map.get(&s.file_id));
         let block_scope = scope_by_entity.get(entity.id.as_str()).copied();
 
@@ -1013,9 +1448,16 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // 3. Renders
     for render in &renders {
         let file_info = file_info_map.get(&render.file_id);
-        let parent_scope = scopes
-            .iter()
-            .find(|s| s.entity_id == Some(render.parent_entity_id.clone()));
+        let parent_scope = scope_by_entity
+            .get(render.parent_entity_id.as_str())
+            .copied();
+        if lazy
+            && !parent_scope
+                .map(|s| is_scope_content_visible(&s.id))
+                .unwrap_or(false)
+        {
+            continue;
+        }
 
         let mut pc_id = render
             .parent_render_id
@@ -1138,6 +1580,15 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
 
     // Hook metadata: Effects and ReactDeps
     for entity in &entities {
+        if lazy {
+            let top = scope_top_level
+                .get(&entity.scope_id)
+                .map(String::as_str)
+                .unwrap_or(entity.scope_id.as_str());
+            if !expanded_ids.contains(top) && !expanded_ids.contains(entity.scope_id.as_str()) {
+                continue;
+            }
+        }
         // Find the prefix for monorepos
         let prefix = if entity.id.starts_with("workspace:") {
             let parts: Vec<&str> = entity.id.split(':').collect();
@@ -1288,6 +1739,80 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         }
     }
 
+    // In lazy mode, edges whose endpoints are not loaded are aggregated onto
+    // the nearest visible combo instead of being dropped.
+    if lazy {
+        let visible_endpoint = |id: &str| -> Option<String> {
+            if added_nodes.contains(id) || added_combos.contains(id) {
+                return Some(id.to_string());
+            }
+            let scope_id = if scope_top_level.contains_key(id) {
+                Some(id)
+            } else if let Some(scope) = symbol_scope.get(id) {
+                Some(*scope)
+            } else if let Some(entity) = entity_by_id.get(id) {
+                Some(entity.scope_id.as_str())
+            } else if let Some(scope) = render_scope.get(id) {
+                Some(*scope)
+            } else if let Some(scope) = external_scope.get(id) {
+                Some(scope.as_str())
+            } else {
+                None
+            };
+            let scope_id = scope_id?;
+            let top = top_level_scope_id(scope_id);
+            if added_combos.contains(&top) {
+                return Some(top);
+            }
+            if use_package_combos {
+                if let Some(package_combo) = package_combo_for_scope(scope_id) {
+                    if added_combos.contains(&package_combo) {
+                        return Some(package_combo);
+                    }
+                }
+            }
+            if added_combos.contains(scope_id) {
+                return Some(scope_id.to_string());
+            }
+            None
+        };
+
+        let mut exact: HashMap<String, (String, String, String, i32, Vec<serde_json::Value>)> =
+            HashMap::new();
+        let mut aggregated: HashMap<
+            (String, String, String),
+            (i32, Vec<serde_json::Value>),
+        > = HashMap::new();
+        for (id, (source, target, kind, count, usages)) in edge_map.drain() {
+            let Some(visible_source) = visible_endpoint(&source) else {
+                continue;
+            };
+            let Some(visible_target) = visible_endpoint(&target) else {
+                continue;
+            };
+            if visible_source == visible_target {
+                continue;
+            }
+            if visible_source == source && visible_target == target {
+                exact.insert(
+                    id,
+                    (visible_source, visible_target, kind, count, usages),
+                );
+            } else {
+                let entry = aggregated
+                    .entry((visible_source, visible_target, kind))
+                    .or_insert_with(|| (0, Vec::new()));
+                entry.0 += count;
+                entry.1.extend(usages);
+            }
+        }
+        for ((source, target, kind), (count, usages)) in aggregated {
+            let id = format!("agg:{}:{}:{}", source, target, kind);
+            exact.insert(id, (source, target, kind, count, usages));
+        }
+        edge_map = exact;
+    }
+
     // Flush Edges
     for (id, (source, target, kind, count, usages)) in edge_map {
         let meta = if usages.is_empty() {
@@ -1306,26 +1831,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     drop(ins_node);
 
     // Serialize back to buffer
-    let result = {
-        let mut size: i64 = 0;
-        conn.execute_batch("COMMIT").ok();
-        conn.execute_batch("ROLLBACK").ok();
-        unsafe {
-            let db = conn.handle();
-            let ptr = rusqlite::ffi::sqlite3_serialize(
-                db,
-                b"main\0".as_ptr() as *const i8,
-                &mut size,
-                0u32,
-            );
-            if ptr.is_null() {
-                return Err(Error::from_reason("sqlite3_serialize failed"));
-            }
-            let result_vec = std::slice::from_raw_parts(ptr, size as usize).to_vec();
-            rusqlite::ffi::sqlite3_free(ptr as *mut std::ffi::c_void);
-            Buffer::from(result_vec)
-        }
-    };
+    let result = serialize_connection(&conn)?;
 
     drop(conn);
     std::fs::remove_file(&tmp_path).ok();

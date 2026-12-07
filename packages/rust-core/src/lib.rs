@@ -98,6 +98,34 @@ pub fn init_output_tables(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+/// Expose an attached source database under the flat table names tasks expect.
+/// Views are metadata only; no rows are copied.
+pub fn create_source_views(conn: &Connection, source_alias: &str) -> rusqlite::Result<()> {
+    let sql = format!(
+        "SELECT name FROM {}.sqlite_master WHERE type IN ('table', 'view')",
+        source_alias
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let names: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .filter_map(|row| row.ok())
+        .collect();
+
+    for name in names {
+        if name.starts_with("sqlite_") || name.starts_with("out_") {
+            continue;
+        }
+        let escaped = name.replace('"', "\"\"");
+        conn.execute_batch(&format!(
+            "CREATE TEMP VIEW IF NOT EXISTS \"{name}\" AS SELECT * FROM \"{alias}\".\"{name}\"",
+            name = escaped,
+            alias = source_alias
+        ))?;
+    }
+
+    Ok(())
+}
+
 pub fn table_exists(conn: &Connection, name: &str) -> bool {
     let sql = "SELECT 1 FROM sqlite_master WHERE name = ?1 AND type IN ('table', 'view')
                UNION ALL
