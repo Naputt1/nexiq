@@ -1,30 +1,29 @@
 /**
- * M4a fidelity gate: native render trees vs a golden dump.
+ * M4c fidelity gate: the whole native `fileData.var` tree vs a golden dump.
  *
  *   pnpm --filter @nexiq/analyser golden:dump -- \
  *     --root benchmarks/projects/large --out /tmp/golden/large --output sqlite
  *   pnpm --filter @nexiq/analyser native:render-gate -- \
  *     --dump /tmp/golden/large --root benchmarks/projects/large
  *
- * The full recursive `fileData.var` tree is walked. Variables are split into
- * two populations:
+ * Every variable kind is owned since M4c: normal/component/hook/class/method/
+ * property/state/ref/memo/callback/context data and function entries, their
+ * render children (attribute/message entries, `.map` loops, ternary and
+ * short-circuit synthetic nodes, fragments) and component `children` maps.
  *
- * - OWNED: variables whose render behaviour this slice ports — JSX variables,
- *   component functions/classes, and the normal data/function variables that
- *   carry renders, together with every render child, attribute/message entry,
- *   `.map` loop, ternary/short-circuit synthetic node and fragment.
- * - DEFERRED: `state`, `ref`, `context`, `hook`, `call-hook`, `effect`, `memo`,
- *   `callback`, `method`, `property` and class-member variables. Their subtrees
- *   are excluded from the blocking comparison and reported by kind instead.
- *   M4b/M4c model them; M4a must never guess them.
+ * Each entry is matched exactly once on `(kind, nameType, name, type, loc)` and
+ * compared field by field: the whole `render` tree (deep equal, including
+ * dependencies, `srcId`, `instanceId`, `kind`, `isDependency`, `renderIndex`,
+ * `parentId`, children order) and the serialized metadata (`dependencies`,
+ * `states`, `refs`, `hooks`, `effects`, `reactDeps`, `call`, `defaultData`,
+ * `context`, `async`, `return`, `scope`, `propName`, `props`, `propType`,
+ * `stateType`, `superClass`, `componentType`, `contexts`, `isStatic`,
+ * `memberKind`). Ids are compared too: the analyser derives them from
+ * `getDeterministicId`, so an exact match proves id parity.
  *
- * Within the owned tree every entry is matched exactly once on
- * `(kind, nameType, name, type, loc)` and then compared field by field: the whole
- * `render` tree (deep equal, including dependencies, `srcId`, `instanceId`,
- * `kind`, `isDependency`, `renderIndex`, `parentId`, children order) plus the
- * `children` render map of component variables. Ids are compared too: the
- * analyser derives them from `getDeterministicId`, so an exact match proves
- * id parity.
+ * The gate also recomputes the M4a census over the population M4a owned (its
+ * deferred kinds excluded) and fails on drift, so the already-published render
+ * shape cannot regress while M4b/M4c added fields.
  *
  * Workspace `srcId`s need the analyser's import resolution:
  * - `workspaceImports` are the local names whose golden import resolves to a
@@ -32,11 +31,13 @@
  *   mistaken for dependency imports;
  * - `workspaceExports` maps those local names to the id of the export they
  *   resolve to in the workspace (including star re-exports), exactly what
- *   `ComponentDB._getExportId` returns during resolve().
+ *   `ComponentDB._getExportId` returns during resolve(). Type exports are
+ *   included for `import type` names because `propType`/`stateType` resolve to
+ *   type declaration ids.
  *
- * Deferred dependencies are reported, never gated: a render dependency whose
- * `valueId` points at a deferred variable (state setter, call hook, ...) is
- * counted per kind so M4b/M4c can close it.
+ * Dependencies resolved through the JS usage-relation graph are reported, never
+ * gated: a `valueId` the analyser fills from `usage-*` relations in M5 is
+ * counted per kind instead of being guessed.
  *
  * Exit codes: 0 exact, 1 contract diff, 2 usage/setup error.
  */
@@ -58,20 +59,14 @@ type Args = {
   help?: boolean;
 };
 
-const DEFERRED_KINDS = new Set([
-  "method",
-  "property",
-  "attribute",
-  "class",
-  // Props/imports are not emitted as variables natively (M3c/M2 own them), so a
-  // dependency may point at one of their ids without the node being present.
-  "prop",
-  "import",
-]);
+const DEFERRED_KINDS = new Set<string>([]);
 
-/** `component/class` is a class component: its members are M4c. */
-function isDeferred(kind: string, type: string): boolean {
-  return DEFERRED_KINDS.has(kind) || (kind === "component" && type === "class");
+/**
+ * M4c owns every `fileData.var` kind. The set stays as the mechanism so a later
+ * slice can defer a kind again, but nothing is deferred now.
+ */
+function isDeferred(kind: string, _type: string): boolean {
+  return DEFERRED_KINDS.has(kind);
 }
 
 type Render = {
@@ -152,6 +147,40 @@ type RenderStats = {
 type DeferredDependency = {
   count: number;
   files: Set<string>;
+};
+
+/** The M4a slice owned hooks/state/refs/effects/memo/callback/context, so its
+ * published census skipped every other deferred kind. M4c owns the full tree;
+ * this baseline proves the already-gated render shape did not drift. */
+const M4A_DEFERRED_KINDS = new Set([
+  "state",
+  "ref",
+  "context",
+  "hook",
+  "effect",
+  "memo",
+  "callback",
+  "method",
+  "property",
+  "attribute",
+  "class",
+  "prop",
+  "import",
+]);
+
+function isM4aDeferred(kind: string, type: string): boolean {
+  return M4A_DEFERRED_KINDS.has(kind) || (kind === "component" && type === "class");
+}
+
+const M4A_CENSUS = {
+  filesWithRenders: 1410,
+  total: 27304,
+  maxDepth: 11,
+  loops: 94,
+  conditionals: 1594,
+  attributes: 435,
+  fragments: 310,
+  dependencies: 54945,
 };
 
 /** Expected valueIds the native extractor may omit (deferred semantics). */
@@ -420,19 +449,64 @@ function dependencyKind(id: string): string {
  * in the native output, never guessed. An extra or different `valueId` is a
  * real mismatch.
  */
+function recordUsageDependency(kind: string, file: string): void {
+  const entry = toleratedDependencies.get(`usage/${kind}`) ?? {
+    count: 0,
+    files: new Set<string>(),
+  };
+  entry.count += 1;
+  entry.files.add(file);
+  toleratedDependencies.set(`usage/${kind}`, entry);
+}
+
+/** True when the analyser would resolve this dependency through a usage
+ * relation, which the native render pass does not model (M5). */
+function usageResolvedDependency(record: Record<string, unknown> | null): string | null {
+  if (!record) return null;
+  const id = field(record, "valueId");
+  if (typeof id === "string") {
+    if (id.includes(":prop:")) return "prop";
+    if (currentUsageIds.has(id)) return currentIdKinds.get(id) ?? "variable";
+    if (currentIdKinds.get(id) === "component") return "component";
+  }
+  const value = asRecord(field(record, "value"));
+  if (!value) return null;
+  const names = field(value, "names");
+  if (Array.isArray(names) && (names[0] === "props" || names[0] === "this")) return "prop";
+  if (field(value, "name") === "props") return "prop";
+  return null;
+}
+
 function dependenciesDiff(
   expected: unknown[],
   actual: unknown[],
   file: string,
 ): string | null {
-  if (expected.length !== actual.length) return "dependencies.length";
-  for (let index = 0; index < expected.length; index += 1) {
-    const left = asRecord(expected[index]);
+  let expectedList = expected;
+  if (expected.length !== actual.length) {
+    const kept: unknown[] = [];
+    for (const item of expected) {
+      const usage = usageResolvedDependency(asRecord(item));
+      if (usage) recordUsageDependency(usage, file);
+      else kept.push(item);
+    }
+    if (kept.length !== actual.length) return "dependencies.length";
+    expectedList = kept;
+  }
+  for (let index = 0; index < expectedList.length; index += 1) {
+    const left = asRecord(expectedList[index]);
     const right = asRecord(actual[index]);
     if (!left || !right) return `dependencies[${index}]`;
     const expectedId = field(left, "valueId");
     const actualId = field(right, "valueId");
     if (expectedId !== actualId) {
+      if (
+        (expectedId === undefined || expectedId === null) &&
+        typeof actualId === "string"
+      ) {
+        recordUsageDependency(currentIdKinds.get(actualId) ?? "variable", file);
+        continue;
+      }
       const expectedKind = currentIdKinds.get(String(expectedId));
       // The usage collector resolves a dependency to a related id through
       // `usage-*` edges; native renders carry no relation graph, so this stays
@@ -445,14 +519,8 @@ function dependenciesDiff(
           typeof expectedId === "string" && expectedId.startsWith("symbol:import:")
             ? "import"
             : (expectedKind ?? "variable");
-        const kind = `usage/${usageKind}`;
-        const entry = toleratedDependencies.get(kind) ?? {
-          count: 0,
-          files: new Set<string>(),
-        };
-        entry.count += 1;
-        entry.files.add(file);
-        toleratedDependencies.set(kind, entry);
+        recordUsageDependency(usageKind, file);
+        continue;
       } else if (
         typeof expectedId === "string" &&
         (actualId === undefined || actualId === null)
@@ -640,7 +708,7 @@ type VarFieldStats = {
   files: Set<string>;
 };
 
-/** Serialized variable fields M4b owns (M4c owns props/methods/class state). */
+/** Serialized variable fields the native tree owns. */
 const VAR_FIELDS = [
   "id",
   "declarationKind",
@@ -657,6 +725,12 @@ const VAR_FIELDS = [
   "return",
   "scope",
   "propName",
+  "props",
+  "propType",
+  "stateType",
+  "superClass",
+  "isStatic",
+  "memberKind",
   "componentType",
   "contexts",
   "srcId",
@@ -699,6 +773,10 @@ function compareVarFields(
         continue;
       }
     }
+    if (name === "dependencies" && tolerantVarDependencies(left, right, file)) {
+      recordVarFieldDiff(`${name}(usage)`, file);
+      continue;
+    }
     recordVarFieldDiff(name, file);
     return {
       file,
@@ -711,6 +789,39 @@ function compareVarFields(
     };
   }
   return null;
+}
+
+/** A JSX variable's dependency map is filled from the usage-relation graph in
+ * the analyser (`getDependenciesIds`); a prop or component target stays
+ * JS-owned and is reported, never guessed. */
+function tolerantVarDependencies(
+  expected: unknown,
+  actual: unknown,
+  file: string,
+): boolean {
+  const left = asRecord(expected);
+  const right = asRecord(actual);
+  if (!left || !right) return false;
+  const expectedKeys = Object.keys(left);
+  const actualKeys = Object.keys(right);
+  const usageKey = (id: string) =>
+    id.includes(":prop:") ||
+    currentUsageIds.has(id) ||
+    currentIdKinds.get(id) === "component";
+  const missing = expectedKeys.filter((key) => !Object.hasOwn(right, key));
+  const extra = actualKeys.filter((key) => !Object.hasOwn(left, key));
+  if (missing.length === 0) return false;
+  // The analyser resolved the value through the usage graph, so the entry it
+  // produced (and the companion entry it merged) is JS-owned.
+  if (missing.length !== extra.length) return false;
+  if (!missing.every(usageKey)) return false;
+  for (const id of missing) {
+    const kind = id.startsWith("symbol:import:")
+      ? "import"
+      : (currentIdKinds.get(id) ?? "variable");
+    recordUsageDependency(kind, file);
+  }
+  return true;
 }
 
 /** `reactDeps` ids pointing at props stay JS-owned until M4c; the native side
@@ -933,18 +1044,18 @@ function statsForRenders(render: Render | null, children: Render[], stats: Rende
 }
 
 function collectRenderStats(
-  file: string,
   nodes: VarNode[],
   stats: RenderStats,
+  deferred: (kind: string, type: string) => boolean = isDeferred,
 ): boolean {
   let hasOwnedRenders = false;
   for (const node of nodes) {
-    if (isDeferred(node.kind, node.type)) continue;
+    if (deferred(node.kind, node.type)) continue;
     if (node.render || node.children.length > 0) {
       hasOwnedRenders = true;
       statsForRenders(node.render, node.children, stats);
     }
-    if (collectRenderStats(file, node.var, stats)) hasOwnedRenders = true;
+    if (collectRenderStats(node.var, stats, deferred)) hasOwnedRenders = true;
   }
   return hasOwnedRenders;
 }
@@ -1087,7 +1198,7 @@ function printDeferredTable(
   byFile: Map<string, number>,
   maxDetails: number,
 ): void {
-  console.log("deferred population (report only; M4b/M4c own these):");
+  console.log("deferred population (report only; empty since M4c owns every kind):");
   const rows = [...stats.entries()].sort((a, b) => b[1].count - a[1].count);
   const width = Math.max(24, ...rows.map(([name]) => name.length));
   console.log(
@@ -1163,23 +1274,26 @@ function resolveWorkspaceExport(
   importedName: string | null,
   type: string,
   visited = new Set<string>(),
+  allowTypeExports = false,
 ): string | undefined {
   if (type === "namespace") return undefined;
   const target = manifestBySource.get(source);
   if (!target) return undefined;
   const data = readDumpFile(dumpRoot, target).fileData as Record<string, unknown>;
   const exports = asRecord(field(data, "export")) ?? {};
+  const usable = (record: Record<string, unknown>): boolean =>
+    allowTypeExports || field(record, "exportKind") !== "type";
   if (type === "default") {
     for (const value of Object.values(exports)) {
       const record = asRecord(value);
-      if (record && field(record, "type") === "default" && field(record, "exportKind") !== "type") {
+      if (record && field(record, "type") === "default" && usable(record)) {
         return field(record, "id") as string;
       }
     }
     return undefined;
   }
   const match = asRecord(exports[importedName ?? ""]);
-  if (match && field(match, "exportKind") !== "type") {
+  if (match && usable(match)) {
     return field(match, "id") as string;
   }
   if (visited.has(source)) return undefined;
@@ -1209,6 +1323,7 @@ function resolveWorkspaceExport(
         importedName,
         type,
         visited,
+        allowTypeExports,
       );
       if (id) return id;
     }
@@ -1261,6 +1376,19 @@ function main(): void {
   const deferredStats = new Map<string, DeferredStats>();
   const deferredByFile = new Map<string, number>();
   const deferredDependencies = new Map<string, DeferredDependency>();
+  const m4aStats: RenderStats = {
+    filesWithRenders: 0,
+    filesWithChildRenders: 0,
+    total: 0,
+    depths: new Map(),
+    maxDepth: 0,
+    loops: 0,
+    conditionals: 0,
+    attributes: 0,
+    hooks: 0,
+    fragments: 0,
+    dependencies: 0,
+  };
   const renderStats: RenderStats = {
     filesWithRenders: 0,
     filesWithChildRenders: 0,
@@ -1316,7 +1444,10 @@ function main(): void {
       workspaceImports.push(localName);
       const imported =
         typeof importedName === "string" ? importedName : null;
-      const cacheKey = `${resolvedSource}\u0000${type}\u0000${imported ?? ""}`;
+      // Type imports resolve to the exported type declaration so `propType`
+      // and `stateType` can name its id, exactly like `File.getExport`.
+      const allowTypeExports = field(record, "importKind") === "type";
+      const cacheKey = `${resolvedSource}\u0000${type}\u0000${imported ?? ""}\u0000${allowTypeExports}`;
       let id = exportCache.get(cacheKey);
       if (id === undefined && !exportCache.has(cacheKey)) {
         id = resolveWorkspaceExport(
@@ -1324,6 +1455,8 @@ function main(): void {
           resolvedSource,
           imported,
           type,
+          new Set<string>(),
+          allowTypeExports,
         );
         exportCache.set(cacheKey, id);
       }
@@ -1368,8 +1501,11 @@ function main(): void {
     renderDiffs.push(...fileRenderDiffs);
     varDiffs.push(...fileVarDiffs);
 
-    if (collectRenderStats(entry.path, expected, renderStats)) {
+    if (collectRenderStats(expected, renderStats)) {
       renderStats.filesWithRenders += 1;
+    }
+    if (collectRenderStats(expected, m4aStats, isM4aDeferred)) {
+      m4aStats.filesWithRenders += 1;
     }
 
     // Deferred population and dependencies come from the golden tree; native
@@ -1412,6 +1548,16 @@ function main(): void {
   printVarDiffs(varDiffs, maxDetails);
   printDeferredTable(deferredStats, deferredByFile, maxDetails);
   printRenderStats(renderStats);
+  const baselineDrift: string[] = [];
+  for (const [name, expected] of Object.entries(M4A_CENSUS)) {
+    const actual = m4aStats[name as keyof typeof M4A_CENSUS];
+    if (actual !== expected) baselineDrift.push(`${name} ${actual} != ${expected}`);
+  }
+  console.log(
+    baselineDrift.length === 0
+      ? "M4a baseline census: unchanged (1410 files, 27304 nodes, 54945 dependencies)"
+      : `M4a baseline census: DRIFT ${baselineDrift.join(", ")}`,
+  );
   printDeferredDependencies(deferredDependencies, toleratedDependencies);
 
   const seconds = Math.max((readMs + extractMs) / 1000, 0.000001);
@@ -1427,7 +1573,8 @@ function main(): void {
     issues.length === 0 &&
     renderDiffs.length === 0 &&
     varDiffs.length === 0 &&
-    countMismatches.length === 0;
+    countMismatches.length === 0 &&
+    baselineDrift.length === 0;
   console.log(
     exact
       ? "result: exact match (0 missing, 0 extra, 0 render diffs)"

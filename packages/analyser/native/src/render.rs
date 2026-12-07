@@ -82,6 +82,7 @@ pub(crate) struct RenderNode {
 
 /// A render node serialized on a variable (`render` / `children`).
 #[napi(object)]
+#[derive(Clone)]
 pub struct RenderFact {
     pub id: String,
     #[napi(js_name = "srcId")]
@@ -138,6 +139,27 @@ impl RenderData {
         }
     }
 
+    /// Fills dependency ids `fill_dependency_ids` leaves unresolved, using
+    /// variables that only exist after `compute_extras` (class states).
+    pub(crate) fn resolve_missing_value_ids<F>(&mut self, resolve: F)
+    where
+        F: Fn(&str, LocFact) -> Option<String>,
+    {
+        for node in &mut self.nodes {
+            let loc = node.loc;
+            for dependency in &mut node.dependencies {
+                if dependency.value_id.is_some() {
+                    continue;
+                }
+                if let Some(name) = dependency_lookup_name(dependency) {
+                    if let Some(id) = resolve(name, loc) {
+                        dependency.value_id = Some(id);
+                    }
+                }
+            }
+        }
+    }
+
     fn fact(&self, index: usize) -> RenderFact {
         let node = &self.nodes[index];
         let dependencies: Vec<Value> = node.dependencies.iter().map(Dep::to_json).collect();
@@ -160,6 +182,26 @@ impl RenderData {
                 .map(|&child| self.fact(child))
                 .collect(),
         }
+    }
+}
+
+/// The name a `ComponentInfoRenderDependency` resolves against the scope:
+/// `ref` named names, else the root binding of a qualified ref.
+fn dependency_lookup_name(dependency: &Dep) -> Option<&str> {
+    let value = &dependency.value;
+    if value.get("type").and_then(Value::as_str) != Some("ref") {
+        return None;
+    }
+    match value.get("refType").and_then(Value::as_str) {
+        Some("named") => value.get("name").and_then(Value::as_str),
+        // Qualified refs resolve their root binding; the analyser looks up
+        // `names[0]` against the scope.
+        Some("qualified") => value
+            .get("names")
+            .and_then(Value::as_array)
+            .and_then(|names| names.first())
+            .and_then(Value::as_str),
+        _ => None,
     }
 }
 
@@ -467,6 +509,16 @@ fn scratch_sim<'a>(
     }
 }
 
+/// `JSON.stringify` drops the fraction of integral numbers, so `250.0` has to
+/// serialize as `250` for hashes and serialized defaults.
+fn json_number(value: f64) -> serde_json::Value {
+    if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 {
+        serde_json::Value::from(value as i64)
+    } else {
+        serde_json::Value::from(value)
+    }
+}
+
 pub(crate) fn expression_data_for<'a>(
     source: &'a str,
     lines: &'a Lines<'a>,
@@ -487,6 +539,30 @@ pub(crate) fn print_expression_for<'a>(
     expression: &Expression<'_>,
 ) -> String {
     scratch_sim(source, lines, nodes, imports, arena).print_expression(expression, 0)
+}
+
+/// Babel-generator formatting for a bare expression (pattern defaults, JSX
+/// attribute values) where no variable model exists yet.
+pub(crate) fn print_expression_at<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    expression: &Expression<'_>,
+    indent: usize,
+) -> String {
+    let arena = crate::vars::empty_arena();
+    scratch_sim(source, lines, nodes, &[], &arena).print_expression(expression, indent)
+}
+
+pub(crate) fn print_type_for<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    type_: &TSType<'_>,
+) -> String {
+    scratch_sim(source, lines, nodes, imports, arena).print_type(type_, 0)
 }
 
 impl<'a> Sim<'a> {
@@ -640,14 +716,25 @@ impl<'a> Sim<'a> {
             // function's own var map, then falls back to the file-wide lookup.
             // The fallback only accepts component variables: JSX variables are
             // still typed "data" while rendering, so `isJSXVariable` is false.
-            let mut candidate = self
-                .deepest_variable(loc)
-                .and_then(|owner| self.arena.var_scope[owner])
-                .and_then(|scope| self.arena.var_maps[scope].get(name).copied());
+            let mut candidate = self.lookup_candidate(name, loc);
+            let fallback = |sim: &Sim<'a>| {
+                sim.arena.var_maps[0]
+                    .get(name)
+                    .copied()
+                    .filter(|&index| {
+                        sim.visible(index)
+                            && sim.arena.candidates[index].kind == "component"
+                    })
+            };
             if candidate.is_none() {
-                candidate = self
-                    .lookup_candidate(name)
-                    .filter(|&index| self.arena.candidates[index].kind == "component");
+                candidate = fallback(self);
+            }
+            // A shadowing local that is not a component does not stop
+            // `File.getVariableID` from finding the file-level component.
+            if candidate.is_none_or(|index| {
+                self.arena.candidates[index].kind != "component"
+            }) {
+                candidate = fallback(self);
             }
             let Some(candidate) = candidate else {
                 continue;
@@ -660,9 +747,9 @@ impl<'a> Sim<'a> {
         }
     }
 
-    fn lookup_candidate(&self, name: &str) -> Option<usize> {
+    fn lookup_candidate(&self, name: &str, loc: LocFact) -> Option<usize> {
         let mut scope = self
-            .deepest_variable(self.traversal_loc)
+            .deepest_variable(loc)
             .and_then(|candidate| self.arena.var_scope[candidate])
             .unwrap_or(0);
         loop {
@@ -698,8 +785,7 @@ impl<'a> Sim<'a> {
     }
 
     /// `File.getDependenciesIds`: a named ref resolves to an owned variable's
-    /// id once the whole file is known. Deferred (props/state/...) ids stay
-    /// absent rather than guessed.
+    /// id once the whole file is known.
     fn fill_dependency_ids(&mut self) {
         let mut resolved: Vec<Vec<Option<String>>> = Vec::with_capacity(self.nodes_out.len());
         for node in &self.nodes_out {
@@ -710,26 +796,7 @@ impl<'a> Sim<'a> {
                     row.push(None);
                     continue;
                 }
-                let value = &dependency.value;
-                let Some(value_type) = value.get("type").and_then(Value::as_str) else {
-                    row.push(None);
-                    continue;
-                };
-                let lookup_name = match value_type {
-                    "ref" => match value.get("refType").and_then(Value::as_str) {
-                        Some("named") => value.get("name").and_then(Value::as_str),
-                        // Qualified refs resolve their root binding; the
-                        // analyser looks up `names[0]` against the scope.
-                        Some("qualified") => value
-                            .get("names")
-                            .and_then(Value::as_array)
-                            .and_then(|names| names.first())
-                            .and_then(Value::as_str),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                let Some(lookup_name) = lookup_name else {
+                let Some(lookup_name) = dependency_lookup_name(dependency) else {
                     row.push(None);
                     continue;
                 };
@@ -738,12 +805,11 @@ impl<'a> Sim<'a> {
                         .candidates
                         .iter()
                         .enumerate()
-                        .any(|(index, candidate)| {
+                        .any(|(index, _)| {
                             // Pattern bindings register `id:path` names for the
                             // owning variable, so accept its derived ids too.
-                            (self.arena.ids[index] == *id
-                                || id.starts_with(&format!("{}:", self.arena.ids[index])))
-                                && !crate::vars::is_deferred_kind(candidate.kind, candidate.type_)
+                            self.arena.ids[index] == *id
+                                || id.starts_with(&format!("{}:", self.arena.ids[index]))
                         })
                 });
                 row.push(resolved_id);
@@ -1355,7 +1421,7 @@ impl<'a> Sim<'a> {
         let mut first_hook = None;
         while let Some(index) = current {
             let node = &self.arena.candidates[index];
-            if node.kind == "component" || node.kind == "class" {
+            if node.kind == "component" {
                 return Some(index);
             }
             if node.kind == "hook" && node.type_ == "function" && first_hook.is_none() {
@@ -1610,7 +1676,7 @@ impl<'a> Sim<'a> {
             })),
             Expression::NumericLiteral(literal) => Some(json!({
                 "type": "literal-type",
-                "literal": {"type": "number", "value": literal.value}
+                "literal": {"type": "number", "value": json_number(literal.value)}
             })),
             Expression::StringLiteral(literal) => Some(json!({
                 "type": "literal-type",
@@ -2044,7 +2110,7 @@ impl<'a> Sim<'a> {
                 let type_arguments = new
                     .type_arguments
                     .as_deref()
-                    .map(|parameters| self.print_type_arguments(parameters))
+                    .map(|parameters| self.print_type_arguments(parameters, 0))
                     .unwrap_or_default();
                 format!(
                     "new {}{}({})",
@@ -2089,7 +2155,7 @@ impl<'a> Sim<'a> {
                 let type_arguments = call
                     .type_arguments
                     .as_deref()
-                    .map(|parameters| self.print_type_arguments(parameters))
+                    .map(|parameters| self.print_type_arguments(parameters, 0))
                     .unwrap_or_default();
                 format!(
                     "{}{}({})",
@@ -2157,7 +2223,10 @@ impl<'a> Sim<'a> {
                         &arrow.params.items[0].pattern,
                         BindingPattern::BindingIdentifier(_)
                     )
-                    && arrow.params.items[0].type_annotation.is_none();
+                    && arrow.params.items[0].type_annotation.is_none()
+                    && arrow.params.items[0].initializer.is_none()
+                    && !arrow.params.items[0].optional
+                    && arrow.return_type.is_none();
                 let params = if params.is_empty() {
                     "()".to_string()
                 } else if untyped_single {
@@ -2229,7 +2298,9 @@ impl<'a> Sim<'a> {
         match crate::strip_parens(expression) {
             Expression::ConditionalExpression(_)
             | Expression::AssignmentExpression(_)
-            | Expression::SequenceExpression(_) => format!("({printed})"),
+            | Expression::SequenceExpression(_)
+            | Expression::BinaryExpression(_)
+            | Expression::LogicalExpression(_) => format!("({printed})"),
             _ => printed,
         }
     }
@@ -2306,6 +2377,8 @@ impl<'a> Sim<'a> {
                     | Expression::ConditionalExpression(_)
                     | Expression::AssignmentExpression(_)
                     | Expression::SequenceExpression(_)
+                    | Expression::ArrowFunctionExpression(_)
+                    | Expression::FunctionExpression(_)
             ),
             Expression::TSAsExpression(_)
             | Expression::TSSatisfiesExpression(_)
@@ -2314,7 +2387,9 @@ impl<'a> Sim<'a> {
             | Expression::BinaryExpression(_)
             | Expression::ConditionalExpression(_)
             | Expression::AssignmentExpression(_)
-            | Expression::SequenceExpression(_) => true,
+            | Expression::SequenceExpression(_)
+            | Expression::ArrowFunctionExpression(_)
+            | Expression::FunctionExpression(_) => true,
             _ => false,
         };
         if wrap {
@@ -2606,13 +2681,17 @@ impl<'a> Sim<'a> {
         out
     }
 
-    fn print_type_arguments(&self, parameters: &TSTypeParameterInstantiation<'_>) -> String {
+    fn print_type_arguments(
+        &self,
+        parameters: &TSTypeParameterInstantiation<'_>,
+        indent: usize,
+    ) -> String {
         format!(
             "<{}>",
             parameters
                 .params
                 .iter()
-                .map(|parameter| self.print_type(parameter, 0))
+                .map(|parameter| self.print_type(parameter, indent))
                 .collect::<Vec<_>>()
                 .join(", ")
         )
@@ -2635,12 +2714,50 @@ impl<'a> Sim<'a> {
                 .collect::<Vec<_>>()
                 .join(" & ");
         }
+        if let TSType::TSFunctionType(function) = type_ {
+            let params = function
+                .params
+                .items
+                .iter()
+                .map(|parameter| {
+                    let mut text = self.print_binding_pattern(&parameter.pattern, indent);
+                    if parameter.optional {
+                        text.push('?');
+                    }
+                    if let Some(annotation) = &parameter.type_annotation {
+                        text.push_str(": ");
+                        text.push_str(&self.print_type(&annotation.type_annotation, indent));
+                    }
+                    if let Some(initializer) = &parameter.initializer {
+                        text.push_str(" = ");
+                        text.push_str(&self.print_expression(initializer, indent));
+                    }
+                    text
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let type_parameters = function
+                .type_parameters
+                .as_deref()
+                .map(|parameters| self.slice(parameters.span()).trim().to_string())
+                .unwrap_or_default();
+            return format!(
+                "{type_parameters}({params}) => {}",
+                self.print_type(&function.return_type.type_annotation, indent)
+            );
+        }
+        if let TSType::TSParenthesizedType(parenthesized) = type_ {
+            return format!(
+                "({})",
+                self.print_type(&parenthesized.type_annotation, indent)
+            );
+        }
         if let TSType::TSTypeReference(reference) = type_ {
             let name = self.slice(reference.type_name.span()).trim().to_string();
             let arguments = reference
                 .type_arguments
                 .as_deref()
-                .map(|parameters| self.print_type_arguments(parameters))
+                .map(|parameters| self.print_type_arguments(parameters, indent))
                 .unwrap_or_default();
             return format!("{name}{arguments}");
         }
@@ -2666,11 +2783,16 @@ impl<'a> Sim<'a> {
                     }
                     if let Some(annotation) = &property.type_annotation {
                         text.push_str(": ");
-                        text.push_str(&self.print_type(&annotation.type_annotation, indent));
+                        text.push_str(&self.print_type(&annotation.type_annotation, indent + 2));
                     }
                     text.push(';');
                     text
                 }
+                TSSignature::TSIndexSignature(signature) => format!(
+                    "[{}]: {};",
+                    self.slice(signature.parameter.span()).trim(),
+                    self.print_type(&signature.type_annotation.type_annotation, indent + 2)
+                ),
                 _ => {
                     let mut text = self.slice(member.span()).trim().to_string();
                     if !text.ends_with(';') {
@@ -2704,13 +2826,18 @@ impl<'a> Sim<'a> {
                         }
                         _ => self.slice(property.key.span()).to_string(),
                     };
-                    if property.shorthand {
-                        parts.push(key);
-                    } else {
-                        parts.push(format!(
+                    match (&property.value, property.shorthand) {
+                        (BindingPattern::AssignmentPattern(assignment), true) => {
+                            parts.push(format!(
+                                "{key} = {}",
+                                self.print_expression(&assignment.right, indent + 2)
+                            ));
+                        }
+                        (_, true) => parts.push(key),
+                        _ => parts.push(format!(
                             "{key}: {}",
                             self.print_binding_pattern(&property.value, indent + 2)
-                        ));
+                        )),
                     }
                 }
                 if let Some(rest) = &object.rest {
@@ -2722,7 +2849,13 @@ impl<'a> Sim<'a> {
                 if parts.is_empty() {
                     "{}".to_string()
                 } else {
-                    format!("{{ {} }}", parts.join(", "))
+                    let pad = " ".repeat(indent + 2);
+                    format!(
+                        "{{\n{}{}\n{}}}",
+                        pad,
+                        parts.join(&format!(",\n{pad}")),
+                        " ".repeat(indent)
+                    )
                 }
             }
             BindingPattern::ArrayPattern(array) => {

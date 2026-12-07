@@ -1,9 +1,10 @@
-# Native analyser facts (M2/M3a/M3b/M3c/M4a/M4b)
+# Native analyser facts (M2/M3a/M3b/M3c/M4a/M4b/M4c)
 
 An optional, oxc-backed Rust addon that extracts per-file analyser facts
 (`imports`, `exports`, `starExports`, `declarations`, `flags`, `diagnostics`)
-the recursive variable tree (`vars`, M3a/M3b plus the M4a render tree and
-M4b hook/state/ref/memo/callback/effect metadata), the
+the recursive variable tree (`vars`, M3a/M3b plus the M4a render tree, M4b
+hook/state/ref/memo/callback/effect metadata and M4c class/prop/method/
+property/state metadata), the
 block-scope model (`blockScopes` + `blockedVars`, M3b), and TypeScript type
 declarations (`tsTypes`) plus `entryPoint` (M3c), plus CLIs that dump and gate
 them. It is
@@ -57,7 +58,7 @@ const factsWithImports = extractFileFacts(
 | `declarations` | `{ name, kind, loc }` (skeleton only — M3) |
 | `flags` | `{ hasJSX, hasJSXLike, hasUseLike, hasClass, isEntryLike, mayReact }` |
 | `diagnostics` | `{ message, loc }` |
-| `vars` | recursive `{ id, kind, nameType, name, type, loc, childCount, declarationKind, render, children, var, dependencies, states, refs, hooks, effects, reactDeps, call, defaultData, context, async, return, scope, propName, srcId }` (owned subset gated, M4b) |
+| `vars` | recursive `{ id, kind, nameType, name, type, loc, childCount, declarationKind, render, children, var, dependencies, states, refs, hooks, effects, reactDeps, call, defaultData, context, async, return, scope, propName, props, propType, stateType, superClass, componentType, contexts, isStatic, memberKind, srcId }` (all kinds gated, M4c) |
 | `blockScopes` | `{ start, end, parent: { kind: "block" \| "variable" \| "root", start?, end?, owner? } }` (M3b) |
 | `blockedVars` | `{ blockStart, blockEnd, kind, nameType, name, type, line, column, childCount }[]` (direct entries, M3b) |
 | `tsTypes` | `TypeDataDeclare[]` without analyser ids: `{ type, name: { type, name, loc }, body?, extends?, params? }` (M3c) |
@@ -100,12 +101,15 @@ Two behaviours are easy to get wrong:
   and the analyser's block-scope registration.
 
 `vars` now carries the full recursive tree, deterministic ids and render
-metadata. M4b gates hook/data, hook/function, state, ref, memo, callback and
-context variables, their `call`/`defaultData`/`context`/`reactDeps`/effect
-metadata and every owned `return`/`scope`/`dependencies` field. Only class
-components (`component/class`), `class/data`, methods and properties stay
-deferred for M4c. `childCount` stays report-only even where the tree is
-present.
+metadata. M4b gated hook/data, hook/function, state, ref, memo, callback and
+context variables with their `call`/`defaultData`/`context`/`reactDeps`/effect
+metadata. M4c closes the rest: `component/class`, `class/data`,
+`method/function`, `property/data`, class `state` variables, `superClass`,
+`propType`/`stateType`, `propName`, `props` (destructured parameters,
+`props.x`/`this.props.x` reads with their access order and defaults, TS prop
+types and type-derived members) and the `isStatic`/`memberKind` metadata of
+class members. Every `fileData.var` kind is now gated; `childCount` stays
+report-only even where the tree is present.
 
 ## Block scopes (M3b)
 
@@ -298,32 +302,29 @@ points) the gate is exact: 0 differing files, 0 missing, 0 extra, 0 entry
 point mismatches. Declaration kinds: 2,217 `type`, 356 `interface`.
 `native:types` dumps `{ path, tsTypes, entryPoint }` NDJSON for probes.
 
-## Render gate (M4a)
+## Render gate (M4a–M4c)
 
 ```sh
 pnpm --filter @nexiq/analyser native:render-gate -- \
   --dump /tmp/golden/large --root benchmarks/projects/large
 ```
 
-The gate walks the **full recursive** `fileData.var` tree and classifies every
-entry:
+The gate walks the **full recursive** `fileData.var` tree. Since M4c nothing is
+deferred: `normal`, `component` (function and class), `hook`, `class`,
+`method`, `property`, `state`, `ref`, `memo`, `callback` and `context` entries
+are all owned. `DEFERRED_KINDS` is empty; the mechanism stays so a later slice
+could defer a kind again.
 
-- **owned**: `normal`, `component` (except `component/class`), `hook/data`,
-  `hook/function`, `state`, `ref`, `memo`, `callback` and `context`, with
-  their plain data/function children;
-- **deferred**: `method`, `property`, `class/data` and `component/class`
-  (M4c only).
-
-Every owned entry must match exactly on `(kind, nameType, name, type, loc)`,
-with zero missing and zero extra. Its `render` subtree is deep-compared: `id`,
+Every entry must match exactly on `(kind, nameType, name, type, loc)`, with
+zero missing and zero extra. Its `render` subtree is deep-compared: `id`,
 `srcId`, `instanceId`, `tag`, `dependencies`, `isDependency`, `loc`,
 `parentId`, `renderIndex`, `kind` and recursive `children`. Component
-`children` maps are compared by render id after filtering deferred hook
-renders, so skipped entries never shift positions.
+`children` maps are compared by render id.
 
-Every owned field is compared exactly: `dependencies`, `states`, `refs`,
-`hooks`, `effects`, `reactDeps`, `call`, `defaultData`, `context`, `async`,
-`return`, `scope`, `propName`, `srcId`, `componentType` and `contexts`.
+Every field is compared exactly: `dependencies`, `states`, `refs`, `hooks`,
+`effects`, `reactDeps`, `call`, `defaultData`, `context`, `async`, `return`,
+`scope`, `propName`, `props`, `propType`, `stateType`, `superClass`,
+`componentType`, `contexts`, `isStatic` and `memberKind`.
 Dependencies are compared structurally; generated code payloads compare with
 whitespace collapsed because both sides print the same AST with different
 formatting. A missing `valueId` is tolerated only for JS-owned usage relations
@@ -334,19 +335,26 @@ guessing new ids.
 Workspace resolution is supplied the same way as the M2 gate: the golden
 import map (already resolved by `PackageJson`) names the local imports and the
 target export ids, so render `srcId` and `isDependency` match the analyser
-without re-implementing module resolution in Rust.
+without re-implementing module resolution in Rust. `exportKind: "type"`
+exports are included when the import is `import kind="type"`, because
+`File.getExport` resolves type imports to the type declaration id used by
+`propType`/`stateType`.
 
-On the large fixture the gate is exact: 0 unmatched owned entries, 0 render
-diffs and 0 field diffs. Render statistics (owned tree): 1,455 files with
-renders, 27,638 render nodes, max depth 11, 94 loops, 1,601
-ternary/short-circuit/logical nodes, 437 attribute renders, 316 fragments,
-1,190 hook renders and 55,226 dependencies. Residual JS-owned `valueId`s
-inside owned renders: 922 usage-relation `valueId`s (524 component, 20
-normal, 378 import symbol) in 173 files, plus 3 cross-file `reactDeps` prop
-ids in 1 file. The gate also reports 99 render dependencies targeting imports
-and 25 targeting props without inventing ids. Deferred population
-is only `component/class` (464 vars/463 files/5,586 renders) and `class/data`
-(94/91).
+On the large fixture the gate is exact: 3,931 files, 88,916 variables on both
+sides, 0 missing, 0 extra, 0 render diffs, 0 field diffs. Render statistics
+(full owned tree): 1,898 files with renders, 39,409 render nodes, max depth 11,
+120 loops, 2,580 ternary/short-circuit/logical nodes, 767 attribute renders,
+425 fragments, 1,190 hook renders and 79,300 dependencies. The gate also
+recomputes the M4a census over the M4a-owned population and fails on drift:
+1,410 files, 27,304 nodes, 54,945 dependencies, depth 11, 94 loops, 1,594
+conditionals, 435 attributes and 310 fragments.
+
+Residual JS-owned `valueId`s are still reported, never fabricated: usage
+relations targeting a component (530 in 82 files), an import symbol (518 in
+143), a state (50 in 12), a normal variable (48 in 14), an unresolved variable
+(37 in 7) or a prop (18 in 7), plus 3 cross-file `reactDeps` prop ids in 1
+file. These come from the M5 usage collector (`File.getDependenciesIds` reads
+the `usage-*` relation graph).
 
 ## Tests and CI
 
@@ -361,8 +369,9 @@ install cargo and must not run `native:build`.
 Single-threaded extraction: 0.33 s at M3a (facts + top-level vars); 0.36-0.45 s
 at M3b (plus block model); 0.47 s at M3c (plus types and entry points); 2.4-2.8 s
 at M4a (plus the recursive tree and render replay), 1,174-1,464 files/s and
-6.7-8.4 MiB/s (read 0.36-0.57 s depending on page cache).
-Addon size: 1.65 MiB at M4a vs 1,462,544 bytes (1.39 MiB) at M3c,
-1,346,848 bytes (1.28 MiB) at M3b (+115,696), 1,313,776 bytes (1.25 MiB) at
-M3a (+33,072) and 1,280,624 bytes (1.22 MiB) at M2. See the M2 PR body for the Babel parse baseline (472.8 ms for
+6.7-8.4 MiB/s (read 0.36-0.57 s depending on page cache); 3.0-3.3 s at M4c
+(plus class/prop/type resolution), 1,180-1,360 files/s and 7.1-7.9 MiB/s.
+Addon size: 1.92 MiB (2,008,288 bytes) at M4c vs 1.88 MiB at M4b, 1.65 MiB at
+M4a, 1,462,544 bytes (1.39 MiB) at M3c, 1,346,848 bytes (1.28 MiB) at M3b,
+1,313,776 bytes (1.25 MiB) at M3a and 1,280,624 bytes (1.22 MiB) at M2. See the M2 PR body for the Babel parse baseline (472.8 ms for
 the whole fixture).

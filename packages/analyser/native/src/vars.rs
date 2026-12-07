@@ -1,4 +1,4 @@
-//! M3a/M3b/M4a: entries of the analyser's variable model.
+//! M3a/M3b/M4a/M4c: entries of the analyser's variable model.
 //!
 //! The JS analyser walks the Babel AST with visitors that create variables
 //! (`variableDeclaration`, `functionDeclaration`, `arrowFunctionExpression`,
@@ -11,9 +11,11 @@
 //! tree, then keeps only module-scope entries.
 //!
 //! M3b adds block-scope placement and the blocked-entry report; M4a adds ids,
-//! the nested `var` tree and the JSX `render`/`children` maps. React
-//! state/memo/ref/call-hook children (which need `getVariableComponentName` +
-//! component bookkeeping) remain deferred to M4b/M4c and are only reported.
+//! the nested `var` tree and the JSX `render`/`children` maps; M4b adds
+//! hook/state/ref/memo/callback/context metadata; M4c adds class components and
+//! class/data declarations, methods and properties, class state variables,
+//! `superClass`/`propType`/`stateType` and extracted `props` (destructured
+//! parameters, `props.x` reads, TS type members and their resolved ids).
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +29,7 @@ use crate::{callee_name, strip_parens, Lines, LocFact};
 
 /// One top-level variable record as the analyser would serialize it.
 #[napi(object)]
+#[derive(Clone)]
 pub struct VarFact {
     /// Deterministic analyser id (`getDeterministicId(path, nameKey, ...)`).
     pub id: String,
@@ -70,8 +73,18 @@ pub struct VarFact {
     /// `ReactFunctionVariable.propName` (first parameter when it is an
     /// identifier).
     pub prop_name: Option<String>,
-    /// `ReactFunctionVariable.props`, JSON (M4c owns the contents).
+    /// `ReactFunctionVariable.props`, JSON.
     pub props_json: Option<String>,
+    /// `ComponentVariable.propType`, JSON.
+    pub prop_type_json: Option<String>,
+    /// `ClassComponentVariable.stateType`, JSON.
+    pub state_type_json: Option<String>,
+    /// `BaseFunctionVariable.superClass`, JSON.
+    pub super_class_json: Option<String>,
+    /// `Variable.isStatic` for class members.
+    pub is_static: Option<bool>,
+    /// `Variable.memberKind` for class members.
+    pub member_kind: Option<String>,
     /// `ComponentVariable.componentType`.
     pub component_type: Option<String>,
     /// `ComponentVariable.contexts`.
@@ -236,6 +249,23 @@ pub(crate) struct VariableModel {
     pub blocked_vars: Vec<BlockedVarFact>,
 }
 
+/// An arena with no candidates, for expression printing that needs no variable
+/// resolution.
+pub(crate) fn empty_arena() -> VarArena {
+    VarArena {
+        candidates: Vec::new(),
+        scopes: Vec::new(),
+        placement: Vec::new(),
+        var_scope: Vec::new(),
+        parent: Vec::new(),
+        ids: Vec::new(),
+        var_maps: Vec::new(),
+        name_maps: Vec::new(),
+        loc_map: HashMap::new(),
+        specials: Vec::new(),
+    }
+}
+
 /// The parts of the variable model the M4a render pass reads: candidate
 /// metadata, the scope arena, deterministic ids and lexical name maps.
 pub(crate) struct VarArena {
@@ -274,6 +304,15 @@ pub(crate) struct Extras {
     pub contexts: Vec<Option<String>>,
     pub prop_names: Vec<Vec<String>>,
     pub prop_name: Vec<Option<String>>,
+    pub props: Vec<Vec<serde_json::Value>>,
+    pub prop_type: Vec<Option<serde_json::Value>>,
+    pub state_type: Vec<Option<serde_json::Value>>,
+    pub super_class: Vec<Option<serde_json::Value>>,
+    pub is_static: Vec<Option<bool>>,
+    pub member_kind: Vec<Option<String>>,
+    /// State variables a class creates outside the candidate model
+    /// (`this.state = {...}` keys and `stateType` members).
+    pub state_vars: Vec<Vec<VarFact>>,
     pub async_: Vec<Option<bool>>,
     pub call_ids: Vec<Option<String>>,
 }
@@ -588,7 +627,7 @@ pub(crate) fn extract_variable_model(
         .as_deref()
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
-    let render = crate::render::extract_render_model(
+    let mut render = crate::render::extract_render_model(
         path,
         source,
         lines,
@@ -599,6 +638,7 @@ pub(crate) fn extract_variable_model(
         &arena,
     );
     let extras = compute_extras(
+        path,
         source,
         nodes,
         lines,
@@ -610,6 +650,7 @@ pub(crate) fn extract_variable_model(
         &extras_workspace_exports,
         &expressions,
     );
+    render.resolve_missing_value_ids(|name, loc| state_dependency_id(&arena, &extras, name, loc));
     let vars = emit_scope_vars(&arena, &render, &extras, 0);
 
     VariableModel {
@@ -775,9 +816,61 @@ fn collect_pattern_bindings(
 
 /// Kinds owned by M4a. Everything else is deferred to M4b/M4c and reported,
 /// never emitted speculatively.
-pub(crate) fn is_deferred_kind(kind: &str, type_: &str) -> bool {
-    matches!(kind, "method" | "property" | "attribute" | "class")
-        || (kind == "component" && type_ == "class")
+
+/// `Scope.getByName` walks parent scopes. Synthetic state variables are not in
+/// the arena name maps, so a render dependency on a state name resolves here
+/// once the class state pass has run.
+fn state_dependency_id(
+    arena: &VarArena,
+    extras: &Extras,
+    name: &str,
+    loc: LocFact,
+) -> Option<String> {
+    let mut scope = deepest_variable_at(arena, loc)
+        .and_then(|candidate| arena.var_scope[candidate])
+        .unwrap_or(0);
+    loop {
+        if let Some(owner) = arena.scopes[scope].owner {
+            if let Some(state) = extras.state_vars[owner]
+                .iter()
+                .find(|state| state.name == name)
+            {
+                return Some(state.id.clone());
+            }
+        }
+        scope = arena.scopes[scope].parent?;
+    }
+}
+
+/// `ComponentDB.comAddRender` falls back to `getVariableID(tag)`, whose scope
+/// lookup walks parent scopes. Synthetic state variables live in that chain
+/// but not in the arena name maps, so a lowercase tag that names a state keeps
+/// the state id instead of the `<path>:<tag>:<line>:<column>` placeholder.
+fn resolve_state_src(arena: &VarArena, extras: &Extras, index: usize, src: String) -> String {
+    if arena.candidates[index].type_ != "jsx" || !src.starts_with('/') {
+        return src;
+    }
+    let loc = arena.candidates[index].loc;
+    let suffix = format!(":{}:{}", loc.line, loc.column);
+    let Some(prefix) = src.strip_suffix(&suffix) else {
+        return src;
+    };
+    let Some((_, tag)) = prefix.rsplit_once(':') else {
+        return src;
+    };
+    let mut current = arena.parent[index];
+    while let Some(owner) = current {
+        if is_react_scope_owner(&arena.candidates[owner]) {
+            if let Some(state) = extras.state_vars[owner]
+                .iter()
+                .find(|state| state.name == tag)
+            {
+                return state.id.clone();
+            }
+        }
+        current = arena.parent[owner];
+    }
+    src
 }
 
 fn emit_scope_vars(
@@ -797,8 +890,8 @@ fn emit_scope_vars(
         let react_fn = matches!(
             special.map(|info| info.kind),
             Some(SpecialKind::Memo) | Some(SpecialKind::Callback)
-        ) || (matches!(candidate.kind, "component" | "hook")
-            && candidate.type_ == "function");
+        ) || matches!(candidate.kind, "component" | "memo" | "callback")
+            || (candidate.kind == "hook" && candidate.type_ == "function");
         let is_component = candidate.kind == "component";
         let effects_json = if react_fn {
             let mut effects = serde_json::Map::new();
@@ -871,7 +964,22 @@ fn emit_scope_vars(
                 end: span.end,
             }),
             prop_name: extras.prop_name[index].clone(),
-            props_json: react_fn.then(|| "[]".to_string()),
+            props_json: if react_fn {
+                Some(serde_json::to_string(&extras.props[index]).unwrap_or_else(|_| "[]".into()))
+            } else {
+                None
+            },
+            prop_type_json: extras.prop_type[index]
+                .as_ref()
+                .map(serde_json::Value::to_string),
+            state_type_json: extras.state_type[index]
+                .as_ref()
+                .map(serde_json::Value::to_string),
+            super_class_json: extras.super_class[index]
+                .as_ref()
+                .map(serde_json::Value::to_string),
+            is_static: extras.is_static[index],
+            member_kind: extras.member_kind[index].clone(),
             component_type: is_component.then(|| {
                 if candidate.type_ == "class" {
                     "Class".to_string()
@@ -880,14 +988,17 @@ fn emit_scope_vars(
                 }
             }),
             contexts: is_component.then(Vec::new),
-            src_id: render.jsx_src(index),
+            src_id: render
+                .jsx_src(index)
+                .map(|src| resolve_state_src(arena, &extras, index, src)),
             render: render.root(index),
             // `JSXVariable.getData` and the plain data/state/ref/context
-            // shapes do not serialize the attached-render map; only
-            // functions (BaseFunctionVariable) and DataVariable expose
-            // `children`, and DataVariable does so as a record.
+            // shapes do not serialize the attached-render map; functions
+            // (BaseFunctionVariable) and DataVariable expose `children`, and
+            // class components expose the render roots their methods attach.
             children: if (candidate.type_ == "function" && candidate.kind != "class")
                 || (candidate.kind == "normal" && candidate.type_ == "data")
+                || (candidate.kind == "component" && candidate.type_ == "class")
             {
                 render.children(index)
             } else {
@@ -895,6 +1006,9 @@ fn emit_scope_vars(
             },
             var,
         });
+    }
+    if let Some(owner) = arena.scopes[scope].owner {
+        out.extend(extras.state_vars[owner].iter().cloned());
     }
     out
 }
@@ -1246,7 +1360,7 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
     }
 
     fn catch_param(&self, pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>) {
-        let Some((name_type, name)) = binding_display(self.source, pattern) else {
+        let Some((name_type, name)) = binding_display(self.source, self.lines, self.nodes, pattern) else {
             return;
         };
         let span = pattern.span();
@@ -1325,7 +1439,7 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         if !self.has_variable_component_name(node_id) {
             return None;
         }
-        let (name_type, name) = binding_display(self.source, &declarator.id)?;
+        let (name_type, name) = binding_display(self.source, self.lines, self.nodes, &declarator.id)?;
         let loc = self.loc(declarator.id.span().start);
         let argument = call
             .arguments
@@ -1482,7 +1596,7 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         }
 
         let BindingPattern::BindingIdentifier(identifier) = &declarator.id else {
-            let Some((name_type, name)) = pattern_display(self.source, &declarator.id) else {
+            let Some((name_type, name)) = pattern_display(self.source, self.lines, self.nodes, &declarator.id) else {
                 return None;
             };
             return Some(Candidate {
@@ -1984,6 +2098,9 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
     }
 
     fn method(&self, method: &MethodDefinition<'_>) -> Option<Candidate> {
+        // Babel visits `ClassMethod` only: a bodyless `TSDeclareMethod`
+        // (abstract method) is not a variable.
+        method.value.body.as_ref()?;
         let name = key_name(&method.key).unwrap_or_else(|| "unknown".to_string());
         let loc = self.loc(method.key.span().start);
         let scope = method.value.body.as_ref().map_or_else(
@@ -2594,59 +2711,95 @@ fn key_name(key: &PropertyKey<'_>) -> Option<String> {
     }
 }
 
-fn binding_display(source: &str, pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
+fn binding_display<'a>(
+    source: &str,
+    lines: &Lines<'a>,
+    nodes: &AstNodes<'a>,
+    pattern: &BindingPattern<'_>,
+) -> Option<(&'static str, String)> {
     match pattern {
         BindingPattern::BindingIdentifier(identifier) => {
             Some(("identifier", identifier.name.to_string()))
         }
         BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {
-            pattern_display(source, pattern)
+            pattern_display(source, lines, nodes, pattern)
         }
         _ => None,
     }
 }
 
-fn pattern_display(source: &str, pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
+fn pattern_display<'a>(
+    source: &str,
+    lines: &Lines<'a>,
+    nodes: &AstNodes<'a>,
+    pattern: &BindingPattern<'_>,
+) -> Option<(&'static str, String)> {
     match pattern {
-        BindingPattern::ObjectPattern(_) => Some(("object", generate_pattern(source, pattern, 0))),
-        BindingPattern::ArrayPattern(_) => Some(("array", generate_pattern(source, pattern, 0))),
+        BindingPattern::ObjectPattern(_) => Some(("object", generate_pattern(source, lines, nodes, pattern, 0))),
+        BindingPattern::ArrayPattern(_) => Some(("array", generate_pattern(source, lines, nodes, pattern, 0))),
         _ => None,
     }
 }
 
-fn generate_pattern(source: &str, pattern: &BindingPattern<'_>, indent: usize) -> String {
+fn generate_pattern<'a>(
+    source: &str,
+    lines: &Lines<'a>,
+    nodes: &AstNodes<'a>,
+    pattern: &BindingPattern<'_>,
+    indent: usize,
+) -> String {
     match pattern {
         BindingPattern::BindingIdentifier(identifier) => identifier.name.to_string(),
         BindingPattern::ObjectPattern(object) => {
             let pad = " ".repeat(indent + 2);
             let mut parts: Vec<String> = Vec::new();
+            let mut cursor = object.span.start;
             for property in &object.properties {
+                let leading = crate::render::comments_in(source, cursor, property.span.start)
+                    .into_iter()
+                    .map(|(_, text)| format!("{pad}{}", text.trim()))
+                    .collect::<Vec<_>>();
+                cursor = property.span().end;
                 let key = if let PropertyKey::StringLiteral(literal) = &property.key {
                     source_slice(source, literal.span)
                 } else {
                     key_name(&property.key).unwrap_or_else(|| "computed".to_string())
                 };
-                if property.shorthand {
+                let body = if property.shorthand {
                     if let BindingPattern::AssignmentPattern(assignment) = &property.value {
-                        parts.push(format!(
+                        format!(
                             "{pad}{key} = {}",
-                            generate_expression(source, &assignment.right, indent + 2)
-                        ));
+                            generate_expression(source, lines, nodes, &assignment.right, indent + 2)
+                        )
                     } else {
-                        parts.push(format!("{pad}{key}"));
+                        format!("{pad}{key}")
                     }
                 } else {
-                    parts.push(format!(
+                    format!(
                         "{pad}{key}: {}",
-                        generate_pattern(source, &property.value, indent + 2)
-                    ));
+                        generate_pattern(source, lines, nodes, &property.value, indent + 2)
+                    )
+                };
+                if leading.is_empty() {
+                    parts.push(body);
+                } else {
+                    parts.push(format!("{}\n{body}", leading.join("\n")));
                 }
             }
             if let Some(rest) = &object.rest {
-                parts.push(format!(
+                let leading = crate::render::comments_in(source, cursor, rest.span.start)
+                    .into_iter()
+                    .map(|(_, text)| format!("{pad}{}", text.trim()))
+                    .collect::<Vec<_>>();
+                let body = format!(
                     "{pad}...{}",
-                    generate_pattern(source, &rest.argument, indent + 2)
-                ));
+                    generate_pattern(source, lines, nodes, &rest.argument, indent + 2)
+                );
+                if leading.is_empty() {
+                    parts.push(body);
+                } else {
+                    parts.push(format!("{}\n{body}", leading.join("\n")));
+                }
             }
             if parts.is_empty() {
                 "{}".to_string()
@@ -2686,30 +2839,89 @@ fn generate_pattern(source: &str, pattern: &BindingPattern<'_>, indent: usize) -
             }
         }
         BindingPattern::ArrayPattern(array) => {
-            let mut parts: Vec<String> = Vec::new();
+            let mut entries: Vec<(String, u32)> = Vec::new();
+            let mut cursor = array.span.start;
             for element in &array.elements {
-                parts.push(match element {
-                    Some(pattern) => generate_pattern(source, pattern, indent),
-                    None => String::new(),
-                });
+                if let Some(pattern) = element {
+                    entries.push((
+                        generate_pattern(source, lines, nodes, pattern, indent),
+                        pattern.span().end,
+                    ));
+                    cursor = pattern.span().end;
+                } else {
+                    // Elision: Babel keeps the empty slot in the printed pattern.
+                    entries.push((String::new(), cursor));
+                }
             }
             if let Some(rest) = &array.rest {
-                parts.push(format!(
-                    "...{}",
-                    generate_pattern(source, &rest.argument, indent)
+                entries.push((
+                    format!("...{}", generate_pattern(source, lines, nodes, &rest.argument, indent)),
+                    rest.span.end,
                 ));
             }
-            format!("[{}]", parts.join(", "))
+            let mut trailing = Vec::new();
+            let mut has_comments = false;
+            for index in 0..entries.len() {
+                let end = entries[index].1;
+                let next = entries
+                    .get(index + 1)
+                    .map_or(array.span.end, |(_, end)| *end);
+                let comments = crate::render::comments_in(source, end, next);
+                if !comments.is_empty() {
+                    has_comments = true;
+                }
+                trailing.push(comments);
+            }
+            if !has_comments {
+                let parts = entries
+                    .into_iter()
+                    .map(|(text, _)| text)
+                    .collect::<Vec<_>>();
+                return format!("[{}]", parts.join(", "));
+            }
+            let last = entries.len().saturating_sub(1);
+            let mut out = String::from("[");
+            for (index, (text, _)) in entries.iter().enumerate() {
+                out.push_str(text);
+                let comments = trailing[index]
+                    .iter()
+                    .map(|(_, text)| text.trim())
+                    .collect::<Vec<_>>();
+                if index < last {
+                    out.push(',');
+                    if !comments.is_empty() {
+                        out.push('\n');
+                        out.push_str(&comments.join("\n"));
+                        out.push('\n');
+                    } else {
+                        out.push('\n');
+                    }
+                } else {
+                    for comment in comments {
+                        out.push(' ');
+                        out.push_str(comment);
+                    }
+                    out.push('\n');
+                }
+            }
+            out.push(']');
+            out
         }
         BindingPattern::AssignmentPattern(assignment) => format!(
             "{} = {}",
-            generate_pattern(source, &assignment.left, indent),
-            generate_expression(source, &assignment.right, indent)
+            generate_pattern(source, lines, nodes, &assignment.left, indent),
+            generate_expression(source, lines, nodes, &assignment.right, indent)
         ),
     }
 }
 
-fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize) -> String {
+fn generate_expression<'a>(
+    source: &str,
+    lines: &Lines<'a>,
+    nodes: &AstNodes<'a>,
+    expression: &Expression<'_>,
+    indent: usize,
+) -> String {
     match expression {
         Expression::StringLiteral(literal) => source_slice(source, literal.span),
         Expression::NumericLiteral(literal) => literal.value.to_string(),
@@ -2717,6 +2929,10 @@ fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize)
         Expression::NullLiteral(_) => "null".to_string(),
         Expression::Identifier(identifier) => identifier.name.to_string(),
         Expression::ThisExpression(_) => "this".to_string(),
+        // Babel generator formatting, including block bodies.
+        Expression::ArrowFunctionExpression(_) => {
+            crate::render::print_expression_at(source, lines, nodes, expression, indent)
+        }
         Expression::ArrayExpression(array) => {
             let mut parts: Vec<String> = Vec::new();
             for element in &array.elements {
@@ -2724,14 +2940,14 @@ fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize)
                     ArrayExpressionElement::SpreadElement(spread) => {
                         format!(
                             "...{}",
-                            generate_expression(source, &spread.argument, indent)
+                            generate_expression(source, lines, nodes, &spread.argument, indent)
                         )
                     }
                     ArrayExpressionElement::Elision(_) => String::new(),
                     _ => element
                         .as_expression()
                         .map_or_else(String::new, |expression| {
-                            generate_expression(source, expression, indent)
+                            generate_expression(source, lines, nodes, expression, indent)
                         }),
                 });
             }
@@ -2745,7 +2961,7 @@ fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize)
                     ObjectPropertyKind::SpreadProperty(spread) => {
                         parts.push(format!(
                             "{pad}...{}",
-                            generate_expression(source, &spread.argument, indent + 2)
+                            generate_expression(source, lines, nodes, &spread.argument, indent + 2)
                         ));
                     }
                     ObjectPropertyKind::ObjectProperty(property) => {
@@ -2759,7 +2975,7 @@ fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize)
                         } else {
                             parts.push(format!(
                                 "{pad}{key}: {}",
-                                generate_expression(source, &property.value, indent + 2)
+                                generate_expression(source, lines, nodes, &property.value, indent + 2)
                             ));
                         }
                     }
@@ -2773,19 +2989,19 @@ fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize)
         }
         Expression::StaticMemberExpression(member) => format!(
             "{}.{}",
-            generate_expression(source, &member.object, indent),
+            generate_expression(source, lines, nodes, &member.object, indent),
             member.property.name
         ),
         Expression::ComputedMemberExpression(member) => format!(
             "{}[{}]",
-            generate_expression(source, &member.object, indent),
-            generate_expression(source, &member.expression, indent)
+            generate_expression(source, lines, nodes, &member.object, indent),
+            generate_expression(source, lines, nodes, &member.expression, indent)
         ),
         Expression::ConditionalExpression(conditional) => format!(
             "{} ? {} : {}",
-            generate_expression(source, &conditional.test, indent),
-            generate_expression(source, &conditional.consequent, indent),
-            generate_expression(source, &conditional.alternate, indent)
+            generate_expression(source, lines, nodes, &conditional.test, indent),
+            generate_expression(source, lines, nodes, &conditional.consequent, indent),
+            generate_expression(source, lines, nodes, &conditional.alternate, indent)
         ),
         Expression::CallExpression(call) => {
             let mut arguments: Vec<String> = Vec::new();
@@ -2794,42 +3010,42 @@ fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize)
                     Argument::SpreadElement(spread) => {
                         format!(
                             "...{}",
-                            generate_expression(source, &spread.argument, indent)
+                            generate_expression(source, lines, nodes, &spread.argument, indent)
                         )
                     }
                     _ => argument
                         .as_expression()
                         .map_or_else(String::new, |expression| {
-                            generate_expression(source, expression, indent)
+                            generate_expression(source, lines, nodes, expression, indent)
                         }),
                 });
             }
             format!(
                 "{}({})",
-                generate_expression(source, &call.callee, indent),
+                generate_expression(source, lines, nodes, &call.callee, indent),
                 arguments.join(", ")
             )
         }
         Expression::UnaryExpression(unary) => format!(
             "{}{}",
             unary.operator.as_str(),
-            generate_expression(source, &unary.argument, indent)
+            generate_expression(source, lines, nodes, &unary.argument, indent)
         ),
         Expression::TSAsExpression(expression) => {
-            generate_expression(source, &expression.expression, indent)
+            generate_expression(source, lines, nodes, &expression.expression, indent)
         }
         Expression::TSSatisfiesExpression(expression) => {
-            generate_expression(source, &expression.expression, indent)
+            generate_expression(source, lines, nodes, &expression.expression, indent)
         }
         Expression::TSNonNullExpression(expression) => {
-            generate_expression(source, &expression.expression, indent)
+            generate_expression(source, lines, nodes, &expression.expression, indent)
         }
         Expression::ParenthesizedExpression(expression) => {
-            generate_expression(source, &expression.expression, indent)
+            generate_expression(source, lines, nodes, &expression.expression, indent)
         }
-        Expression::JSXElement(element) => generate_jsx_element(source, element),
+        Expression::JSXElement(element) => generate_jsx_element(source, lines, nodes, element),
         Expression::JSXFragment(fragment) => {
-            let children = generate_jsx_children(source, &fragment.children);
+            let children = generate_jsx_children(source, lines, nodes, &fragment.children);
             format!("<>{children}</>")
         }
         _ => String::new(),
@@ -2843,7 +3059,12 @@ fn source_slice(source: &str, span: Span) -> String {
         .to_string()
 }
 
-fn generate_jsx_element(source: &str, element: &JSXElement<'_>) -> String {
+fn generate_jsx_element<'a>(
+    source: &str,
+    lines: &Lines<'a>,
+    nodes: &AstNodes<'a>,
+    element: &JSXElement<'_>,
+) -> String {
     let name = source_slice(source, element.opening_element.name.span());
     let mut attributes = String::new();
     for attribute in &element.opening_element.attributes {
@@ -2863,7 +3084,7 @@ fn generate_jsx_element(source: &str, element: &JSXElement<'_>) -> String {
                         if let Some(expression) = container.expression.as_expression() {
                             attributes.push_str(&format!(
                                 "={{{}}}",
-                                generate_expression(source, expression, 0)
+                                generate_expression(source, lines, nodes, expression, 0)
                             ));
                         }
                     }
@@ -2873,7 +3094,7 @@ fn generate_jsx_element(source: &str, element: &JSXElement<'_>) -> String {
             JSXAttributeItem::SpreadAttribute(spread) => {
                 attributes.push_str(&format!(
                     " {{...{}}}",
-                    generate_expression(source, &spread.argument, 0)
+                    generate_expression(source, lines, nodes, &spread.argument, 0)
                 ));
             }
         }
@@ -2884,11 +3105,16 @@ fn generate_jsx_element(source: &str, element: &JSXElement<'_>) -> String {
         }
         return format!("<{name}{attributes} />");
     }
-    let children = generate_jsx_children(source, &element.children);
+    let children = generate_jsx_children(source, lines, nodes, &element.children);
     format!("<{name}{attributes}>{children}</{name}>")
 }
 
-fn generate_jsx_children(source: &str, children: &[JSXChild<'_>]) -> String {
+fn generate_jsx_children<'a>(
+    source: &str,
+    lines: &Lines<'a>,
+    nodes: &AstNodes<'a>,
+    children: &[JSXChild<'_>],
+) -> String {
     let mut out = String::new();
     for child in children {
         match child {
@@ -2899,18 +3125,18 @@ fn generate_jsx_children(source: &str, children: &[JSXChild<'_>]) -> String {
                 if let Some(expression) = container.expression.as_expression() {
                     out.push_str(&format!(
                         "{{{}}}",
-                        generate_expression(source, expression, 0)
+                        generate_expression(source, lines, nodes, expression, 0)
                     ));
                 }
             }
-            JSXChild::Element(element) => out.push_str(&generate_jsx_element(source, element)),
+            JSXChild::Element(element) => out.push_str(&generate_jsx_element(source, lines, nodes, element)),
             JSXChild::Fragment(fragment) => out.push_str(&format!(
                 "<>{}</>",
-                generate_jsx_children(source, &fragment.children)
+                generate_jsx_children(source, lines, nodes, &fragment.children)
             )),
             JSXChild::Spread(spread) => out.push_str(&format!(
                 "{{...{}}}",
-                generate_expression(source, &spread.expression, 0)
+                generate_expression(source, lines, nodes, &spread.expression, 0)
             )),
         }
     }
@@ -3023,7 +3249,9 @@ fn extract_decl_dependencies(ctx: &Ctx<'_, '_, '_>, init: &Expression<'_>, out: 
                         },
                     );
                 }
-                walk_expression_deps(init, out);
+                // Babel reports this as `OptionalCallExpression`, whose
+                // `extractDependencies` branch links an identifier callee only
+                // and does not walk the arguments.
                 return;
             }
             walk_expression_deps(init, out);
@@ -3242,6 +3470,13 @@ fn hidden_from_variable_tree(arena: &VarArena, index: usize) -> bool {
         scope = arena.scopes[current].parent;
     }
     false
+}
+
+/// `FileDB.addStateVariable` looks the component up in the file's root scope,
+/// so states are only registered for components that are not nested inside
+/// another variable or block scope.
+fn state_owner_visible(arena: &VarArena, index: usize) -> bool {
+    arena.parent[index].is_none() && !hidden_from_variable_tree(arena, index)
 }
 
 fn deepest_variable_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
@@ -3653,7 +3888,1040 @@ fn owner_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
     None
 }
 
+fn type_reference(type_: &TSType<'_>) -> Option<serde_json::Value> {
+    let TSType::TSTypeReference(reference) = type_ else {
+        return None;
+    };
+    let TSTypeName::IdentifierReference(identifier) = &reference.type_name else {
+        return None;
+    };
+    Some(serde_json::json!({
+        "type": "ref",
+        "refType": "named",
+        "name": identifier.name.as_str(),
+    }))
+}
+
+fn type_member_value<'a>(
+    source: &'a str,
+    nodes: &'a AstNodes<'a>,
+    lines: &'a Lines<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    property: &TSPropertySignature<'_>,
+) -> Option<serde_json::Value> {
+    let PropertyKey::StaticIdentifier(key) = &property.key else {
+        return None;
+    };
+    let loc = lines.loc(key.span.start);
+    let _ = (source, nodes, imports);
+    let type_code = property.type_annotation.as_ref().map_or_else(
+        || "any".to_string(),
+        |annotation| {
+            crate::types::type_data_for(&annotation.type_annotation, lines)["type"]
+                .as_str()
+                .unwrap_or("any")
+                .to_string()
+        },
+    );
+    let _ = arena;
+    Some(serde_json::json!({
+        "name": key.name.as_str(),
+        "type": type_code,
+        "loc": { "line": loc.line, "column": loc.column },
+    }))
+}
+
+fn resolve_members_of<'a>(
+    source: &'a str,
+    nodes: &'a AstNodes<'a>,
+    lines: &'a Lines<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    type_: &TSType<'_>,
+    depth: usize,
+    out: &mut Vec<serde_json::Value>,
+) {
+    if depth > 5 {
+        return;
+    }
+    match type_ {
+        TSType::TSTypeLiteral(literal) => {
+            for member in &literal.members {
+                if let TSSignature::TSPropertySignature(property) = member {
+                    if let Some(value) =
+                        type_member_value(source, nodes, lines, imports, arena, property)
+                    {
+                        out.push(value);
+                    }
+                }
+            }
+        }
+        // `extractPropertiesFromType` walks intersections and aliases.
+        TSType::TSIntersectionType(intersection) => {
+            for member in &intersection.types {
+                resolve_members_of(
+                    source, nodes, lines, imports, arena, member, depth + 1, out,
+                );
+            }
+        }
+        TSType::TSParenthesizedType(parenthesized) => resolve_members_of(
+            source,
+            nodes,
+            lines,
+            imports,
+            arena,
+            &parenthesized.type_annotation,
+            depth + 1,
+            out,
+        ),
+        TSType::TSTypeReference(reference) => {
+            let TSTypeName::IdentifierReference(identifier) = &reference.type_name else {
+                return;
+            };
+            let name = identifier.name.as_str();
+            for (_, node) in nodes.iter_enumerated() {
+                match node.kind() {
+                    AstKind::TSTypeAliasDeclaration(declaration)
+                        if declaration.id.name == name =>
+                    {
+                        resolve_members_of(
+                            source,
+                            nodes,
+                            lines,
+                            imports,
+                            arena,
+                            &declaration.type_annotation,
+                            depth + 1,
+                            out,
+                        );
+                        return;
+                    }
+                    AstKind::TSInterfaceDeclaration(declaration)
+                        if declaration.id.name == name =>
+                    {
+                        for member in &declaration.body.body {
+                            if let TSSignature::TSPropertySignature(property) = member {
+                                if let Some(value) = type_member_value(
+                                    source, nodes, lines, imports, arena, property,
+                                ) {
+                                    out.push(value);
+                                }
+                            }
+                        }
+                        for heritage in &declaration.extends {
+                            if let TSTypeName::IdentifierReference(identifier) =
+                                &heritage.type_name
+                            {
+                                for (_, parent) in nodes.iter_enumerated() {
+                                    let AstKind::TSTypeAliasDeclaration(alias) = parent.kind()
+                                    else {
+                                        continue;
+                                    };
+                                    if alias.id.name == identifier.name {
+                                        resolve_members_of(
+                                            source,
+                                            nodes,
+                                            lines,
+                                            imports,
+                                            arena,
+                                            &alias.type_annotation,
+                                            depth + 1,
+                                            out,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_type_members<'a>(
+    source: &'a str,
+    nodes: &'a AstNodes<'a>,
+    lines: &'a Lines<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    type_: &serde_json::Value,
+) -> Vec<serde_json::Value> {
+    if type_.get("type").and_then(serde_json::Value::as_str) != Some("ref") {
+        return Vec::new();
+    }
+    let name = type_.get("name").and_then(serde_json::Value::as_str);
+    let Some(name) = name else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (_, node) in nodes.iter_enumerated() {
+        match node.kind() {
+            AstKind::TSTypeAliasDeclaration(declaration) if declaration.id.name == name => {
+                resolve_members_of(
+                    source,
+                    nodes,
+                    lines,
+                    imports,
+                    arena,
+                    &declaration.type_annotation,
+                    0,
+                    &mut out,
+                );
+                break;
+            }
+            AstKind::TSInterfaceDeclaration(declaration) if declaration.id.name == name => {
+                for member in &declaration.body.body {
+                    if let TSSignature::TSPropertySignature(property) = member {
+                        if let Some(value) =
+                            type_member_value(source, nodes, lines, imports, arena, property)
+                        {
+                            out.push(value);
+                        }
+                    }
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn extract_state_keys<'a>(
+    source: &'a str,
+    nodes: &'a AstNodes<'a>,
+    lines: &'a Lines<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    value: &Expression<'a>,
+    depth: usize,
+    out: &mut Vec<(String, Option<serde_json::Value>)>,
+) {
+    if depth > 5 {
+        return;
+    }
+    match value {
+        Expression::ObjectExpression(object) => {
+            for property in &object.properties {
+                match property {
+                    ObjectPropertyKind::ObjectProperty(property) => {
+                        if property.computed {
+                            continue;
+                        }
+                        let PropertyKey::StaticIdentifier(key) = &property.key else {
+                            continue;
+                        };
+                        let state_type = crate::render::expression_data_for(
+                            source,
+                            lines,
+                            nodes,
+                            imports,
+                            arena,
+                            &property.value,
+                        );
+                        out.push((key.name.to_string(), state_type));
+                    }
+                    ObjectPropertyKind::SpreadProperty(spread) => {
+                        let Expression::Identifier(identifier) = &spread.argument else {
+                            continue;
+                        };
+                        for (_, node) in nodes.iter_enumerated() {
+                            let AstKind::VariableDeclarator(declarator) = node.kind() else {
+                                continue;
+                            };
+                            let BindingPattern::BindingIdentifier(binding) = &declarator.id
+                            else {
+                                continue;
+                            };
+                            if binding.name != identifier.name {
+                                continue;
+                            }
+                            if let Some(init) = &declarator.init {
+                                extract_state_keys(
+                                    source, nodes, lines, imports, arena, init, depth + 1, out,
+                                );
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Expression::ArrowFunctionExpression(arrow) => match &arrow.body {
+            ArrowFunctionBody::FunctionBody(body) => {
+                extract_state_keys_from_body(
+                    source, nodes, lines, imports, arena, body, depth + 1, out,
+                );
+            }
+            _ => {
+                if let Some(body) = arrow.body.as_expression() {
+                    extract_state_keys(
+                        source, nodes, lines, imports, arena, body, depth + 1, out,
+                    );
+                }
+            }
+        },
+        Expression::FunctionExpression(function) => {
+            if let Some(body) = &function.body {
+                extract_state_keys_from_body(
+                    source, nodes, lines, imports, arena, body, depth + 1, out,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_state_keys_from_body<'a>(
+    source: &'a str,
+    nodes: &'a AstNodes<'a>,
+    lines: &'a Lines<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    body: &'a FunctionBody<'a>,
+    depth: usize,
+    out: &mut Vec<(String, Option<serde_json::Value>)>,
+) {
+    let Some(Statement::ReturnStatement(statement)) = body.statements.last() else {
+        return;
+    };
+    let Some(argument) = &statement.argument else {
+        return;
+    };
+    extract_state_keys(
+        source, nodes, lines, imports, arena, argument, depth, out,
+    );
+}
+
+#[derive(Clone, Default)]
+struct PropUse {
+    name: String,
+    type_: String,
+    kind: String,
+    loc: Option<LocFact>,
+    default_value: Option<serde_json::Value>,
+    props: Vec<PropUse>,
+}
+
+fn loc_json(loc: LocFact) -> serde_json::Value {
+    serde_json::json!({ "line": loc.line, "column": loc.column })
+}
+
+fn prop_hash(prop: &PropUse) -> String {
+    let mut input = format!("{}:{}:{}", prop.name, prop.type_, prop.kind);
+    if let Some(default) = &prop.default_value {
+        input.push(':');
+        input.push_str(&serde_json::to_string(default).unwrap_or_default());
+    }
+    if !prop.props.is_empty() {
+        input.push('[');
+        input.push_str(
+            &prop
+                .props
+                .iter()
+                .map(prop_hash)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        input.push(']');
+    }
+    crate::hash::id(&[&input])
+}
+
+/// `resolveComPropsTsTypeID` hashes `JSON.stringify({name,type,kind,loc})`.
+fn prop_entity_hash(prop: &PropUse) -> String {
+    let mut input = String::from("{\"name\":");
+    input.push_str(&serde_json::to_string(&prop.name).unwrap_or_default());
+    input.push_str(",\"type\":");
+    input.push_str(&serde_json::to_string(&prop.type_).unwrap_or_default());
+    input.push_str(",\"kind\":\"prop\"");
+    if let Some(loc) = prop.loc {
+        input.push_str(&format!(
+            ",\"loc\":{{\"line\":{},\"column\":{}}}",
+            loc.line, loc.column
+        ));
+    }
+    input.push('}');
+    crate::hash::id(&[&input])
+}
+
+fn prop_json_hashed(component_id: &str, prop: &PropUse, hash: String) -> serde_json::Value {
+    let mut value = prop_json(component_id, prop);
+    value["hash"] = serde_json::Value::String(hash);
+    value
+}
+
+fn prop_exists(props: &[serde_json::Value], name: &str) -> bool {
+    props
+        .iter()
+        .any(|prop| prop["name"].as_str() == Some(name))
+}
+
+fn prop_json(component_id: &str, prop: &PropUse) -> serde_json::Value {
+    let mut object = serde_json::Map::new();
+    object.insert(
+        "id".to_string(),
+        serde_json::Value::String(format!("{component_id}:prop:{}", prop.name)),
+    );
+    object.insert("name".to_string(), serde_json::Value::String(prop.name.clone()));
+    object.insert("type".to_string(), serde_json::Value::String(prop.type_.clone()));
+    object.insert("kind".to_string(), serde_json::Value::String(prop.kind.clone()));
+    if let Some(default) = &prop.default_value {
+        object.insert("defaultValue".to_string(), default.clone());
+    }
+    if !prop.props.is_empty() {
+        object.insert(
+            "props".to_string(),
+            serde_json::Value::Array(
+                prop.props
+                    .iter()
+                    .map(|child| prop_json(component_id, child))
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(loc) = prop.loc {
+        object.insert("loc".to_string(), loc_json(loc));
+    }
+    object.insert("hash".to_string(), serde_json::Value::String(prop_hash(prop)));
+    serde_json::Value::Object(object)
+}
+
+#[derive(Default)]
+struct PropChain {
+    base_this: bool,
+    base_name: Option<String>,
+    segments: Vec<String>,
+}
+
+fn prop_chain(expression: &Expression<'_>) -> Option<PropChain> {
+    match strip_parens(expression) {
+        Expression::StaticMemberExpression(member) => {
+            let mut chain = prop_chain(&member.object)?;
+            chain.segments.push(member.property.name.to_string());
+            Some(chain)
+        }
+        Expression::ComputedMemberExpression(member) => {
+            let Expression::StringLiteral(literal) = strip_parens(&member.expression) else {
+                return None;
+            };
+            let mut chain = prop_chain(&member.object)?;
+            chain.segments.push(literal.value.as_str().unwrap_or_default().to_string());
+            Some(chain)
+        }
+        Expression::TSNonNullExpression(expression) => prop_chain(&expression.expression),
+        Expression::ParenthesizedExpression(expression) => prop_chain(&expression.expression),
+        Expression::ThisExpression(_) => Some(PropChain {
+            base_this: true,
+            ..PropChain::default()
+        }),
+        Expression::Identifier(identifier) => Some(PropChain {
+            base_name: Some(identifier.name.to_string()),
+            ..PropChain::default()
+        }),
+        _ => None,
+    }
+}
+
+fn react_owner_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
+    let mut current = deepest_variable_at(arena, loc);
+    while let Some(index) = current {
+        if is_react_variable(&arena.candidates[index]) {
+            return Some(index);
+        }
+        current = arena.parent[index];
+    }
+    None
+}
+
+fn usage_prop_json(component_id: &str, prop: &PropUse, with_hash: bool) -> serde_json::Value {
+    // `comAddPropUsage` spreads the usage prop (`name,type,kind,loc`) and then
+    // appends the id; `extractAccessedProps` builds `id,name,type,kind,...`
+    // followed by the hash. Preserve both key orders: the gate compares them.
+    let mut object = serde_json::Map::new();
+    if with_hash {
+        object.insert(
+            "id".to_string(),
+            serde_json::Value::String(format!("{component_id}:prop:{}", prop.name)),
+        );
+    }
+    object.insert(
+        "name".to_string(),
+        serde_json::Value::String(prop.name.clone()),
+    );
+    object.insert(
+        "type".to_string(),
+        serde_json::Value::String("any".to_string()),
+    );
+    object.insert(
+        "kind".to_string(),
+        serde_json::Value::String(prop.kind.clone()),
+    );
+    if let Some(default_value) = &prop.default_value {
+        object.insert("defaultValue".to_string(), default_value.clone());
+    }
+    if !prop.props.is_empty() {
+        object.insert(
+            "props".to_string(),
+            serde_json::Value::Array(
+                prop.props
+                    .iter()
+                    .map(|child| usage_prop_json(component_id, child, with_hash))
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(loc) = prop.loc {
+        object.insert("loc".to_string(), loc_json(loc));
+    }
+    if with_hash {
+        object.insert("hash".to_string(), serde_json::Value::String(prop_hash(prop)));
+    } else {
+        object.insert(
+            "id".to_string(),
+            serde_json::Value::String(format!("{component_id}:prop:{}", prop.name)),
+        );
+    }
+    serde_json::Value::Object(object)
+}
+
+fn add_usage_prop(
+    props: &mut Vec<serde_json::Value>,
+    component_id: &str,
+    prop: &PropUse,
+    with_hash: bool,
+) {
+    if prop_exists(props, &prop.name) {
+        return;
+    }
+    props.push(usage_prop_json(component_id, prop, with_hash));
+}
+
+fn extract_accessed_props<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    pattern: &BindingPattern<'_>,
+    out: &mut Vec<PropUse>,
+) {
+    match pattern {
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                let Some(name) = key_name(&property.key) else {
+                    continue;
+                };
+                let mut default_value = None;
+                let value = match &property.value {
+                    BindingPattern::AssignmentPattern(assignment) => {
+                        default_value = crate::render::expression_data_for(
+                            source, lines, nodes, imports, arena, &assignment.right,
+                        );
+                        &assignment.left
+                    }
+                    other => other,
+                };
+                let loc = Some(lines.loc(property.key.span().start));
+                match value {
+                    BindingPattern::BindingIdentifier(_) => out.push(PropUse {
+                        name,
+                        type_: "any".to_string(),
+                        kind: "prop".to_string(),
+                        loc,
+                        default_value,
+                        props: Vec::new(),
+                    }),
+                    BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {
+                        let mut props = Vec::new();
+                        extract_accessed_props(
+                            source, lines, nodes, imports, arena, value, &mut props,
+                        );
+                        out.push(PropUse {
+                            name,
+                            type_: "any".to_string(),
+                            kind: "prop".to_string(),
+                            loc,
+                            default_value,
+                            props,
+                        });
+                    }
+                    BindingPattern::AssignmentPattern(_) => {}
+                }
+            }
+            if let Some(rest) = &object.rest {
+                if let BindingPattern::BindingIdentifier(identifier) = &rest.argument {
+                    out.push(PropUse {
+                        name: identifier.name.to_string(),
+                        type_: "any".to_string(),
+                        kind: "spread".to_string(),
+                        loc: Some(lines.loc(identifier.span.start)),
+                        default_value: None,
+                        props: Vec::new(),
+                    });
+                }
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for element in array.elements.iter().flatten() {
+                extract_accessed_props(source, lines, nodes, imports, arena, element, out);
+            }
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            extract_accessed_props(
+                source,
+                lines,
+                nodes,
+                imports,
+                arena,
+                &assignment.left,
+                out,
+            );
+        }
+        BindingPattern::BindingIdentifier(_) => {}
+    }
+}
+
+fn qualified_name(name: &TSTypeName<'_>) -> String {
+    match name {
+        TSTypeName::IdentifierReference(identifier) => identifier.name.as_str().to_string(),
+        TSTypeName::QualifiedName(name) => {
+            format!("{}.{}", qualified_name(&name.left), name.right.name.as_str())
+        }
+        TSTypeName::ThisExpression(_) => "this".to_string(),
+    }
+}
+
+/** `React.FC<T>` only; the analyser records `propType` from that exact form. */
+fn react_fc_prop_type<'a>(annotation: &'a TSTypeAnnotation<'a>) -> Option<&'a TSType<'a>> {
+    let TSType::TSTypeReference(reference) = &annotation.type_annotation else {
+        return None;
+    };
+    let TSTypeName::QualifiedName(name) = &reference.type_name else {
+        return None;
+    };
+    let TSTypeName::IdentifierReference(left) = &name.left else {
+        return None;
+    };
+    if left.name.as_str() != "React" || name.right.name.as_str() != "FC" {
+        return None;
+    }
+    let arguments = reference.type_arguments.as_ref()?;
+    if arguments.params.len() != 1 {
+        return None;
+    }
+    arguments.params.first()
+}
+
+fn fc_type_argument<'a>(annotation: &'a TSTypeAnnotation<'a>) -> Option<&'a TSType<'a>> {
+    let TSType::TSTypeReference(reference) = &annotation.type_annotation else {
+        return None;
+    };
+    let name = qualified_name(&reference.type_name);
+    if name != "FC" && name != "FunctionComponent" && name != "React.FC"
+        && name != "React.FunctionComponent"
+    {
+        return None;
+    }
+    reference
+        .type_arguments
+        .as_ref()
+        .and_then(|arguments| arguments.params.first())
+}
+
+fn merge_resolved_props(extracted: &mut [PropUse], resolved: Vec<PropUse>) {
+    for resolved_prop in resolved {
+        if let Some(prop) = extracted
+            .iter_mut()
+            .find(|prop| prop.name == resolved_prop.name)
+        {
+            prop.type_ = resolved_prop.type_;
+            if !resolved_prop.props.is_empty() {
+                prop.props = resolved_prop.props;
+            }
+        }
+    }
+}
+
+fn babel_type_name(type_: &TSType<'_>) -> &'static str {
+    match type_ {
+        TSType::TSAnyKeyword(_) => "TSAnyKeyword",
+        TSType::TSBigIntKeyword(_) => "TSBigIntKeyword",
+        TSType::TSBooleanKeyword(_) => "TSBooleanKeyword",
+        TSType::TSNeverKeyword(_) => "TSNeverKeyword",
+        TSType::TSNullKeyword(_) => "TSNullKeyword",
+        TSType::TSNumberKeyword(_) => "TSNumberKeyword",
+        TSType::TSObjectKeyword(_) => "TSObjectKeyword",
+        TSType::TSStringKeyword(_) => "TSStringKeyword",
+        TSType::TSSymbolKeyword(_) => "TSSymbolKeyword",
+        TSType::TSUndefinedKeyword(_) => "TSUndefinedKeyword",
+        TSType::TSUnknownKeyword(_) => "TSUnknownKeyword",
+        TSType::TSVoidKeyword(_) => "TSVoidKeyword",
+        TSType::TSArrayType(_) => "TSArrayType",
+        TSType::TSConditionalType(_) => "TSConditionalType",
+        TSType::TSConstructorType(_) => "TSConstructorType",
+        TSType::TSFunctionType(_) => "TSFunctionType",
+        TSType::TSImportType(_) => "TSImportType",
+        TSType::TSIndexedAccessType(_) => "TSIndexedAccessType",
+        TSType::TSInferType(_) => "TSInferType",
+        TSType::TSIntersectionType(_) => "TSIntersectionType",
+        TSType::TSLiteralType(_) => "TSLiteralType",
+        TSType::TSMappedType(_) => "TSMappedType",
+        TSType::TSTemplateLiteralType(_) => "TSTemplateLiteralType",
+        TSType::TSTupleType(_) => "TSTupleType",
+        TSType::TSTypeLiteral(_) => "TSTypeLiteral",
+        TSType::TSTypePredicate(_) => "TSTypePredicate",
+        TSType::TSTypeQuery(_) => "TSTypeQuery",
+        TSType::TSTypeReference(_) => "TSTypeReference",
+        TSType::TSParenthesizedType(_) => "TSParenthesizedType",
+        TSType::TSUnionType(_) => "TSUnionType",
+        TSType::TSThisType(_) => "TSThisType",
+        _ => "TSAnyKeyword",
+    }
+}
+
+fn annotation_type_name(annotation: Option<&TSTypeAnnotation<'_>>) -> &'static str {
+    annotation.map_or("any", |annotation| babel_type_name(&annotation.type_annotation))
+}
+
+fn extract_pattern_props<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    pattern: &BindingPattern<'a>,
+    annotation: Option<&TSTypeAnnotation<'a>>,
+    out: &mut Vec<PropUse>,
+) {
+    match pattern {
+        BindingPattern::BindingIdentifier(identifier) => out.push(PropUse {
+            name: identifier.name.to_string(),
+            type_: annotation_type_name(annotation).to_string(),
+            kind: "prop".to_string(),
+            loc: Some(lines.loc(identifier.span.start)),
+            default_value: None,
+            props: Vec::new(),
+        }),
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                let Some(name) = key_name(&property.key) else {
+                    continue;
+                };
+                let mut default_value = None;
+                let value = match &property.value {
+                    BindingPattern::AssignmentPattern(assignment) => {
+                        default_value = crate::render::expression_data_for(
+                            source, lines, nodes, imports, arena, &assignment.right,
+                        );
+                        &assignment.left
+                    }
+                    other => other,
+                };
+                match value {
+                    BindingPattern::BindingIdentifier(identifier) => out.push(PropUse {
+                        name: identifier.name.to_string(),
+                        type_: "any".to_string(),
+                        kind: "prop".to_string(),
+                        loc: Some(lines.loc(identifier.span.start)),
+                        default_value,
+                        props: Vec::new(),
+                    }),
+                    BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {
+                        let mut props = Vec::new();
+                        extract_pattern_props(
+                            source, lines, nodes, imports, arena, value, None, &mut props,
+                        );
+                        out.push(PropUse {
+                            name,
+                            type_: "any".to_string(),
+                            kind: "prop".to_string(),
+                            loc: Some(lines.loc(property.key.span().start)),
+                            default_value,
+                            props,
+                        });
+                    }
+                    BindingPattern::AssignmentPattern(_) => {}
+                }
+            }
+            if let Some(rest) = &object.rest {
+                if let BindingPattern::BindingIdentifier(identifier) = &rest.argument {
+                    out.push(PropUse {
+                        name: identifier.name.to_string(),
+                        type_: "any".to_string(),
+                        kind: "spread".to_string(),
+                        loc: Some(lines.loc(identifier.span.start)),
+                        default_value: None,
+                        props: Vec::new(),
+                    });
+                }
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for element in array.elements.iter().flatten() {
+                extract_pattern_props(
+                    source, lines, nodes, imports, arena, element, None, out,
+                );
+            }
+            if let Some(rest) = &array.rest {
+                if let BindingPattern::BindingIdentifier(identifier) = &rest.argument {
+                    out.push(PropUse {
+                        name: identifier.name.to_string(),
+                        type_: "any".to_string(),
+                        kind: "spread".to_string(),
+                        loc: Some(lines.loc(identifier.span.start)),
+                        default_value: None,
+                        props: Vec::new(),
+                    });
+                }
+            }
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            extract_pattern_props(
+                source,
+                lines,
+                nodes,
+                imports,
+                arena,
+                &assignment.left,
+                annotation,
+                out,
+            );
+        }
+    }
+}
+
+fn find_type_declaration<'a>(
+    nodes: &'a AstNodes<'a>,
+    name: &str,
+    exported_ok: bool,
+) -> Option<oxc_span::Span> {
+    for (_, node) in nodes.iter_enumerated() {
+        let span = match node.kind() {
+            AstKind::TSTypeAliasDeclaration(declaration) if declaration.id.name == name => {
+                declaration.span
+            }
+            AstKind::TSInterfaceDeclaration(declaration) if declaration.id.name == name => {
+                declaration.span
+            }
+            _ => continue,
+        };
+        if !exported_ok {
+            // `propExtractor.resolveType` scans the program body directly, so
+            // an exported type declaration never supplies prop types.
+            let parent_exported = matches!(
+                nodes.get_node(nodes.parent_id(node.id())).kind(),
+                AstKind::ExportDeclaration(_)
+            );
+            if parent_exported {
+                continue;
+            }
+        }
+        return Some(span);
+    }
+    None
+}
+
+fn resolve_printed_members<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    type_: &TSType<'a>,
+    depth: usize,
+    out: &mut Vec<PropUse>,
+) {
+    if depth > 5 {
+        return;
+    }
+    match type_ {
+        TSType::TSTypeLiteral(literal) => {
+            for member in &literal.members {
+                let TSSignature::TSPropertySignature(property) = member else {
+                    continue;
+                };
+                let Some(name) = key_name(&property.key) else {
+                    continue;
+                };
+                let type_ = property.type_annotation.as_ref().map_or_else(
+                    || "any".to_string(),
+                    |annotation| {
+                        crate::render::print_type_for(
+                            source,
+                            lines,
+                            nodes,
+                            imports,
+                            arena,
+                            &annotation.type_annotation,
+                        )
+                    },
+                );
+                out.push(PropUse {
+                    name,
+                    type_,
+                    kind: "prop".to_string(),
+                    loc: Some(lines.loc(property.key.span().start)),
+                    default_value: None,
+                    props: Vec::new(),
+                });
+            }
+        }
+        TSType::TSTypeReference(reference) => {
+            let TSTypeName::IdentifierReference(identifier) = &reference.type_name else {
+                return;
+            };
+            let Some(span) = find_type_declaration(nodes, identifier.name.as_str(), false) else {
+                return;
+            };
+            for (_, node) in nodes.iter_enumerated() {
+                if node.kind().span() != span {
+                    continue;
+                }
+                match node.kind() {
+                    AstKind::TSTypeAliasDeclaration(declaration) => resolve_printed_members(
+                        source,
+                        lines,
+                        nodes,
+                        imports,
+                        arena,
+                        &declaration.type_annotation,
+                        depth + 1,
+                        out,
+                    ),
+                    AstKind::TSInterfaceDeclaration(declaration) => {
+                        resolve_interface_printed(
+                            source, lines, nodes, imports, arena, declaration, depth + 1, out,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn resolve_interface_printed<'a>(
+    source: &'a str,
+    lines: &'a Lines<'a>,
+    nodes: &'a AstNodes<'a>,
+    imports: &'a [crate::ImportFact],
+    arena: &'a VarArena,
+    declaration: &TSInterfaceDeclaration<'a>,
+    depth: usize,
+    out: &mut Vec<PropUse>,
+) {
+    if depth > 5 {
+        return;
+    }
+    for member in &declaration.body.body {
+        let TSSignature::TSPropertySignature(property) = member else {
+            continue;
+        };
+        let Some(name) = key_name(&property.key) else {
+            continue;
+        };
+        let type_ = property.type_annotation.as_ref().map_or_else(
+            || "any".to_string(),
+            |annotation| {
+                crate::render::print_type_for(
+                    source,
+                    lines,
+                    nodes,
+                    imports,
+                    arena,
+                    &annotation.type_annotation,
+                )
+            },
+        );
+        out.push(PropUse {
+            name,
+            type_,
+            kind: "prop".to_string(),
+            loc: Some(lines.loc(property.key.span().start)),
+            default_value: None,
+            props: Vec::new(),
+        });
+    }
+    for heritage in &declaration.extends {
+        let TSTypeName::IdentifierReference(identifier) = &heritage.type_name else {
+            continue;
+        };
+        let Some(span) = find_type_declaration(nodes, identifier.name.as_str(), false) else {
+            continue;
+        };
+        for (_, node) in nodes.iter_enumerated() {
+            if node.kind().span() != span {
+                continue;
+            }
+            if let AstKind::TSInterfaceDeclaration(parent) = node.kind() {
+                resolve_interface_printed(
+                    source, lines, nodes, imports, arena, parent, depth + 1, out,
+                );
+            }
+        }
+    }
+}
+
+fn push_state_var(
+    path: &str,
+    extras: &mut Extras,
+    owner: usize,
+    component_id: &str,
+    name: &str,
+    loc: LocFact,
+    state_type: Option<&serde_json::Value>,
+) {
+    let id = crate::hash::id(&[path, component_id, "state", name]);
+    if extras.states[owner].iter().any(|existing| existing == &id) {
+        return;
+    }
+    extras.states[owner].push(id.clone());
+    extras.state_vars[owner].push(VarFact {
+        id,
+        kind: "state".to_string(),
+        name_type: "identifier".to_string(),
+        name: name.to_string(),
+        type_: "data".to_string(),
+        loc,
+        child_count: 0,
+        declaration_kind: None,
+        dependencies_json: "{}".to_string(),
+        states: None,
+        refs: None,
+        hooks: None,
+        effects_json: None,
+        react_deps_json: None,
+        call_json: None,
+        default_data_json: None,
+        context: None,
+        async_: None,
+        return_json: None,
+        scope: None,
+        prop_name: None,
+        props_json: None,
+        prop_type_json: None,
+        state_type_json: state_type.map(serde_json::Value::to_string),
+        super_class_json: None,
+        is_static: None,
+        member_kind: None,
+        component_type: None,
+        contexts: None,
+        src_id: None,
+        render: None,
+        children: Vec::new(),
+        var: Vec::new(),
+    });
+}
+
 fn compute_extras<'a>(
+    path: &'a str,
     source: &'a str,
     nodes: &'a AstNodes<'a>,
     lines: &'a Lines<'a>,
@@ -3681,6 +4949,13 @@ fn compute_extras<'a>(
         contexts: vec![None; count],
         prop_names: vec![Vec::new(); count],
         prop_name: vec![None; count],
+        props: vec![Vec::new(); count],
+        prop_type: vec![None; count],
+        state_type: vec![None; count],
+        super_class: vec![None; count],
+        is_static: vec![None; count],
+        member_kind: vec![None; count],
+        state_vars: (0..count).map(|_| Vec::new()).collect(),
         async_: vec![None; count],
         call_ids: vec![None; count],
     };
@@ -3718,8 +4993,284 @@ fn compute_extras<'a>(
         }
     }
 
-    // Declarator dependencies (and the call-hook/memo extras that only need the
-    // initiating call).
+    // Class metadata: superclass, generic prop/state types and member flags.
+    for (_, node) in nodes.iter_enumerated() {
+        match node.kind() {
+            AstKind::Class(class) => {
+                let Some(index) = arena
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate.span.start == class.span.start)
+                else {
+                    continue;
+                };
+                if arena.candidates[index].kind == "component" {
+                    extras.async_[index] = Some(false);
+                    extras.prop_name[index] = Some("this.props".to_string());
+                }
+                let Some(heritage) = &class.heritage else {
+                    continue;
+                };
+                let name = match strip_parens(&heritage.expression) {
+                    Expression::Identifier(identifier) => identifier.name.to_string(),
+                    other => crate::render::print_expression_for(
+                        source, lines, nodes, imports, arena, other,
+                    ),
+                };
+                extras.super_class[index] = Some(serde_json::json!({ "name": name }));
+                let is_component = arena.candidates[index].kind == "component";
+                if is_component {
+                    if let Some(arguments) = &heritage.type_arguments {
+                        if let Some(parameter) = arguments.params.first() {
+                            extras.prop_type[index] = type_reference(parameter);
+                        }
+                        if let Some(parameter) = arguments.params.get(1) {
+                            extras.state_type[index] = type_reference(parameter);
+                        }
+                    }
+                }
+            }
+            AstKind::MethodDefinition(method) => {
+                let Some(index) = arena
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate.span.start == method.span.start)
+                else {
+                    continue;
+                };
+                extras.is_static[index] = Some(method.r#static);
+                extras.async_[index] = Some(method.value.r#async);
+                extras.member_kind[index] = Some(
+                    if matches!(method.key, PropertyKey::PrivateIdentifier(_)) {
+                        "private-method".to_string()
+                    } else {
+                        match method.kind {
+                            MethodDefinitionKind::Constructor => "constructor",
+                            MethodDefinitionKind::Get => "get",
+                            MethodDefinitionKind::Set => "set",
+                            MethodDefinitionKind::Method => "method",
+                        }
+                        .to_string()
+                    },
+                );
+            }
+            AstKind::PropertyDefinition(property) => {
+                let Some(index) = arena
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate.span.start == property.span.start)
+                else {
+                    continue;
+                };
+                let private = matches!(property.key, PropertyKey::PrivateIdentifier(_));
+                extras.is_static[index] = Some(!private && property.r#static);
+                extras.member_kind[index] = Some(
+                    if private {
+                        "private-property"
+                    } else {
+                        "property"
+                    }
+                    .to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+
+    // Class state variables: `this.state = {...}` assignments and `state = {...}`
+    // class fields, in AST (enter) order, followed by `stateType` members.
+    for (_, node) in nodes.iter_enumerated() {
+        let (value, loc, owner) = match node.kind() {
+            AstKind::AssignmentExpression(assignment) => {
+                let AssignmentTarget::StaticMemberExpression(member) = &assignment.left else {
+                    continue;
+                };
+                if !matches!(&member.object, Expression::ThisExpression(_))
+                    || member.property.name != "state"
+                {
+                    continue;
+                }
+                let loc = ctx.loc(member.span().start);
+                let mut owner = deepest_variable_at(arena, loc);
+                if owner.is_some_and(|index| arena.candidates[index].kind == "method") {
+                    owner = owner.and_then(|index| arena.parent[index]);
+                }
+                let Some(owner) = owner else { continue };
+                (
+                    Some(&assignment.right),
+                    ctx.loc(member.property.span.start),
+                    owner,
+                )
+            }
+            AstKind::CallExpression(call) => {
+                let Expression::StaticMemberExpression(member) = strip_parens(&call.callee) else {
+                    continue;
+                };
+                if !matches!(&member.object, Expression::ThisExpression(_))
+                    || member.property.name != "setState"
+                {
+                    continue;
+                }
+                let Some(argument) = call
+                    .arguments
+                    .first()
+                    .and_then(|argument| argument.as_expression())
+                else {
+                    continue;
+                };
+                let loc = ctx.loc(member.span().start);
+                let mut owner = deepest_variable_at(arena, loc);
+                if owner.is_some_and(|index| arena.candidates[index].kind == "method") {
+                    owner = owner.and_then(|index| arena.parent[index]);
+                }
+                let Some(owner) = owner else { continue };
+                (
+                    Some(argument),
+                    ctx.loc(member.property.span.start),
+                    owner,
+                )
+            }
+            AstKind::PropertyDefinition(property) => {
+                if !matches!(&property.key, PropertyKey::StaticIdentifier(identifier) if identifier.name == "state")
+                {
+                    continue;
+                }
+                let loc = ctx.loc(property.key.span().start);
+                let Some(owner) = deepest_variable_at(arena, loc) else {
+                    continue;
+                };
+                let Some(value) = property.value.as_ref() else {
+                    continue;
+                };
+                (Some(value), loc, owner)
+            }
+            _ => continue,
+        };
+        let candidate = &arena.candidates[owner];
+        if candidate.kind != "component" || candidate.type_ != "class" {
+            continue;
+        }
+        let component_id = arena.ids[owner].clone();
+        if component_id.is_empty() || !state_owner_visible(arena, owner) {
+            continue;
+        }
+        let mut keys = Vec::new();
+        extract_state_keys(
+            source,
+            nodes,
+            lines,
+            imports,
+            arena,
+            value.unwrap(),
+            0,
+            &mut keys,
+        );
+        for (name, state_type) in keys {
+            push_state_var(
+                path,
+                &mut extras,
+                owner,
+                &arena.ids[owner],
+                &name,
+                loc,
+                state_type.as_ref(),
+            );
+        }
+    }
+
+    // `stateType` members are added for every class component with a state type,
+    // after the initializer states (resolveComClassStateTsTypeID).
+    for index in 0..count {
+        if arena.candidates[index].kind != "component"
+            || arena.candidates[index].type_ != "class"
+            || arena.ids[index].is_empty()
+            || !state_owner_visible(arena, index)
+        {
+            continue;
+        }
+        let Some(state_type) = extras.state_type[index].clone() else {
+            continue;
+        };
+        for member in resolve_type_members(source, nodes, lines, imports, arena, &state_type) {
+            let name = member["name"].as_str().unwrap_or_default().to_string();
+            let member_loc = member["loc"]
+                .as_object()
+                .map(|loc| LocFact {
+                    line: loc["line"].as_u64().unwrap_or(0) as u32,
+                    column: loc["column"].as_u64().unwrap_or(0) as u32,
+                })
+                .unwrap_or(LocFact { line: 0, column: 0 });
+            let member_type = member
+                .get("type")
+                .cloned()
+                .filter(|value| !value.is_null())
+                .map(|value| match value {
+                    serde_json::Value::String(name) => serde_json::json!({ "type": name }),
+                    other => other,
+                });
+            push_state_var(
+                path,
+                &mut extras,
+                index,
+                &arena.ids[index],
+                &name,
+                member_loc,
+                member_type.as_ref(),
+            );
+        }
+    }
+
+    // Lifecycle methods are effects on the owning class component.
+    for (_, node) in nodes.iter_enumerated() {
+        let AstKind::MethodDefinition(method) = node.kind() else {
+            continue;
+        };
+        let Some(index) = arena
+            .candidates
+            .iter()
+            .position(|candidate| candidate.span.start == method.span.start)
+        else {
+            continue;
+        };
+        if matches!(method.key, PropertyKey::PrivateIdentifier(_)) {
+            continue;
+        }
+        let Some(name) = key_name(&method.key) else {
+            continue;
+        };
+        if !matches!(
+            name.as_str(),
+            "componentDidMount"
+                | "componentDidUpdate"
+                | "componentWillUnmount"
+                | "componentDidCatch"
+                | "getDerivedStateFromProps"
+                | "getSnapshotBeforeUpdate"
+                | "shouldComponentUpdate"
+        ) {
+            continue;
+        }
+        let Some(owner) = arena.parent[index] else {
+            continue;
+        };
+        if arena.candidates[owner].kind != "component" || arena.candidates[owner].type_ != "class" {
+            continue;
+        }
+        let loc = ctx.loc(method.key.span().start);
+        let scope = method
+            .value
+            .body
+            .as_ref()
+            .map_or_else(|| ctx.span_loc(method.value.span), |body| ctx.span_loc(body.span));
+        extras.effects[owner].push(EffectInfo {
+            id: format!("{}:effect:{}:{}", arena.ids[owner], loc.line, loc.column),
+            name,
+            scope,
+            loc,
+            react_deps: Vec::new(),
+        });
+    }
+
     for (_, node) in nodes.iter_enumerated() {
         let AstKind::VariableDeclarator(declarator) = node.kind() else {
             continue;
@@ -4035,6 +5586,328 @@ fn compute_extras<'a>(
         }
     }
 
+    // M4c props: component/hook parameters and `React.FC` type arguments.
+    for (_, node) in nodes.iter_enumerated() {
+        let AstKind::VariableDeclarator(declarator) = node.kind() else {
+            continue;
+        };
+        let loc = ctx.loc(declarator.id.span().start);
+        let target = arena
+            .loc_map
+            .get(&(loc.line, loc.column))
+            .copied()
+            .or_else(|| special_at.get(&(loc.line, loc.column)).copied());
+        let Some(index) = target else { continue };
+        let candidate = &arena.candidates[index];
+        if !matches!(
+            (candidate.kind, candidate.type_),
+            ("component", _) | ("hook", "function")
+        ) {
+            continue;
+        }
+        // `getProps` uses the pre-placement id from the pattern name; a later
+        // duplicate-name/loc adjustment only rewrites the variable id.
+        let component_id = crate::hash::id(&[path, &arena.candidates[index].name]);
+        let init = declarator.init.as_ref().map(strip_parens);
+        let forward = init
+            .and_then(as_call)
+            .filter(|call| is_forward_ref_call(ctx.imports, call))
+            .and_then(first_argument_function);
+        let function = forward.or_else(|| match init {
+            Some(expression) if as_function_like(expression).is_some() => {
+                as_function_like(expression)
+            }
+            Some(Expression::CallExpression(_)) => {
+                if candidate.kind == "hook" {
+                    None
+                } else {
+                    init.and_then(as_call).and_then(nested_argument_function)
+                }
+            }
+            _ => None,
+        });
+        let Some(function) = function else { continue };
+        let params = match &function {
+            FnNode::Arrow(arrow) => &arrow.params,
+            FnNode::Function(function) => &function.params,
+        };
+        let mut props: Vec<PropUse> = Vec::new();
+        for parameter in &params.items {
+            // `getProps` skips ArrayPattern parameters (no prop usage).
+            if matches!(parameter.pattern, BindingPattern::ArrayPattern(_)) {
+                continue;
+            }
+            extract_pattern_props(
+                source,
+                lines,
+                nodes,
+                imports,
+                arena,
+                &parameter.pattern,
+                parameter.type_annotation.as_deref(),
+                &mut props,
+            );
+        }
+        let mut prop_type: Option<&TSType<'_>> = None;
+        let mut resolution_type: Option<&TSType<'_>> = None;
+        if candidate.kind == "component" {
+            if let Some(annotation) = &declarator.type_annotation {
+                resolution_type = fc_type_argument(annotation);
+                prop_type = react_fc_prop_type(annotation);
+                if let Some(type_) = prop_type {
+                    extras.prop_type[index] = type_reference(type_);
+                }
+            }
+        }
+        let mut resolved = Vec::new();
+        if let Some(type_) = resolution_type.or(prop_type) {
+            resolve_printed_members(
+                source, lines, nodes, imports, arena, type_, 0, &mut resolved,
+            );
+        }
+        if resolved.is_empty() {
+            for parameter in &params.items {
+                let Some(annotation) = &parameter.type_annotation else {
+                    continue;
+                };
+                resolve_printed_members(
+                    source,
+                    lines,
+                    nodes,
+                    imports,
+                    arena,
+                    &annotation.type_annotation,
+                    0,
+                    &mut resolved,
+                );
+                if !resolved.is_empty() {
+                    break;
+                }
+            }
+        }
+        if props.is_empty() {
+            props = resolved;
+        } else {
+            merge_resolved_props(&mut props, resolved);
+        }
+        extras.props[index] = props
+            .iter()
+            .map(|prop| prop_json(&component_id, prop))
+            .collect();
+    }
+
+    // Function-declaration components and hooks extract props the same way.
+    for (_, node) in nodes.iter_enumerated() {
+        let AstKind::Function(function) = node.kind() else {
+            continue;
+        };
+        if function.r#type != FunctionType::FunctionDeclaration {
+            continue;
+        }
+        let Some(index) = arena.candidates.iter().position(|candidate| {
+            candidate.span.start == function.span.start
+                && (matches!(
+                    (candidate.kind, candidate.type_),
+                    ("component", _) | ("hook", "function")
+                ))
+        }) else {
+            continue;
+        };
+        let component_id = crate::hash::id(&[path, &arena.candidates[index].name]);
+        let mut props: Vec<PropUse> = Vec::new();
+        for parameter in &function.params.items {
+            if matches!(parameter.pattern, BindingPattern::ArrayPattern(_)) {
+                continue;
+            }
+            extract_pattern_props(
+                source,
+                lines,
+                nodes,
+                imports,
+                arena,
+                &parameter.pattern,
+                parameter.type_annotation.as_deref(),
+                &mut props,
+            );
+        }
+        let mut resolved = Vec::new();
+        for parameter in &function.params.items {
+            let Some(annotation) = &parameter.type_annotation else {
+                continue;
+            };
+            resolve_printed_members(
+                source,
+                lines,
+                nodes,
+                imports,
+                arena,
+                &annotation.type_annotation,
+                0,
+                &mut resolved,
+            );
+            if !resolved.is_empty() {
+                break;
+            }
+        }
+        if props.is_empty() {
+            props = resolved;
+        } else {
+            merge_resolved_props(&mut props, resolved);
+        }
+        extras.props[index] = props
+            .iter()
+            .map(|prop| prop_json(&component_id, prop))
+            .collect();
+    }
+
+    // Prop usage in source order: member reads and destructuring reads.
+    for (_, node) in nodes.iter_enumerated() {
+        if let AstKind::VariableDeclarator(declarator) = node.kind() {
+            let Some(init) = declarator.init.as_ref() else {
+                continue;
+            };
+            let loc = ctx.loc(declarator.id.span().start);
+            let Some(owner) = react_owner_at(arena, loc) else {
+                continue;
+            };
+            // `visitDestructuring` only requires a React function; hooks and
+            // memo/callback functions read `props` the same way.
+            if !is_react_variable(&arena.candidates[owner]) {
+                continue;
+            }
+            let component_id = arena.ids[owner].clone();
+            if component_id.is_empty() {
+                continue;
+            }
+            let from_this_props = prop_chain(init).is_some_and(|chain| {
+                chain.base_this && chain.segments == ["props".to_string()]
+            });
+            let from_props_param =
+                match (strip_parens(init), extras.prop_name[owner].as_deref()) {
+                    (Expression::Identifier(identifier), Some(prop_name)) => {
+                        identifier.name.as_str() == prop_name
+                    }
+                    _ => false,
+                };
+            if !from_this_props && !from_props_param {
+                continue;
+            }
+            // `getVariable(loc)` returns the block-placed declarator variable
+            // first; its parent chain never reaches the component, so the JS
+            // analyser skips these destructuring reads.
+            if arena
+                .loc_map
+                .get(&(loc.line, loc.column))
+                .copied()
+                .is_some_and(|index| hidden_from_variable_tree(arena, index))
+            {
+                continue;
+            }
+            let mut accessed = Vec::new();
+            extract_accessed_props(
+                source, lines, nodes, imports, arena, &declarator.id, &mut accessed,
+            );
+            for prop in &accessed {
+                add_usage_prop(&mut extras.props[owner], &component_id, prop, true);
+            }
+            continue;
+        }
+        let (loc, chain) = match node.kind() {
+            AstKind::StaticMemberExpression(member) => {
+                let Some(mut chain) = prop_chain(&member.object) else {
+                    continue;
+                };
+                chain.segments.push(member.property.name.to_string());
+                (ctx.loc(member.span.start), chain)
+            }
+            AstKind::ComputedMemberExpression(member) => {
+                let Expression::StringLiteral(literal) = strip_parens(&member.expression) else {
+                    continue;
+                };
+                let Some(mut chain) = prop_chain(&member.object) else {
+                    continue;
+                };
+                chain.segments.push(literal.value.as_str().unwrap_or_default().to_string());
+                (ctx.loc(member.span.start), chain)
+            }
+            _ => continue,
+        };
+        let Some(owner) = react_owner_at(arena, loc) else {
+            continue;
+        };
+        if arena.candidates[owner].kind != "component" {
+            continue;
+        }
+        let component_id = arena.ids[owner].clone();
+        if component_id.is_empty() {
+            continue;
+        }
+        let prop_name = extras.prop_name[owner].as_deref();
+        let mut used: Option<String> = None;
+        if chain.base_this && chain.segments.len() >= 2 && chain.segments[0] == "props" {
+            used = Some(chain.segments[1].clone());
+        } else if let (Some(base), Some(prop_name)) = (chain.base_name.as_deref(), prop_name) {
+            if base == prop_name && !chain.segments.is_empty() {
+                used = Some(chain.segments[0].clone());
+            }
+        }
+        if used.is_none() {
+            if let Some(base) = chain.base_name.as_deref() {
+                if !chain.segments.is_empty() && prop_exists(&extras.props[owner], base) {
+                    used = Some(base.to_string());
+                }
+            }
+        }
+        let Some(name) = used else { continue };
+        let prop = PropUse {
+            name,
+            type_: "any".to_string(),
+            kind: "prop".to_string(),
+            loc: Some(loc),
+            default_value: None,
+            props: Vec::new(),
+        };
+        add_usage_prop(&mut extras.props[owner], &component_id, &prop, false);
+    }
+
+    // Type members not covered by usage/parameters are appended at resolve time.
+    for index in 0..count {
+        if arena.candidates[index].kind != "component" {
+            continue;
+        }
+        let Some(prop_type) = extras.prop_type[index].clone() else {
+            continue;
+        };
+        let component_id = arena.ids[index].clone();
+        if component_id.is_empty() {
+            continue;
+        }
+        for member in resolve_type_members(source, nodes, lines, imports, arena, &prop_type) {
+            let name = member["name"].as_str().unwrap_or_default().to_string();
+            let loc = member["loc"].as_object().map(|loc| LocFact {
+                line: loc["line"].as_u64().unwrap_or(0) as u32,
+                column: loc["column"].as_u64().unwrap_or(0) as u32,
+            });
+            let type_ = member["type"]
+                .as_str()
+                .unwrap_or("any")
+                .to_string();
+            let prop = PropUse {
+                name,
+                type_,
+                kind: "prop".to_string(),
+                loc,
+                default_value: None,
+                props: Vec::new(),
+            };
+            if prop_exists(&extras.props[index], &prop.name) {
+                continue;
+            }
+            let hash = prop_entity_hash(&prop);
+            extras.props[index].push(prop_json_hashed(&component_id, &prop, hash));
+        }
+    }
+
     // `states`/`refs` follow the analyser's enter order of their declarators.
     for &index in &enter_order {
         let Some(info) = arena.specials[index].as_ref() else {
@@ -4324,7 +6197,38 @@ fn compute_extras<'a>(
         }
     }
 
+    // `resolveTsTypeID`: local type references become the declaration's id. The
+    // JS resolver looks the component up in the file root scope, so components
+    // nested in a function keep their unresolved reference.
+    for index in 0..extras.prop_type.len() {
+        if !state_owner_visible(arena, index) {
+            continue;
+        }
+        resolve_ts_type_slot(&mut extras.prop_type[index], nodes, path, workspace_exports);
+        resolve_ts_type_slot(&mut extras.state_type[index], nodes, path, workspace_exports);
+    }
+
     extras
+}
+
+fn resolve_ts_type_slot(
+    slot: &mut Option<serde_json::Value>,
+    nodes: &AstNodes<'_>,
+    path: &str,
+    workspace_exports: &HashMap<String, String>,
+) {
+    let Some(value) = slot else { return };
+    if value.get("type").and_then(serde_json::Value::as_str) != Some("ref") {
+        return;
+    }
+    let Some(name) = value.get("name").and_then(serde_json::Value::as_str) else {
+        return;
+    };
+    if find_type_declaration(nodes, name, true).is_some() {
+        value["name"] = serde_json::Value::String(crate::hash::id(&[path, name]));
+    } else if let Some(id) = workspace_exports.get(name).filter(|id| !id.is_empty()) {
+        value["name"] = serde_json::Value::String(id.clone());
+    }
 }
 
 fn with_arrow_body_comments(

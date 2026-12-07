@@ -1029,3 +1029,9 @@ fn jsx_tag_name_expression(expression: &Expression<'_>) -> Option<String> {
         _ => None,
     }
 }
+
+/// The `getType` payload for one type node, for consumers outside the file
+/// model (class prop/state types and prop extraction in `vars.rs`).
+pub(crate) fn type_data_for(type_: &TSType<'_>, lines: &Lines<'_>) -> Value {
+    get_type(type_, lines)
+}

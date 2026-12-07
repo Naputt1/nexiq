@@ -153,8 +153,16 @@ export type NativeVar = {
   scope?: NativeScopeSpan | undefined;
   /** `ReactFunctionVariable.propName`. */
   propName?: string | undefined;
-  /** `ReactFunctionVariable.props` (contents owned by M4c). */
+  /** `ReactFunctionVariable.props`. */
   props?: unknown[] | undefined;
+  /** `ComponentVariable.propType` / `ClassComponentVariable.stateType`. */
+  propType?: unknown | undefined;
+  stateType?: unknown | undefined;
+  /** `BaseFunctionVariable.superClass`. */
+  superClass?: { name: string } | undefined;
+  /** `Variable.isStatic` / `memberKind` for class members. */
+  isStatic?: boolean | undefined;
+  memberKind?: string | undefined;
   /** `ComponentVariable.componentType` / `contexts`. */
   componentType?: string | undefined;
   contexts?: string[] | undefined;
@@ -272,6 +280,9 @@ type RawVar = Omit<
   | "call"
   | "reactDeps"
   | "props"
+  | "propType"
+  | "stateType"
+  | "superClass"
 > & {
   dependenciesJson: string;
   effectsJson?: string;
@@ -280,6 +291,9 @@ type RawVar = Omit<
   callJson?: string;
   reactDepsJson?: string;
   propsJson?: string;
+  propTypeJson?: string;
+  stateTypeJson?: string;
+  superClassJson?: string;
   render: RawRender | null | undefined;
   children: RawRender[];
   var: RawVar[];
@@ -408,6 +422,9 @@ function toNativeVar(raw: RawVar): NativeVar {
     callJson,
     reactDepsJson,
     propsJson,
+    propTypeJson,
+    stateTypeJson,
+    superClassJson,
     ...rest
   } = raw;
   const variable: NativeVar = {
@@ -424,6 +441,11 @@ function toNativeVar(raw: RawVar): NativeVar {
       ? (JSON.parse(reactDepsJson) as NativeVar["reactDeps"])
       : undefined,
     props: propsJson ? (JSON.parse(propsJson) as NativeVar["props"]) : undefined,
+    propType: propTypeJson ? (JSON.parse(propTypeJson) as unknown) : undefined,
+    stateType: stateTypeJson ? (JSON.parse(stateTypeJson) as unknown) : undefined,
+    superClass: superClassJson
+      ? (JSON.parse(superClassJson) as NativeVar["superClass"])
+      : undefined,
     render: raw.render ? toNativeRender(raw.render) : null,
     children: raw.children.map(toNativeRender),
     var: raw.var.map(toNativeVar),
