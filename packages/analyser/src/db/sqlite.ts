@@ -19,6 +19,7 @@ import type {
   DataEdge,
   ScopeRow,
 } from "@nexiq/shared";
+import { ANALYSIS_SCHEMA_VERSION } from "@nexiq/shared";
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import { getDeterministicId } from "../utils/hash.ts";
@@ -466,7 +467,7 @@ export class SqliteDB extends BaseSqliteDB {
     // file/line/column, and scope-derived parent-child rows are no longer
     // written. Package DBs are rebuildable caches: an older DB is dropped and
     // the package is re-analyzed once.
-    const targetVersion = 15;
+    const targetVersion = ANALYSIS_SCHEMA_VERSION;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes

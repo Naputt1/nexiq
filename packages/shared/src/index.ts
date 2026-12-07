@@ -12,6 +12,17 @@ import { SqliteDB } from "./db/sqlite.js";
 
 export { SqliteDB };
 
+export {
+  ANALYSIS_SCHEMA_VERSION,
+  ANALYSIS_SOURCE_TABLES,
+  ANALYSIS_SOURCE_COLUMNS,
+  ANALYSIS_SOURCE_DDL,
+  createAnalysisSourceTables,
+  assertAnalysisSourceSchema,
+  readAnalysisSchemaVersion,
+} from "./schema/analysis.js";
+export type { AnalysisSourceTable } from "./schema/analysis.js";
+
 export type DataEdge = {
   from: string;
   to: string;
@@ -88,6 +99,7 @@ export interface RenderRow {
 }
 
 export interface RelationRow {
+  file_id?: number | null;
   from_id: string;
   to_id: string;
   kind: RelationKind;
