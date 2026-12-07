@@ -3,7 +3,7 @@ import type traverse from "@babel/traverse";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { isJSXVariable } from "../db/variable/type.ts";
 import { getExpressionData } from "./type/helper.ts";
-import { ComponentFileVarBaseTypeFunction } from "@nexiq/shared";
+import type { ComponentFileVarBaseTypeFunction } from "@nexiq/shared";
 import { getAssignedCallWrapperInfo, getStateUpdaterName } from "../utils.ts";
 import { getDeterministicId } from "../utils/hash.ts";
 
