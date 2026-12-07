@@ -1023,6 +1023,8 @@ impl<'a> Collector<'a> {
         let AstKind::IdentifierReference(identifier) = self.nodes.kind(node_id) else {
             return;
         };
+        let name = identifier.name.as_str();
+        let span = identifier.span;
         let flags = identifier
             .reference_id
             .get()
@@ -1030,8 +1032,6 @@ impl<'a> Collector<'a> {
         if flags.map(|flags| flags.is_write()).unwrap_or(false) {
             return;
         }
-        let name = identifier.name.as_str();
-        let span = identifier.span;
         let skip = self.skip_identifier(node_id);
         if skip {
             return;
@@ -1072,6 +1072,11 @@ impl<'a> Collector<'a> {
         if target.id == effective.id {
             return;
         }
+        let member_object = matches!(
+            self.nodes.kind(self.nodes.parent_id(node_id)),
+            AstKind::StaticMemberExpression(_) | AstKind::ComputedMemberExpression(_)
+        );
+        if !member_object {
         if let Some(index) = self.candidate_index(&effective.id) {
             if crate::vars::hidden_from_variable_tree(self.arena, index) {
                 let mut current = self.arena.parent[index];
@@ -1082,6 +1087,7 @@ impl<'a> Collector<'a> {
                     current = self.arena.parent[parent];
                 }
             }
+        }
         }
         if owner.is_none() && !target.id.starts_with("symbol:import:") {
             return;
