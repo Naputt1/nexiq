@@ -7,6 +7,8 @@
 //! specifier through the analyser's own resolver before diffing against a
 //! golden dump.
 
+mod hash;
+mod render;
 mod types;
 mod vars;
 
@@ -677,7 +679,12 @@ impl<'a> Extractor<'a> {
 /// that parse fails: a genuine `.ts` JSX file errors without JSX, while a
 /// `.ts` file with `<T>value` assertions parses cleanly and never retries.
 #[napi]
-pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
+pub fn extract_file_facts(
+    source: String,
+    path: String,
+    workspace_imports: Option<Vec<String>>,
+    workspace_exports_json: Option<String>,
+) -> Result<FileFacts> {
     let base = match SourceType::from_path(&path) {
         Ok(source_type) => source_type,
         Err(_) => SourceType::tsx(),
@@ -687,9 +694,21 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
     } else {
         base.with_jsx(true)
     };
-    let first = extract_with(&source, &path, base)?;
+    let first = extract_with(
+        &source,
+        &path,
+        base,
+        workspace_imports.clone(),
+        workspace_exports_json.clone(),
+    )?;
     if base.is_typescript() && !base.is_jsx() && !first.diagnostics.is_empty() {
-        let retry = extract_with(&source, &path, base.with_jsx(true))?;
+        let retry = extract_with(
+            &source,
+            &path,
+            base.with_jsx(true),
+            workspace_imports,
+            workspace_exports_json,
+        )?;
         if retry.diagnostics.len() < first.diagnostics.len() {
             return Ok(retry);
         }
@@ -697,7 +716,13 @@ pub fn extract_file_facts(source: String, path: String) -> Result<FileFacts> {
     Ok(first)
 }
 
-fn extract_with(source: &str, path: &str, source_type: SourceType) -> Result<FileFacts> {
+fn extract_with(
+    source: &str,
+    path: &str,
+    source_type: SourceType,
+    workspace_imports: Option<Vec<String>>,
+    workspace_exports_json: Option<String>,
+) -> Result<FileFacts> {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, source_type)
         .with_options(ParseOptions {
@@ -752,10 +777,14 @@ fn extract_with(source: &str, path: &str, source_type: SourceType) -> Result<Fil
     }
 
     let variables = vars::extract_variable_model(
+        path,
+        source,
         semantic.nodes(),
         &lines,
         &extractor.imports,
         flags.has_jsx || flags.has_jsx_like,
+        workspace_imports,
+        workspace_exports_json,
     );
     let types = types::extract_type_model(semantic.nodes(), &lines, &extractor.imports);
     let ts_types_json = serde_json::to_string(&types.declarations)

@@ -1,10 +1,11 @@
-# Native analyser facts (M2/M3a/M3b/M3c)
+# Native analyser facts (M2/M3a/M3b/M3c/M4a)
 
 An optional, oxc-backed Rust addon that extracts per-file analyser facts
 (`imports`, `exports`, `starExports`, `declarations`, `flags`, `diagnostics`)
-top-level variable records (`vars`, M3a), the block-scope model
-(`blockScopes` + `blockedVars`, M3b), and TypeScript type declarations
-(`tsTypes`) plus `entryPoint` (M3c), plus CLIs that dump and gate them. It is
+the recursive variable tree (`vars`, M3a/M3b plus the M4a render tree), the
+block-scope model (`blockScopes` + `blockedVars`, M3b), and TypeScript type
+declarations (`tsTypes`) plus `entryPoint` (M3c), plus CLIs that dump and gate
+them. It is
 **not wired into the analysis pipeline yet** (that is M6) and it is
 **not needed to build, test, lint, typecheck or run the analyser**.
 
@@ -38,6 +39,13 @@ The shim looks for `native/nexiq-analyser-native.node`; override the path with
 import { extractFileFacts, isNativeAvailable } from "./scripts/native/index.ts";
 
 const facts = extractFileFacts(source, "/abs/path/App.tsx");
+// Optional resolution inputs for render targets (M4a):
+const factsWithImports = extractFileFacts(
+  source,
+  "/abs/path/App.tsx",
+  ["LocalComponent"],
+  { LocalComponent: "exported-entity-id" },
+);
 ```
 
 | field | shape |
@@ -48,7 +56,7 @@ const facts = extractFileFacts(source, "/abs/path/App.tsx");
 | `declarations` | `{ name, kind, loc }` (skeleton only — M3) |
 | `flags` | `{ hasJSX, hasJSXLike, hasUseLike, hasClass, isEntryLike, mayReact }` |
 | `diagnostics` | `{ message, loc }` |
-| `vars` | `{ kind, nameType, name, type, loc, childCount, declarationKind }` (top-level only, M3a) |
+| `vars` | recursive `{ id, kind, nameType, name, type, loc, childCount, declarationKind, render, children, var }` (owned subset gated, M4a) |
 | `blockScopes` | `{ start, end, parent: { kind: "block" \| "variable" \| "root", start?, end?, owner? } }` (M3b) |
 | `blockedVars` | `{ blockStart, blockEnd, kind, nameType, name, type, line, column, childCount }[]` (direct entries, M3b) |
 | `tsTypes` | `TypeDataDeclare[]` without analyser ids: `{ type, name: { type, name, loc }, body?, extends?, params? }` (M3c) |
@@ -90,11 +98,13 @@ Two behaviours are easy to get wrong:
   function body stays `data`). The native walk mirrors the Babel scope checks
   and the analyser's block-scope registration.
 
-Not produced in M3a: ids (they depend on resolution/merging), nested
-variables (`var` bodies), and render/children metadata. `childCount` is the
-best-effort count of directly nested entries the native walk can see and is
-**report-only**; state, memo, callback, ref, context, call-hook, effect and
-render children arrive with M4.
+`vars` now carries the full recursive tree, deterministic ids and render
+metadata. M4a gates the **owned** subset (JSX variables, components, plain
+data/function children); state, ref, context, hook/call-hook, effect, memo,
+callback, method, property and class members are deferred to M4b/M4c. The
+native walk emits what it can model for them but the gate never requires
+speculative entries. `childCount` stays report-only even where the tree is
+present.
 
 ## Block scopes (M3b)
 
@@ -287,10 +297,53 @@ points) the gate is exact: 0 differing files, 0 missing, 0 extra, 0 entry
 point mismatches. Declaration kinds: 2,217 `type`, 356 `interface`.
 `native:types` dumps `{ path, tsTypes, entryPoint }` NDJSON for probes.
 
+## Render gate (M4a)
+
+```sh
+pnpm --filter @nexiq/analyser native:render-gate -- \
+  --dump /tmp/golden/large --root benchmarks/projects/large
+```
+
+The gate walks the **full recursive** `fileData.var` tree and classifies every
+entry:
+
+- **owned**: `normal`, `component` (except `component/class`), and their plain
+  data/function children;
+- **deferred**: `state`, `ref`, `context`, `hook` (call hooks), `effect`,
+  `memo`, `callback`, `method`, `property`, `attribute`, `class`, and
+  `component/class`.
+
+Every owned entry must match exactly on `(kind, nameType, name, type, loc)`,
+with zero missing and zero extra. Its `render` subtree is deep-compared: `id`,
+`srcId`, `instanceId`, `tag`, `dependencies`, `isDependency`, `loc`,
+`parentId`, `renderIndex`, `kind` and recursive `children`. Component
+`children` maps are compared by render id after filtering deferred hook
+renders, so skipped entries never shift positions.
+
+Deferred entries may be absent or partial, but any entry that is emitted must
+be correct. A missing or wrong `valueId` is tolerated only when its target is
+deferred (state/ref/hook/memo/callback/prop/import/component); the gate
+reports those populations by kind instead of guessing new ids. Dependencies
+are compared structurally; generated code payloads compare with whitespace
+collapsed because both sides print the same AST with different formatting.
+
+Workspace resolution is supplied the same way as the M2 gate: the golden
+import map (already resolved by `PackageJson`) names the local imports and the
+target export ids, so render `srcId` and `isDependency` match the analyser
+without re-implementing module resolution in Rust.
+
+On the large fixture the gate is exact: 0 unmatched owned entries and 0 render
+diffs. Render statistics (owned tree): 1,410 files with renders, 27,304 render
+nodes, max depth 11, 94 loops, 1,594 ternary/short-circuit/logical nodes, 435
+attribute renders, 310 fragments, 1,039 hook renders and 54,945 dependencies.
+The deferred table and resilience report (state/ref/hook/memo/callback counts
+and worst files, plus dependencies that still point at deferred semantics)
+seed M4b/M4c.
+
 ## Tests and CI
 
-`scripts/native/native.test.ts` (facts, vars, block-scope, type and
-entry-point suites) skips itself when the
+`scripts/native/native.test.ts` (facts, vars, block-scope, type,
+entry-point and render suites) skips itself when the
 addon is absent (`isNativeAvailable()`), so `pnpm test:analyze`,
 `pnpm typecheck` and `pnpm lint` pass on a machine without Rust. CI must not
 install cargo and must not run `native:build`.
@@ -298,10 +351,10 @@ install cargo and must not run `native:build`.
 ## Measured on the large fixture (3,931 files, 23.6 MiB)
 
 Single-threaded extraction: 0.33 s at M3a (facts + top-level vars); 0.36-0.45 s
-at M3b (plus block model); extract 0.47 s at M3c (plus types and entry
-points), 7,074-8,378 files/s, 40.5-48.0 MiB/s (read 0.09-0.36 s depending on
-page cache).
-Addon size: 1,462,544 bytes (1.39 MiB) at M3c vs 1,346,848 bytes (1.28 MiB) at
-M3b (+115,696), 1,313,776 bytes (1.25 MiB) at M3a (+33,072) and 1,280,624
-bytes (1.22 MiB) at M2. See the M2 PR body for the Babel parse baseline (472.8 ms for
+at M3b (plus block model); 0.47 s at M3c (plus types and entry points); 2.4-2.8 s
+at M4a (plus the recursive tree and render replay), 1,174-1,464 files/s and
+6.7-8.4 MiB/s (read 0.36-0.57 s depending on page cache).
+Addon size: 1.65 MiB at M4a vs 1,462,544 bytes (1.39 MiB) at M3c,
+1,346,848 bytes (1.28 MiB) at M3b (+115,696), 1,313,776 bytes (1.25 MiB) at
+M3a (+33,072) and 1,280,624 bytes (1.22 MiB) at M2. See the M2 PR body for the Babel parse baseline (472.8 ms for
 the whole fixture).

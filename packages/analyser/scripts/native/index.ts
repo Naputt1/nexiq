@@ -82,7 +82,33 @@ export type NativeDiagnostic = {
   loc: NativeLoc;
 };
 
+/** One `ComponentInfoRenderDependency`. */
+export type NativeRenderDependency = {
+  id: string;
+  name: string;
+  value: unknown;
+  valueId?: string;
+  valuePath?: string[];
+};
+
+/** One node of the render tree (`ComponentInfoRender`). */
+export type NativeRender = {
+  id: string;
+  srcId: string;
+  instanceId: string;
+  tag: string;
+  dependencies: NativeRenderDependency[];
+  isDependency: boolean;
+  loc: NativeLoc;
+  parentId: string | null;
+  renderIndex: number;
+  kind: string;
+  children: NativeRender[];
+};
+
 export type NativeVar = {
+  /** Deterministic analyser id (`getDeterministicId(path, nameKey, ...)`). */
+  id: string;
   /** `normal` | `component` | `hook` | `class`. */
   kind: string;
   /** `identifier` | `object` | `array`. */
@@ -95,6 +121,12 @@ export type NativeVar = {
   /** Direct children the native walk can derive (M3b/M4 may add more). */
   childCount: number;
   declarationKind: string | null;
+  /** Root render tree (`ComponentFileVarJSX.render`). */
+  render: NativeRender | null;
+  /** Renders attached to the variable's `children` map (components). */
+  children: NativeRender[];
+  /** Nested variables (the variable's own `var` scope). */
+  var: NativeVar[];
 };
 
 /** Source span shared by `fileData.blockScopes` entries. */
@@ -183,13 +215,31 @@ export type FileFacts = {
 };
 
 /** Wire shape: JSON payloads are parsed by `extractFileFacts`. */
-type RawFileFacts = Omit<FileFacts, "tsTypes" | "entryPoint"> & {
+/** Wire render node: dependencies arrive as a JSON string. */
+type RawRender = Omit<NativeRender, "dependencies" | "children"> & {
+  dependenciesJson: string;
+  children: RawRender[];
+};
+
+type RawVar = Omit<NativeVar, "render" | "children" | "var"> & {
+  render: RawRender | null | undefined;
+  children: RawRender[];
+  var: RawVar[];
+};
+
+type RawFileFacts = Omit<FileFacts, "tsTypes" | "entryPoint" | "vars"> & {
   tsTypesJson: string;
   entryPointJson: string | null | undefined;
+  vars: RawVar[];
 };
 
 type Addon = {
-  extractFileFacts(source: string, path: string): RawFileFacts;
+  extractFileFacts(
+    source: string,
+    path: string,
+    workspaceImports?: string[],
+    workspaceExportsJson?: string,
+  ): RawFileFacts;
 };
 
 let addon: Addon | null | undefined;
@@ -232,11 +282,21 @@ export function loadNative(): Addon {
 }
 
 /** Extract facts for one file. The addon is loaded on first use. */
-export function extractFileFacts(source: string, filePath: string): FileFacts {
-  const { tsTypesJson, entryPointJson, ...raw } =
-    loadNative().extractFileFacts(source, filePath);
+export function extractFileFacts(
+  source: string,
+  filePath: string,
+  workspaceImports?: string[],
+  workspaceExports?: Record<string, string>,
+): FileFacts {
+  const { tsTypesJson, entryPointJson, ...raw } = loadNative().extractFileFacts(
+    source,
+    filePath,
+    workspaceImports,
+    workspaceExports ? JSON.stringify(workspaceExports) : undefined,
+  );
   const facts: FileFacts = {
     ...raw,
+    vars: raw.vars.map(toNativeVar),
     tsTypes: JSON.parse(tsTypesJson) as NativeTsType[],
     entryPoint: entryPointJson
       ? (JSON.parse(entryPointJson) as NativeEntryPoint)
@@ -261,6 +321,34 @@ export function extractFileFacts(source: string, filePath: string): FileFacts {
     }
   }
   return facts;
+}
+
+function toNativeRender(raw: RawRender): NativeRender {
+  const render: NativeRender = {
+    ...raw,
+    dependencies: JSON.parse(raw.dependenciesJson) as NativeRenderDependency[],
+    parentId: raw.parentId ?? null,
+    children: raw.children.map(toNativeRender),
+  };
+  if (render.dependencies.length === 0) {
+    render.dependencies = [];
+  }
+  for (const dependency of render.dependencies) {
+    if (dependency.valuePath && dependency.valuePath.length === 0) {
+      delete dependency.valuePath;
+    }
+  }
+  return render;
+}
+
+function toNativeVar(raw: RawVar): NativeVar {
+  return {
+    ...raw,
+    declarationKind: raw.declarationKind ?? null,
+    render: raw.render ? toNativeRender(raw.render) : null,
+    children: raw.children.map(toNativeRender),
+    var: raw.var.map(toNativeVar),
+  };
 }
 
 function missingAddonError(): Error {

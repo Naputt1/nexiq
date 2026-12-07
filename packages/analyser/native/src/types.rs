@@ -90,7 +90,11 @@ fn interface(declaration: &TSInterfaceDeclaration<'_>, lines: &Lines<'_>) -> Val
     data.insert("type".to_string(), Value::String("interface".to_string()));
     data.insert(
         "name".to_string(),
-        name_value(lines, declaration.id.name.as_str(), declaration.id.span.start),
+        name_value(
+            lines,
+            declaration.id.name.as_str(),
+            declaration.id.span.start,
+        ),
     );
     data.insert("body".to_string(), Value::Array(body));
     data.insert(
@@ -130,10 +134,7 @@ fn interface(declaration: &TSInterfaceDeclaration<'_>, lines: &Lines<'_>) -> Val
             if let Some(default) = &parameter.default {
                 data_param.insert("default".to_string(), get_type(default, lines));
             }
-            params.insert(
-                parameter.name.name.to_string(),
-                Value::Object(data_param),
-            );
+            params.insert(parameter.name.name.to_string(), Value::Object(data_param));
         }
         data.insert("params".to_string(), Value::Object(params));
     }
@@ -207,7 +208,10 @@ fn get_member(signature: &TSSignature<'_>, lines: &Lines<'_>) -> Option<Value> {
             data.insert("name".to_string(), Value::String(name.to_string()));
             data.insert("params".to_string(), Value::Array(Vec::new()));
             data.insert("parameters".to_string(), Value::Array(Vec::new()));
-            data.insert("return".to_string(), return_type(member.return_type.as_deref(), lines));
+            data.insert(
+                "return".to_string(),
+                return_type(member.return_type.as_deref(), lines),
+            );
             data.insert("loc".to_string(), loc_value(lines, member.span.start));
             if member.optional {
                 data.insert("optional".to_string(), Value::Bool(true));
@@ -228,7 +232,10 @@ fn get_member(signature: &TSSignature<'_>, lines: &Lines<'_>) -> Option<Value> {
             data.insert("name".to_string(), Value::String(String::new()));
             data.insert("params".to_string(), Value::Array(Vec::new()));
             data.insert("parameters".to_string(), Value::Array(Vec::new()));
-            data.insert("return".to_string(), return_type(member.return_type.as_deref(), lines));
+            data.insert(
+                "return".to_string(),
+                return_type(member.return_type.as_deref(), lines),
+            );
             fill_type_parameters(&mut data, member.type_parameters.as_deref(), lines);
             fill_parameters(&mut data, &member.params, lines);
             Some(Value::Object(data))
@@ -242,7 +249,10 @@ fn get_member(signature: &TSSignature<'_>, lines: &Lines<'_>) -> Option<Value> {
             data.insert("name".to_string(), Value::String(String::new()));
             data.insert("params".to_string(), Value::Array(Vec::new()));
             data.insert("parameters".to_string(), Value::Array(Vec::new()));
-            data.insert("return".to_string(), return_type(member.return_type.as_deref(), lines));
+            data.insert(
+                "return".to_string(),
+                return_type(member.return_type.as_deref(), lines),
+            );
             fill_type_parameters(&mut data, member.type_parameters.as_deref(), lines);
             fill_parameters(&mut data, &member.params, lines);
             Some(Value::Object(data))
@@ -276,7 +286,11 @@ fn fill_type_parameters(
     data.insert("params".to_string(), Value::Array(params));
 }
 
-fn fill_parameters(data: &mut Map<String, Value>, params: &FormalParameters<'_>, lines: &Lines<'_>) {
+fn fill_parameters(
+    data: &mut Map<String, Value>,
+    params: &FormalParameters<'_>,
+    lines: &Lines<'_>,
+) {
     let mut parameters = Vec::new();
     for parameter in &params.items {
         parameters.push(parameter_value(
@@ -316,7 +330,10 @@ fn parameter_value(
         get_func_param(pattern).unwrap_or_else(|| json!({ "type": "named", "name": "" })),
     );
     if let Some(annotation) = annotation {
-        data.insert("typeData".to_string(), get_type(&annotation.type_annotation, lines));
+        data.insert(
+            "typeData".to_string(),
+            get_type(&annotation.type_annotation, lines),
+        );
     }
     if optional {
         data.insert("optional".to_string(), Value::Bool(true));
@@ -483,10 +500,7 @@ fn get_type(ts_type: &TSType<'_>, lines: &Lines<'_>) -> Value {
         }),
         TSType::TSInferType(infer) => {
             let mut data = Map::new();
-            data.insert(
-                "type".to_string(),
-                Value::String("infer-type".to_string()),
-            );
+            data.insert("type".to_string(), Value::String("infer-type".to_string()));
             data.insert(
                 "name".to_string(),
                 Value::String(infer.type_parameter.name.name.to_string()),
@@ -601,7 +615,13 @@ fn type_reference(reference: &TSTypeReference<'_>, lines: &Lines<'_>) -> Value {
     if let Some(arguments) = &reference.type_arguments {
         data.insert(
             "params".to_string(),
-            Value::Array(arguments.params.iter().map(|member| get_type(member, lines)).collect()),
+            Value::Array(
+                arguments
+                    .params
+                    .iter()
+                    .map(|member| get_type(member, lines))
+                    .collect(),
+            ),
         );
     }
     Value::Object(data)
@@ -666,10 +686,7 @@ fn prepend_this_parameter(
 
 fn constructor_type(constructor: &TSConstructorType<'_>, lines: &Lines<'_>) -> Value {
     let mut data = Map::new();
-    data.insert(
-        "type".to_string(),
-        Value::String("constructor".to_string()),
-    );
+    data.insert("type".to_string(), Value::String("constructor".to_string()));
     data.insert("params".to_string(), Value::Array(Vec::new()));
     data.insert("parameters".to_string(), Value::Array(Vec::new()));
     data.insert(
@@ -799,9 +816,7 @@ fn import_type(import: &TSImportType<'_>) -> Value {
 
 fn type_predicate(predicate: &TSTypePredicate<'_>, lines: &Lines<'_>) -> Value {
     let parameter_name = match &predicate.parameter_name {
-        TSTypePredicateName::Identifier(identifier) => {
-            Value::String(identifier.name.to_string())
-        }
+        TSTypePredicateName::Identifier(identifier) => Value::String(identifier.name.to_string()),
         TSTypePredicateName::This(_) => json!({ "type": "this" }),
     };
     let mut data = Map::new();
@@ -828,13 +843,13 @@ fn mapped_type(mapped: &TSMappedType<'_>, lines: &Lines<'_>) -> Value {
         "name".to_string(),
         Value::String(mapped.key.name.to_string()),
     );
-    type_parameter.insert("constraint".to_string(), get_type(&mapped.constraint, lines));
+    type_parameter.insert(
+        "constraint".to_string(),
+        get_type(&mapped.constraint, lines),
+    );
 
     let mut data = Map::new();
-    data.insert(
-        "type".to_string(),
-        Value::String("mapped-type".to_string()),
-    );
+    data.insert("type".to_string(), Value::String("mapped-type".to_string()));
     data.insert("typeParameter".to_string(), Value::Object(type_parameter));
     if let Some(readonly) = mapped.readonly {
         data.insert("readonly".to_string(), modifier(readonly));
@@ -902,11 +917,7 @@ fn expression_type_fallback(expression: &Expression<'_>) -> Value {
 
 const REACT_DOM_CLIENT: &str = "react-dom/client";
 
-fn entry_point(
-    nodes: &AstNodes<'_>,
-    lines: &Lines<'_>,
-    imports: &[ImportFact],
-) -> Option<Value> {
+fn entry_point(nodes: &AstNodes<'_>, lines: &Lines<'_>, imports: &[ImportFact]) -> Option<Value> {
     // `isImportFromSource` only compares the statement source for a local name.
     let mut import_sources: HashMap<&str, &str> = HashMap::new();
     for import in imports {
@@ -914,9 +925,8 @@ fn entry_point(
             import_sources.insert(specifier.local_name.as_str(), import.source.as_str());
         }
     }
-    let imported_from_react_dom = |name: &str| {
-        import_sources.get(name).copied() == Some(REACT_DOM_CLIENT)
-    };
+    let imported_from_react_dom =
+        |name: &str| import_sources.get(name).copied() == Some(REACT_DOM_CLIENT);
 
     let mut entry_point = None;
     // Babel's enter order is source order; the last matching call wins because
@@ -933,12 +943,14 @@ fn entry_point(
                     let inner_callee = strip_parens(&inner.callee);
                     let matches_create_root = match inner_callee {
                         Expression::Identifier(identifier) => {
-                            identifier.name == "createRoot"
-                                && imported_from_react_dom("createRoot")
+                            identifier.name == "createRoot" && imported_from_react_dom("createRoot")
                         }
                         Expression::StaticMemberExpression(inner_member) => {
                             inner_member.property.name == "createRoot"
-                                && is_react_dom_object(&inner_member.object, &imported_from_react_dom)
+                                && is_react_dom_object(
+                                    &inner_member.object,
+                                    &imported_from_react_dom,
+                                )
                         }
                         _ => false,
                     };

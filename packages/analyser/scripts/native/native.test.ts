@@ -667,6 +667,110 @@ describe.skipIf(!available)("native analyser entry points", () => {
   });
 });
 
+describe.skipIf(!available)("native analyser render tree", () => {
+  it("emits the JSX, loop, conditional and attribute nodes", () => {
+    const source = `
+      const go = () => {};
+      const view = (
+        <div title="hello">
+          {items.map((item) => (
+            <span key={item.id} onClick={() => go(item)}>
+              {item.ok ? <A /> : <B />}
+            </span>
+          ))}
+        </div>
+      );
+    `;
+
+    const facts = extractFileFacts(source, "/proj/src/view.tsx");
+    const root = facts.vars.find((variable) => variable.render)?.render;
+    expect(root?.tag).toBe("div");
+    expect(root?.dependencies).toMatchObject([
+      { name: "title", value: { type: "literal-type" } },
+    ]);
+
+    const loop = root?.children.find((render) => render.tag === "Loop");
+    expect(loop?.dependencies).toEqual([]);
+
+    const span = loop?.children.find((render) => render.tag === "span");
+    expect(span?.dependencies[0]).toMatchObject({
+      name: "key",
+      value: { type: "ref", refType: "named", name: "item" },
+      valuePath: ["id"],
+    });
+
+    const attribute = span?.children.find(
+      (render) => render.kind === "attribute",
+    );
+    expect(attribute?.tag).toBe("onClick");
+
+    const conditional = span?.children.find(
+      (render) => render.tag === "Ternary",
+    );
+    expect(conditional?.children.map((render) => render.tag)).toEqual([
+      "A",
+      "B",
+    ]);
+  });
+
+  it("attaches component roots and workspace dependency targets", () => {
+    const source = `
+      import { FormattedMessage } from "react-intl";
+      import { Banner } from "./banner";
+      const Card = () => <div />;
+      const Widget = () => {
+        const title = <FormattedMessage id="title" />;
+        return <><Card /><Banner />{title}</>;
+      };
+    `;
+
+    const facts = extractFileFacts(
+      source,
+      "/proj/src/widget.tsx",
+      ["Banner"],
+      { Banner: "banner-export-id" },
+    );
+    const widget = facts.vars.find((variable) => variable.name === "Widget");
+    const fragment = widget?.children.find(
+      (render) => render.tag === "Fragment",
+    );
+    expect(fragment?.children.map((render) => render.tag)).toEqual([
+      "Card",
+      "Banner",
+    ]);
+
+    const banner = fragment?.children.find(
+      (render) => render.tag === "Banner",
+    );
+    expect(banner?.srcId).toBe("banner-export-id");
+    expect(banner?.isDependency).toBe(false);
+
+    const title = widget?.var.find(
+      (variable) => variable.name.startsWith("jsx@") && variable.render,
+    );
+    expect(title?.render?.tag).toBe("FormattedMessage");
+    expect(title?.render?.srcId).toBe("FormattedMessage");
+    expect(title?.render?.isDependency).toBe(true);
+  });
+
+  it("leaves unresolved workspace render targets explicit", () => {
+    const source = `
+      import { Wrapped } from "./local";
+      const App = () => <Wrapped />;
+    `;
+
+    const facts = extractFileFacts(source, "/proj/src/app.tsx", [
+      "Wrapped",
+    ]);
+    const app = facts.vars.find((variable) => variable.name === "App");
+    expect(app?.children[0]).toMatchObject({
+      tag: "Wrapped",
+      srcId: "unresolved:Wrapped",
+      isDependency: false,
+    });
+  });
+});
+
 if (!available) {
   describe("native analyser facts", () => {
     it.skip("skipped: run `pnpm --filter @nexiq/analyser native:build`", () => {});

@@ -1,4 +1,4 @@
-//! M3a: top-level entries of the analyser's variable model.
+//! M3a/M3b/M4a: entries of the analyser's variable model.
 //!
 //! The JS analyser walks the Babel AST with visitors that create variables
 //! (`variableDeclaration`, `functionDeclaration`, `arrowFunctionExpression`,
@@ -10,9 +10,10 @@
 //! This module rebuilds that classification from the oxc AST and semantic node
 //! tree, then keeps only module-scope entries.
 //!
-//! Nested entries (M3b), props/tsTypes (M3c), React state/memo/ref/call-hook
-//! children (which need `getVariableComponentName` + component bookkeeping)
-//! and ids are intentionally not produced here.
+//! M3b adds block-scope placement and the blocked-entry report; M4a adds ids,
+//! the nested `var` tree and the JSX `render`/`children` maps. React
+//! state/memo/ref/call-hook children (which need `getVariableComponentName` +
+//! component bookkeeping) remain deferred to M4b/M4c and are only reported.
 
 use std::collections::{HashMap, HashSet};
 
@@ -27,6 +28,8 @@ use crate::{callee_name, strip_parens, Lines, LocFact};
 /// One top-level variable record as the analyser would serialize it.
 #[napi(object)]
 pub struct VarFact {
+    /// Deterministic analyser id (`getDeterministicId(path, nameKey, ...)`).
+    pub id: String,
     /// `normal` | `component` | `hook` | `class`.
     pub kind: String,
     /// `identifier` | `object` | `array`.
@@ -42,12 +45,19 @@ pub struct VarFact {
     pub child_count: u32,
     /// `const` | `let` | `var` | `using` | `await using` when applicable.
     pub declaration_kind: Option<String>,
+    /// Root render tree owned by this variable (`ComponentFileVarJSX.render`).
+    pub render: Option<crate::render::RenderFact>,
+    /// Renders attached to this variable's `children` map
+    /// (component render roots).
+    pub children: Vec<crate::render::RenderFact>,
+    /// Nested variables (the variable's own `var` scope), recursively.
+    pub var: Vec<VarFact>,
 }
 
 #[derive(Clone, Copy)]
-struct SpanLoc {
-    start: LocFact,
-    end: LocFact,
+pub(crate) struct SpanLoc {
+    pub(crate) start: LocFact,
+    pub(crate) end: LocFact,
 }
 
 struct ImportInfo {
@@ -56,18 +66,18 @@ struct ImportInfo {
     imported_name: Option<String>,
 }
 
-struct Candidate {
-    kind: &'static str,
-    name_type: &'static str,
-    name: String,
-    type_: &'static str,
-    declaration_kind: Option<&'static str>,
-    loc: LocFact,
-    scope: Option<SpanLoc>,
+pub(crate) struct Candidate {
+    pub(crate) kind: &'static str,
+    pub(crate) name_type: &'static str,
+    pub(crate) name: String,
+    pub(crate) type_: &'static str,
+    pub(crate) declaration_kind: Option<&'static str>,
+    pub(crate) loc: LocFact,
+    pub(crate) scope: Option<SpanLoc>,
     /// Span of the AST node that produced the candidate; used to skip
     /// self-containment when computing child counts.
-    span: Span,
-    child_count: u32,
+    pub(crate) span: Span,
+    pub(crate) child_count: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,15 +156,36 @@ pub(crate) struct VariableModel {
     pub blocked_vars: Vec<BlockedVarFact>,
 }
 
+/// The parts of the variable model the M4a render pass reads: candidate
+/// metadata, the scope arena, deterministic ids and lexical name maps.
+pub(crate) struct VarArena {
+    pub candidates: Vec<Candidate>,
+    pub scopes: Vec<ScopeNode>,
+    /// Candidate index -> the scope it was placed in.
+    pub placement: Vec<usize>,
+    /// Candidate index -> the scope owned by the variable (function/class).
+    pub var_scope: Vec<Option<usize>>,
+    /// Candidate index -> owning variable candidate (Scope owner chain).
+    pub parent: Vec<Option<usize>>,
+    /// Candidate index -> deterministic variable id.
+    pub ids: Vec<String>,
+    /// Per scope: name -> candidate index (pattern identifiers included).
+    pub var_maps: Vec<HashMap<String, usize>>,
+    /// Per scope: name -> id (pattern identifiers included).
+    pub name_maps: Vec<HashMap<String, String>>,
+    /// First candidate created at a location (`File.getVariable`).
+    pub loc_map: HashMap<(u32, u32), usize>,
+}
+
 /// One node in the scope tree mirroring `db/variable/scope.ts`:
 /// `block` scopes are registered by `addBlockScope`, variable scopes are
 /// created by `addVariable` for function/class variables.
-struct ScopeNode {
-    parent: Option<usize>,
-    owner: Option<usize>,
-    block: Option<SpanLoc>,
-    block_children: Vec<usize>,
-    vars: Vec<usize>,
+pub(crate) struct ScopeNode {
+    pub(crate) parent: Option<usize>,
+    pub(crate) owner: Option<usize>,
+    pub(crate) block: Option<SpanLoc>,
+    pub(crate) block_children: Vec<usize>,
+    pub(crate) vars: Vec<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -164,10 +195,14 @@ enum BuildEvent {
 }
 
 pub(crate) fn extract_variable_model(
+    path: &str,
+    source: &str,
     nodes: &AstNodes<'_>,
     lines: &Lines<'_>,
     imports: &[crate::ImportFact],
     scan_react: bool,
+    workspace_imports: Option<Vec<String>>,
+    workspace_exports_json: Option<String>,
 ) -> VariableModel {
     let mut import_map: HashMap<String, ImportInfo> = HashMap::new();
     for import in imports {
@@ -185,6 +220,7 @@ pub(crate) fn extract_variable_model(
 
     let state_setters = state_setters(nodes, &import_map);
     let ctx = Ctx {
+        source,
         nodes,
         lines,
         imports: &import_map,
@@ -295,43 +331,322 @@ pub(crate) fn extract_variable_model(
 
     compute_child_counts(&mut candidates[..normal_len], &block_spans);
 
-    let mut top_level = Vec::new();
-    for candidate in &candidates[..normal_len] {
-        let in_block = block_spans
-            .iter()
-            .any(|scope| scope_contains(scope, candidate.loc));
-        let in_variable_scope = candidates[..normal_len].iter().any(|other| {
-            other.span != candidate.span
-                && other
-                    .scope
-                    .is_some_and(|scope| scope_contains(&scope, candidate.loc))
-        });
-        if in_block || in_variable_scope {
-            continue;
-        }
-        top_level.push(var_fact(candidate));
-    }
-
-    let (block_scopes, blocked_vars) =
+    let (block_scopes, blocked_vars, scopes, var_scopes, placement) =
         build_scopes(&ctx, &candidates, normal_len, &block_spans);
 
+    // Pattern ASTs keyed by the location the variable is created at, used to
+    // reproduce `getPatternIdentifiers` name maps.
+    let mut patterns: HashMap<(u32, u32), &BindingPattern<'_>> = HashMap::new();
+    for node in nodes.iter() {
+        match node.kind() {
+            AstKind::VariableDeclarator(declarator) => {
+                let loc = ctx.loc(declarator.id.span().start);
+                patterns
+                    .entry((loc.line, loc.column))
+                    .or_insert(&declarator.id);
+            }
+            AstKind::CatchClause(clause) => {
+                if let Some(param) = &clause.param {
+                    register_catch_patterns(&ctx, &param.pattern, &mut patterns);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut parent: Vec<Option<usize>> = vec![None; candidates.len()];
+    for index in 0..candidates.len() {
+        // A candidate placed in a block scope still belongs lexically to the
+        // nearest enclosing function/class variable; `nearest_component` needs
+        // that chain, so walk scope owners instead of only the direct owner.
+        let mut scope = Some(placement[index]);
+        while let Some(current) = scope {
+            if let Some(owner) = scopes[current].owner {
+                parent[index] = Some(owner);
+                break;
+            }
+            scope = scopes[current].parent;
+        }
+    }
+
+    // `addVariable` runs in Babel enter order: source order, outermost first.
+    let mut enter_order: Vec<usize> = (0..candidates.len()).collect();
+    enter_order.sort_by_key(|&index| {
+        let span = ctx.span_loc(candidates[index].span);
+        (
+            candidates[index].loc.line,
+            candidates[index].loc.column,
+            std::cmp::Reverse(span.end.line),
+            std::cmp::Reverse(span.end.column),
+        )
+    });
+
+    let mut ids: Vec<String> = vec![String::new(); candidates.len()];
+    let mut id_locations: HashMap<String, String> = HashMap::new();
+    for &index in &enter_order {
+        let candidate = &candidates[index];
+        if candidate.kind == "memo" || candidate.kind == "callback" {
+            if let Some(owner) = react_owner(&parent, &candidates, index) {
+                ids[index] = format!("{}:{}:{}", ids[owner], candidate.kind, candidate.name);
+            }
+            continue;
+        }
+        let loc_key = format!("{}:{}", candidate.loc.line, candidate.loc.column);
+        // `ComponentDB.addVariable` seeds normal data with the location; every
+        // other kind starts from the name key and falls back to the location
+        // only when that id is already taken (`File.addVariable`).
+        let base = if candidate.kind == "normal" && candidate.type_ == "data" {
+            crate::hash::id(&[path, &candidate.name, &loc_key])
+        } else {
+            crate::hash::id(&[path, &candidate.name])
+        };
+        let id = match id_locations.get(&base) {
+            Some(previous) if previous != &loc_key => {
+                crate::hash::id(&[path, &candidate.name, &loc_key])
+            }
+            _ => base,
+        };
+        id_locations
+            .entry(id.clone())
+            .or_insert_with(|| loc_key.clone());
+        ids[index] = id;
+    }
+
+    let mut var_maps: Vec<HashMap<String, usize>> = vec![HashMap::new(); scopes.len()];
+    let mut name_maps: Vec<HashMap<String, String>> = vec![HashMap::new(); scopes.len()];
+    for scope in 0..scopes.len() {
+        for &index in &scopes[scope].vars {
+            let id = ids[index].clone();
+            if id.is_empty() {
+                continue;
+            }
+            let candidate = &candidates[index];
+            var_maps[scope].insert(candidate.name.clone(), index);
+            name_maps[scope].insert(candidate.name.clone(), id.clone());
+            let key = (candidate.loc.line, candidate.loc.column);
+            if let Some(pattern) = patterns.get(&key) {
+                let mut bindings = Vec::new();
+                collect_pattern_bindings(pattern, None, String::new(), true, &mut bindings);
+                for (name, suffix) in bindings {
+                    var_maps[scope].insert(name.clone(), index);
+                    name_maps[scope].insert(name, format!("{id}{suffix}"));
+                }
+            }
+        }
+    }
+
+    let mut loc_map: HashMap<(u32, u32), usize> = HashMap::new();
+    for &index in &enter_order {
+        if candidates[index].kind == "memo" || candidates[index].kind == "callback" {
+            continue;
+        }
+        let loc = candidates[index].loc;
+        loc_map.insert((loc.line, loc.column), index);
+    }
+
+    let arena = VarArena {
+        candidates,
+        scopes,
+        placement,
+        var_scope: var_scopes,
+        parent,
+        ids,
+        var_maps,
+        name_maps,
+        loc_map,
+    };
+    let render = crate::render::extract_render_model(
+        path,
+        source,
+        lines,
+        nodes,
+        imports,
+        workspace_imports,
+        workspace_exports_json,
+        &arena,
+    );
+    let vars = emit_scope_vars(&arena, &render, 0);
+
     VariableModel {
-        vars: top_level,
+        vars,
         block_scopes,
         blocked_vars,
     }
 }
 
-fn var_fact(candidate: &Candidate) -> VarFact {
-    VarFact {
-        kind: candidate.kind.to_string(),
-        name_type: candidate.name_type.to_string(),
-        name: candidate.name.clone(),
-        type_: candidate.type_.to_string(),
-        loc: candidate.loc,
-        child_count: candidate.child_count,
-        declaration_kind: candidate.declaration_kind.map(str::to_string),
+fn react_owner(parent: &[Option<usize>], candidates: &[Candidate], index: usize) -> Option<usize> {
+    let mut current = parent[index];
+    while let Some(owner) = current {
+        let candidate = &candidates[owner];
+        if is_react_scope_owner(candidate) {
+            return Some(owner);
+        }
+        current = parent[owner];
     }
+    None
+}
+
+fn register_catch_patterns<'a>(
+    ctx: &Ctx<'_, '_, '_>,
+    pattern: &'a BindingPattern<'a>,
+    out: &mut HashMap<(u32, u32), &'a BindingPattern<'a>>,
+) {
+    let span = pattern.span();
+    let loc = ctx.loc(span.start);
+    out.entry((loc.line, loc.column)).or_insert(pattern);
+    match pattern {
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                register_catch_patterns(ctx, &property.value, out);
+            }
+            if let Some(rest) = &object.rest {
+                register_catch_patterns(ctx, &rest.argument, out);
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for element in array.elements.iter().flatten() {
+                register_catch_patterns(ctx, element, out);
+            }
+            if let Some(rest) = &array.rest {
+                register_catch_patterns(ctx, &rest.argument, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Reproduce `getPatternIdentifiers` suffixes: every non-root pattern node
+/// contributes its `getPattern` id to the analysed name id.
+fn collect_pattern_bindings(
+    pattern: &BindingPattern<'_>,
+    parent_path: Option<String>,
+    suffix: String,
+    root: bool,
+    out: &mut Vec<(String, String)>,
+) {
+    let pattern_id = |kind: &str| match &parent_path {
+        Some(path) => format!("{path}-{kind}"),
+        None => kind.to_string(),
+    };
+    let nested = |own: String| {
+        if root {
+            String::new()
+        } else {
+            format!("{suffix}:{own}")
+        }
+    };
+    match pattern {
+        BindingPattern::BindingIdentifier(identifier) => {
+            let own = crate::hash::id(&[&match &parent_path {
+                Some(path) => format!("{path}-{}", identifier.name),
+                None => identifier.name.to_string(),
+            }]);
+            out.push((identifier.name.to_string(), nested(own)));
+        }
+        BindingPattern::ObjectPattern(object) => {
+            let id = pattern_id("obj");
+            let current = nested(crate::hash::id(&[&id]));
+            for property in &object.properties {
+                let key = match &property.key {
+                    PropertyKey::StaticIdentifier(identifier) => identifier.name.to_string(),
+                    PropertyKey::StringLiteral(literal) => {
+                        literal.value.as_str().unwrap_or("").to_string()
+                    }
+                    _ => continue,
+                };
+                collect_pattern_bindings(
+                    &property.value,
+                    Some(format!("{id}-{key}")),
+                    current.clone(),
+                    false,
+                    out,
+                );
+            }
+            if let Some(rest) = &object.rest {
+                collect_pattern_bindings(
+                    &rest.argument,
+                    Some(format!("{id}-rest")),
+                    current,
+                    false,
+                    out,
+                );
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            let id = pattern_id("arr");
+            let current = nested(crate::hash::id(&[&id]));
+            for (index, element) in array.elements.iter().enumerate() {
+                if let Some(element) = element {
+                    collect_pattern_bindings(
+                        element,
+                        Some(format!("{id}-{index}")),
+                        current.clone(),
+                        false,
+                        out,
+                    );
+                }
+            }
+            if let Some(rest) = &array.rest {
+                collect_pattern_bindings(
+                    &rest.argument,
+                    Some(format!("{id}-rest")),
+                    current,
+                    false,
+                    out,
+                );
+            }
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            collect_pattern_bindings(&assignment.left, parent_path, suffix, root, out);
+        }
+    }
+}
+
+/// Kinds owned by M4a. Everything else is deferred to M4b/M4c and reported,
+/// never emitted speculatively.
+pub(crate) fn is_deferred_kind(kind: &str, type_: &str) -> bool {
+    matches!(
+        kind,
+        "state"
+            | "ref"
+            | "context"
+            | "hook"
+            | "memo"
+            | "callback"
+            | "method"
+            | "property"
+            | "attribute"
+            | "class"
+    ) || (kind == "component" && type_ == "class")
+}
+
+fn emit_scope_vars(
+    arena: &VarArena,
+    render: &crate::render::RenderData,
+    scope: usize,
+) -> Vec<VarFact> {
+    let mut out = Vec::new();
+    for &index in &arena.scopes[scope].vars {
+        let candidate = &arena.candidates[index];
+        let var = match arena.var_scope[index] {
+            Some(child) => emit_scope_vars(arena, render, child),
+            None => Vec::new(),
+        };
+        out.push(VarFact {
+            id: arena.ids[index].clone(),
+            kind: candidate.kind.to_string(),
+            name_type: candidate.name_type.to_string(),
+            name: candidate.name.clone(),
+            type_: candidate.type_.to_string(),
+            loc: candidate.loc,
+            child_count: candidate.child_count,
+            declaration_kind: candidate.declaration_kind.map(str::to_string),
+            render: render.root(index),
+            children: render.children(index),
+            var,
+        });
+    }
+    out
 }
 
 /// Replay the analyser's enter order (source order, outermost node first) to
@@ -341,7 +656,13 @@ fn build_scopes(
     candidates: &[Candidate],
     normal_len: usize,
     block_spans: &[SpanLoc],
-) -> (Vec<BlockScopeFact>, Vec<BlockedVarFact>) {
+) -> (
+    Vec<BlockScopeFact>,
+    Vec<BlockedVarFact>,
+    Vec<ScopeNode>,
+    Vec<Option<usize>>,
+    Vec<usize>,
+) {
     let mut scopes = vec![ScopeNode {
         parent: None,
         owner: None,
@@ -350,6 +671,7 @@ fn build_scopes(
         vars: Vec::new(),
     }];
     let mut var_scopes: Vec<Option<usize>> = vec![None; candidates.len()];
+    let mut placement_of: Vec<usize> = vec![0; candidates.len()];
 
     // Babel's depth-first enter order is source order; for equal starts the
     // outer (longer) node is entered first.
@@ -392,6 +714,7 @@ fn build_scopes(
                     var_scopes[owner].expect("react variable owns a scope")
                 };
                 scopes[placement].vars.push(index);
+                placement_of[index] = placement;
                 if candidate.scope.is_some() {
                     let scope_index = scopes.len();
                     scopes.push(ScopeNode {
@@ -406,8 +729,7 @@ fn build_scopes(
             }
             BuildEvent::Block(index) => {
                 let span = block_spans[index];
-                let parent =
-                    find_deepest_scope(&scopes, &var_scopes, candidates, 0, span.start);
+                let parent = find_deepest_scope(&scopes, &var_scopes, candidates, 0, span.start);
                 // `addChildScope` dedupes by block id (= span).
                 if scopes[parent].block_children.iter().any(|child| {
                     scopes[*child]
@@ -469,8 +791,7 @@ fn build_scopes(
 
         for &var in &scopes[index].vars {
             let candidate = &candidates[var];
-            let child_count = var_scopes[var]
-                .map_or(0, |scope| scopes[scope].vars.len() as u32);
+            let child_count = var_scopes[var].map_or(0, |scope| scopes[scope].vars.len() as u32);
             blocked_vars.push(BlockedVarFact {
                 block_start: span.start,
                 block_end: span.end,
@@ -485,7 +806,7 @@ fn build_scopes(
         }
     }
 
-    (block_scopes, blocked_vars)
+    (block_scopes, blocked_vars, scopes, var_scopes, placement_of)
 }
 
 fn is_react_scope_owner(candidate: &Candidate) -> bool {
@@ -551,6 +872,7 @@ fn find_deepest_variable(
     deepest
 }
 struct Ctx<'ast, 'borrow, 'src> {
+    source: &'src str,
     nodes: &'borrow AstNodes<'ast>,
     lines: &'borrow Lines<'src>,
     imports: &'borrow HashMap<String, ImportInfo>,
@@ -620,14 +942,13 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         // `let`; object/array parameters register each supported element (and
         // rest argument) once, but a nested pattern is registered whole, and a
         // default (`AssignmentPattern`) is skipped.
-        let register_element = |pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>| {
-            match pattern {
+        let register_element =
+            |pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>| match pattern {
                 BindingPattern::BindingIdentifier(_)
                 | BindingPattern::ObjectPattern(_)
                 | BindingPattern::ArrayPattern(_) => self.catch_param(pattern, out),
                 BindingPattern::AssignmentPattern(_) => {}
-            }
-        };
+            };
         match pattern {
             BindingPattern::ObjectPattern(object) => {
                 for property in &object.properties {
@@ -650,7 +971,7 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
     }
 
     fn catch_param(&self, pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>) {
-        let Some((name_type, name)) = binding_display(pattern) else {
+        let Some((name_type, name)) = binding_display(self.source, pattern) else {
             return;
         };
         let span = pattern.span();
@@ -683,8 +1004,12 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         if !is_react || (hook != "useMemo" && hook != "useCallback") {
             return None;
         }
-        let (name_type, name) = binding_display(&declarator.id)?;
-        let kind = if hook == "useMemo" { "memo" } else { "callback" };
+        let (name_type, name) = binding_display(self.source, &declarator.id)?;
+        let kind = if hook == "useMemo" {
+            "memo"
+        } else {
+            "callback"
+        };
 
         let mut target = first_argument_function(call);
         if target.is_none() {
@@ -756,7 +1081,7 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         }
 
         let BindingPattern::BindingIdentifier(identifier) = &declarator.id else {
-            let Some((name_type, name)) = pattern_display(&declarator.id) else {
+            let Some((name_type, name)) = pattern_display(self.source, &declarator.id) else {
                 return None;
             };
             return Some(Candidate {
@@ -1138,6 +1463,12 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         let mut call = None;
         loop {
             let parent = self.nodes.parent_id(current);
+            // Babel has no ParenthesizedExpression node, so `((x) => ...)` is
+            // a direct argument there. Step through the wrapper transparently.
+            if let AstKind::ParenthesizedExpression(_) = self.nodes.kind(parent) {
+                current = parent;
+                continue;
+            }
             let AstKind::CallExpression(parent_call) = self.nodes.kind(parent) else {
                 break;
             };
@@ -1213,19 +1544,13 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         call: &'node CallExpression<'ast>,
     ) -> Option<FnNode<'ast, 'node>> {
         for argument in &call.arguments {
-            match argument {
-                Argument::ArrowFunctionExpression(arrow) => {
-                    return Some(FnNode::Arrow(arrow));
+            if let Some(function) = argument_function(argument) {
+                return Some(function);
+            }
+            if let Argument::CallExpression(inner) = argument {
+                if let Some(found) = self.nested_function_argument(inner) {
+                    return Some(found);
                 }
-                Argument::FunctionExpression(function) => {
-                    return Some(FnNode::Function(function));
-                }
-                Argument::CallExpression(inner) => {
-                    if let Some(found) = self.nested_function_argument(inner) {
-                        return Some(found);
-                    }
-                }
-                _ => {}
             }
         }
         None
@@ -1725,9 +2050,18 @@ fn as_call<'ast, 'e>(expression: &'e Expression<'ast>) -> Option<&'e CallExpress
 fn first_argument_function<'ast, 'node>(
     call: &'node CallExpression<'ast>,
 ) -> Option<FnNode<'ast, 'node>> {
-    match call.arguments.first()? {
+    argument_function(call.arguments.first()?)
+}
+
+/// Babel has no parentheses in its AST, so a callback wrapped in `(...)`
+/// must still be seen as the function it prints as.
+fn argument_function<'ast, 'node>(argument: &'node Argument<'ast>) -> Option<FnNode<'ast, 'node>> {
+    match argument {
         Argument::ArrowFunctionExpression(arrow) => Some(FnNode::Arrow(arrow)),
         Argument::FunctionExpression(function) => Some(FnNode::Function(function)),
+        Argument::ParenthesizedExpression(paren) => {
+            as_function_like(strip_parens(&paren.expression))
+        }
         _ => None,
     }
 }
@@ -1875,39 +2209,43 @@ fn key_name(key: &PropertyKey<'_>) -> Option<String> {
     }
 }
 
-fn binding_display(pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
+fn binding_display(source: &str, pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
     match pattern {
         BindingPattern::BindingIdentifier(identifier) => {
             Some(("identifier", identifier.name.to_string()))
         }
         BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {
-            pattern_display(pattern)
+            pattern_display(source, pattern)
         }
         _ => None,
     }
 }
 
-fn pattern_display(pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
+fn pattern_display(source: &str, pattern: &BindingPattern<'_>) -> Option<(&'static str, String)> {
     match pattern {
-        BindingPattern::ObjectPattern(_) => Some(("object", generate_pattern(pattern, 0))),
-        BindingPattern::ArrayPattern(_) => Some(("array", generate_pattern(pattern, 0))),
+        BindingPattern::ObjectPattern(_) => Some(("object", generate_pattern(source, pattern, 0))),
+        BindingPattern::ArrayPattern(_) => Some(("array", generate_pattern(source, pattern, 0))),
         _ => None,
     }
 }
 
-fn generate_pattern(pattern: &BindingPattern<'_>, indent: usize) -> String {
+fn generate_pattern(source: &str, pattern: &BindingPattern<'_>, indent: usize) -> String {
     match pattern {
         BindingPattern::BindingIdentifier(identifier) => identifier.name.to_string(),
         BindingPattern::ObjectPattern(object) => {
             let pad = " ".repeat(indent + 2);
             let mut parts: Vec<String> = Vec::new();
             for property in &object.properties {
-                let key = key_name(&property.key).unwrap_or_else(|| "computed".to_string());
+                let key = if let PropertyKey::StringLiteral(literal) = &property.key {
+                    source_slice(source, literal.span)
+                } else {
+                    key_name(&property.key).unwrap_or_else(|| "computed".to_string())
+                };
                 if property.shorthand {
                     if let BindingPattern::AssignmentPattern(assignment) = &property.value {
                         parts.push(format!(
                             "{pad}{key} = {}",
-                            generate_expression(&assignment.right)
+                            generate_expression(source, &assignment.right, indent + 2)
                         ));
                     } else {
                         parts.push(format!("{pad}{key}"));
@@ -1915,46 +2253,80 @@ fn generate_pattern(pattern: &BindingPattern<'_>, indent: usize) -> String {
                 } else {
                     parts.push(format!(
                         "{pad}{key}: {}",
-                        generate_pattern(&property.value, indent + 2)
+                        generate_pattern(source, &property.value, indent + 2)
                     ));
                 }
             }
             if let Some(rest) = &object.rest {
                 parts.push(format!(
                     "{pad}...{}",
-                    generate_pattern(&rest.argument, indent + 2)
+                    generate_pattern(source, &rest.argument, indent + 2)
                 ));
             }
             if parts.is_empty() {
                 "{}".to_string()
             } else {
-                format!("{{\n{}\n{}}}", parts.join(",\n"), " ".repeat(indent))
+                let mut body = parts.join(",\n");
+                let mut last_end = object.span.start as usize;
+                if let Some(property) = object.properties.last() {
+                    last_end = property.span().end as usize;
+                }
+                if let Some(rest) = &object.rest {
+                    last_end = rest.span.end as usize;
+                }
+                let region = source
+                    .get(last_end..object.span.end as usize)
+                    .unwrap_or_default();
+                let mut comments = Vec::new();
+                let mut blank = false;
+                for line in region.lines().skip(1) {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with('}') {
+                        break;
+                    }
+                    if trimmed.is_empty() {
+                        blank = true;
+                    } else if trimmed.starts_with("//") || trimmed.starts_with("/*") {
+                        comments.push(format!("{pad}{trimmed}"));
+                    }
+                }
+                if !comments.is_empty() {
+                    body.push('\n');
+                    if blank {
+                        body.push('\n');
+                    }
+                    body.push_str(&comments.join("\n"));
+                }
+                format!("{{\n{body}\n{}}}", " ".repeat(indent))
             }
         }
         BindingPattern::ArrayPattern(array) => {
             let mut parts: Vec<String> = Vec::new();
             for element in &array.elements {
                 parts.push(match element {
-                    Some(pattern) => generate_pattern(pattern, indent),
+                    Some(pattern) => generate_pattern(source, pattern, indent),
                     None => String::new(),
                 });
             }
             if let Some(rest) = &array.rest {
-                parts.push(format!("...{}", generate_pattern(&rest.argument, indent)));
+                parts.push(format!(
+                    "...{}",
+                    generate_pattern(source, &rest.argument, indent)
+                ));
             }
             format!("[{}]", parts.join(", "))
         }
         BindingPattern::AssignmentPattern(assignment) => format!(
             "{} = {}",
-            generate_pattern(&assignment.left, indent),
-            generate_expression(&assignment.right)
+            generate_pattern(source, &assignment.left, indent),
+            generate_expression(source, &assignment.right, indent)
         ),
     }
 }
 
-fn generate_expression(expression: &Expression<'_>) -> String {
+fn generate_expression(source: &str, expression: &Expression<'_>, indent: usize) -> String {
     match expression {
-        Expression::StringLiteral(literal) => format!("\"{}\"", literal.value.display()),
+        Expression::StringLiteral(literal) => source_slice(source, literal.span),
         Expression::NumericLiteral(literal) => literal.value.to_string(),
         Expression::BooleanLiteral(literal) => literal.value.to_string(),
         Expression::NullLiteral(_) => "null".to_string(),
@@ -1965,85 +2337,197 @@ fn generate_expression(expression: &Expression<'_>) -> String {
             for element in &array.elements {
                 parts.push(match element {
                     ArrayExpressionElement::SpreadElement(spread) => {
-                        format!("...{}", generate_expression(&spread.argument))
+                        format!(
+                            "...{}",
+                            generate_expression(source, &spread.argument, indent)
+                        )
                     }
                     ArrayExpressionElement::Elision(_) => String::new(),
                     _ => element
                         .as_expression()
-                        .map_or_else(String::new, generate_expression),
+                        .map_or_else(String::new, |expression| {
+                            generate_expression(source, expression, indent)
+                        }),
                 });
             }
             format!("[{}]", parts.join(", "))
         }
         Expression::ObjectExpression(object) => {
+            let pad = " ".repeat(indent + 2);
             let mut parts: Vec<String> = Vec::new();
             for property in &object.properties {
                 match property {
                     ObjectPropertyKind::SpreadProperty(spread) => {
-                        parts.push(format!("...{}", generate_expression(&spread.argument)));
+                        parts.push(format!(
+                            "{pad}...{}",
+                            generate_expression(source, &spread.argument, indent + 2)
+                        ));
                     }
                     ObjectPropertyKind::ObjectProperty(property) => {
-                        let key =
-                            key_name(&property.key).unwrap_or_else(|| "computed".to_string());
-                        if property.shorthand {
-                            parts.push(key);
+                        let key = if let PropertyKey::StringLiteral(literal) = &property.key {
+                            source_slice(source, literal.span)
                         } else {
-                            parts.push(format!("{key}: {}", generate_expression(&property.value)));
+                            key_name(&property.key).unwrap_or_else(|| "computed".to_string())
+                        };
+                        if property.shorthand {
+                            parts.push(format!("{pad}{key}"));
+                        } else {
+                            parts.push(format!(
+                                "{pad}{key}: {}",
+                                generate_expression(source, &property.value, indent + 2)
+                            ));
                         }
                     }
                 }
             }
-            format!("{{{}}}", parts.join(", "))
+            if parts.is_empty() {
+                "{}".to_string()
+            } else {
+                format!("{{\n{}\n{}}}", parts.join(",\n"), " ".repeat(indent))
+            }
         }
         Expression::StaticMemberExpression(member) => format!(
             "{}.{}",
-            generate_expression(&member.object),
+            generate_expression(source, &member.object, indent),
             member.property.name
         ),
         Expression::ComputedMemberExpression(member) => format!(
             "{}[{}]",
-            generate_expression(&member.object),
-            generate_expression(&member.expression)
+            generate_expression(source, &member.object, indent),
+            generate_expression(source, &member.expression, indent)
         ),
         Expression::ConditionalExpression(conditional) => format!(
             "{} ? {} : {}",
-            generate_expression(&conditional.test),
-            generate_expression(&conditional.consequent),
-            generate_expression(&conditional.alternate)
+            generate_expression(source, &conditional.test, indent),
+            generate_expression(source, &conditional.consequent, indent),
+            generate_expression(source, &conditional.alternate, indent)
         ),
         Expression::CallExpression(call) => {
             let mut arguments: Vec<String> = Vec::new();
             for argument in &call.arguments {
                 arguments.push(match argument {
                     Argument::SpreadElement(spread) => {
-                        format!("...{}", generate_expression(&spread.argument))
+                        format!(
+                            "...{}",
+                            generate_expression(source, &spread.argument, indent)
+                        )
                     }
                     _ => argument
                         .as_expression()
-                        .map_or_else(String::new, generate_expression),
+                        .map_or_else(String::new, |expression| {
+                            generate_expression(source, expression, indent)
+                        }),
                 });
             }
             format!(
                 "{}({})",
-                generate_expression(&call.callee),
+                generate_expression(source, &call.callee, indent),
                 arguments.join(", ")
             )
         }
         Expression::UnaryExpression(unary) => format!(
             "{}{}",
             unary.operator.as_str(),
-            generate_expression(&unary.argument)
+            generate_expression(source, &unary.argument, indent)
         ),
-        Expression::TSAsExpression(expression) => generate_expression(&expression.expression),
+        Expression::TSAsExpression(expression) => {
+            generate_expression(source, &expression.expression, indent)
+        }
         Expression::TSSatisfiesExpression(expression) => {
-            generate_expression(&expression.expression)
+            generate_expression(source, &expression.expression, indent)
         }
         Expression::TSNonNullExpression(expression) => {
-            generate_expression(&expression.expression)
+            generate_expression(source, &expression.expression, indent)
         }
         Expression::ParenthesizedExpression(expression) => {
-            generate_expression(&expression.expression)
+            generate_expression(source, &expression.expression, indent)
+        }
+        Expression::JSXElement(element) => generate_jsx_element(source, element),
+        Expression::JSXFragment(fragment) => {
+            let children = generate_jsx_children(source, &fragment.children);
+            format!("<>{children}</>")
         }
         _ => String::new(),
     }
+}
+
+fn source_slice(source: &str, span: Span) -> String {
+    source
+        .get(span.start as usize..span.end as usize)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn generate_jsx_element(source: &str, element: &JSXElement<'_>) -> String {
+    let name = source_slice(source, element.opening_element.name.span());
+    let mut attributes = String::new();
+    for attribute in &element.opening_element.attributes {
+        match attribute {
+            JSXAttributeItem::Attribute(attribute) => {
+                let JSXAttributeName::Identifier(identifier) = &attribute.name else {
+                    continue;
+                };
+                attributes.push(' ');
+                attributes.push_str(identifier.name.as_str());
+                match &attribute.value {
+                    Some(JSXAttributeValue::StringLiteral(literal)) => {
+                        attributes.push('=');
+                        attributes.push_str(&source_slice(source, literal.span));
+                    }
+                    Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                        if let Some(expression) = container.expression.as_expression() {
+                            attributes.push_str(&format!(
+                                "={{{}}}",
+                                generate_expression(source, expression, 0)
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            JSXAttributeItem::SpreadAttribute(spread) => {
+                attributes.push_str(&format!(
+                    " {{...{}}}",
+                    generate_expression(source, &spread.argument, 0)
+                ));
+            }
+        }
+    }
+    if element.closing_element.is_none() {
+        if attributes.is_empty() {
+            return format!("<{name} />");
+        }
+        return format!("<{name}{attributes} />");
+    }
+    let children = generate_jsx_children(source, &element.children);
+    format!("<{name}{attributes}>{children}</{name}>")
+}
+
+fn generate_jsx_children(source: &str, children: &[JSXChild<'_>]) -> String {
+    let mut out = String::new();
+    for child in children {
+        match child {
+            JSXChild::Text(text) => {
+                out.push_str(source_slice(source, text.span).trim());
+            }
+            JSXChild::ExpressionContainer(container) => {
+                if let Some(expression) = container.expression.as_expression() {
+                    out.push_str(&format!(
+                        "{{{}}}",
+                        generate_expression(source, expression, 0)
+                    ));
+                }
+            }
+            JSXChild::Element(element) => out.push_str(&generate_jsx_element(source, element)),
+            JSXChild::Fragment(fragment) => out.push_str(&format!(
+                "<>{}</>",
+                generate_jsx_children(source, &fragment.children)
+            )),
+            JSXChild::Spread(spread) => out.push_str(&format!(
+                "{{...{}}}",
+                generate_expression(source, &spread.expression, 0)
+            )),
+        }
+    }
+    out
 }
