@@ -22,6 +22,24 @@ function safeJsonArray(value: string): string[] {
 }
 
 export class WorkspaceSqliteDB extends BaseSqliteDB {
+  /** Cached prepared statements — see initStatements. */
+  private finishRunStmt!: Database.Statement;
+  private getLatestCompletedRunStmt!: Database.Statement;
+  private getArtifactMetasStmt!: Database.Statement;
+  private getArtifactStmt!: Database.Statement;
+  private upsertArtifactStmt!: Database.Statement;
+  private selectWorkspacePackageStmt!: Database.Statement;
+  private updateWorkspacePackageStmt!: Database.Statement;
+  private insertWorkspacePackageStmt!: Database.Statement;
+  private insertPackageDependencyStmt!: Database.Statement;
+  private clearPackageDependenciesStmt!: Database.Statement;
+  private insertPackageRunSummaryStmt!: Database.Statement;
+  private updatePackageRunSummaryStatusStmt!: Database.Statement;
+  private insertPackageExportStmt!: Database.Statement;
+  private insertDeferredExternalImportStmt!: Database.Statement;
+  private insertPackageRelationStmt!: Database.Statement;
+  private insertCrossPackageResolveErrorStmt!: Database.Statement;
+
   constructor(dbPath: string, options: { readonly?: boolean } = {}) {
     if (!options.readonly) {
       const dir = path.dirname(dbPath);
@@ -61,6 +79,66 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
 
     super(db);
     this.initSchema();
+    this.initStatements();
+  }
+
+  /**
+   * Compiles every statement once. The hot write paths (deferred imports,
+   * exports, relations, errors) run thousands of times per analysis and
+   * `db.prepare` compiles from scratch on each call otherwise.
+   */
+  private initStatements() {
+    this.finishRunStmt = this.db.prepare(
+      "UPDATE workspace_runs SET status = ?, finished_at = ? WHERE id = ?",
+    );
+    this.getLatestCompletedRunStmt = this.db.prepare(
+      "SELECT id FROM workspace_runs WHERE status IN ('completed', 'completed_with_errors') ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    );
+    this.getArtifactMetasStmt = this.db.prepare(
+      "SELECT package_id, digest, deps_json FROM package_run_artifacts WHERE workspace_run_id = ?",
+    );
+    this.getArtifactStmt = this.db.prepare(
+      "SELECT digest, deps_json, payload_json FROM package_run_artifacts WHERE workspace_run_id = ? AND package_id = ?",
+    );
+    this.upsertArtifactStmt = this.db.prepare(
+      `INSERT OR REPLACE INTO package_run_artifacts
+       (id, workspace_run_id, package_id, digest, deps_json, payload_json)
+       VALUES (@id, @workspace_run_id, @package_id, @digest, @deps_json, @payload_json)`,
+    );
+    this.selectWorkspacePackageStmt = this.db.prepare(
+      "SELECT package_id FROM workspace_packages WHERE package_id = ?",
+    );
+    this.updateWorkspacePackageStmt = this.db.prepare(
+      "UPDATE workspace_packages SET name = ?, version = ?, path = ?, db_path = ? WHERE package_id = ?",
+    );
+    this.insertWorkspacePackageStmt = this.db.prepare(
+      "INSERT INTO workspace_packages (package_id, name, version, path, db_path) VALUES (?, ?, ?, ?, ?)",
+    );
+    this.insertPackageDependencyStmt = this.db.prepare(
+      `INSERT INTO workspace_package_dependencies (package_id, dependency_name, dependency_version, is_dev)
+       VALUES (@package_id, @dependency_name, @dependency_version, @is_dev)`,
+    );
+    this.clearPackageDependenciesStmt = this.db.prepare(
+      "DELETE FROM workspace_package_dependencies WHERE package_id = ?",
+    );
+    this.insertPackageRunSummaryStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO package_run_summaries (id, workspace_run_id, package_id, analysis_run_id, status, files_total, files_succeeded, files_failed, resolve_errors) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    this.updatePackageRunSummaryStatusStmt = this.db.prepare(
+      "UPDATE package_run_summaries SET status = ? WHERE id = ?",
+    );
+    this.insertPackageExportStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO package_export_index (id, run_id, package_id, package_name, file_path, export_name, export_type, export_kind, export_id, is_default) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    this.insertDeferredExternalImportStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO deferred_external_imports (id, run_id, package_id, package_name, file_path, source_module, source_package_name, source_subpath, local_name, imported_name, import_type, import_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    this.insertPackageRelationStmt = this.db.prepare(
+      "INSERT OR REPLACE INTO package_relations (from_package_id, to_package_id, relation_kind, source_file_path, target_file_path, source_symbol, target_symbol, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    this.insertCrossPackageResolveErrorStmt = this.db.prepare(
+      "INSERT INTO cross_package_resolve_errors (id, run_id, from_package_id, file_path, source_name, source_module, relation_kind, message, loc_line, loc_column, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    );
   }
 
   private initSchema() {
@@ -266,20 +344,14 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
   }
 
   public finishWorkspaceRun(id: string, status: string) {
-    this.db
-      .prepare(
-        "UPDATE workspace_runs SET status = ?, finished_at = ? WHERE id = ?",
-      )
-      .run(status, new Date().toISOString(), id);
+    this.finishRunStmt.run(status, new Date().toISOString(), id);
   }
 
   /** Latest completed run, read before the new run is inserted. */
   public getLatestCompletedRunId(): string | null {
-    const row = this.db
-      .prepare(
-        "SELECT id FROM workspace_runs WHERE status IN ('completed', 'completed_with_errors') ORDER BY started_at DESC, rowid DESC LIMIT 1",
-      )
-      .get() as { id: string } | undefined;
+    const row = this.getLatestCompletedRunStmt.get() as
+      | { id: string }
+      | undefined;
     return row?.id ?? null;
   }
 
@@ -290,11 +362,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
   public getPackageArtifactMetas(
     runId: string,
   ): Map<string, { digest: string; deps: string[] }> {
-    const rows = this.db
-      .prepare(
-        "SELECT package_id, digest, deps_json FROM package_run_artifacts WHERE workspace_run_id = ?",
-      )
-      .all(runId) as {
+    const rows = this.getArtifactMetasStmt.all(runId) as {
       package_id: string;
       digest: string;
       deps_json: string;
@@ -313,11 +381,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     runId: string,
     packageId: string,
   ): { digest: string; deps: string[]; payload: unknown } | undefined {
-    const row = this.db
-      .prepare(
-        "SELECT digest, deps_json, payload_json FROM package_run_artifacts WHERE workspace_run_id = ? AND package_id = ?",
-      )
-      .get(runId, packageId) as
+    const row = this.getArtifactStmt.get(runId, packageId) as
       | { digest: string; deps_json: string; payload_json: string }
       | undefined;
     if (!row) return undefined;
@@ -341,13 +405,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     deps_json: string;
     payload_json: string;
   }) {
-    this.db
-      .prepare(
-        `INSERT OR REPLACE INTO package_run_artifacts
-         (id, workspace_run_id, package_id, digest, deps_json, payload_json)
-         VALUES (@id, @workspace_run_id, @package_id, @digest, @deps_json, @payload_json)`,
-      )
-      .run(data);
+    this.upsertArtifactStmt.run(data);
   }
 
   public upsertWorkspacePackage(data: {
@@ -364,45 +422,26 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     // Use a transaction for the upsert to ensure consistency
     const transaction = this.db.transaction(() => {
       // First, check if it exists
-      const existing = this.db
-        .prepare(
-          "SELECT package_id FROM workspace_packages WHERE package_id = ?",
-        )
-        .get(data.package_id);
+      const existing = this.selectWorkspacePackageStmt.get(data.package_id);
 
       if (existing) {
         // Update existing row
-        this.db
-          .prepare(
-            `
-          UPDATE workspace_packages 
-          SET name = ?, version = ?, path = ?, db_path = ? 
-          WHERE package_id = ?
-        `,
-          )
-          .run(
-            data.name,
-            data.version || null,
-            data.path,
-            data.db_path,
-            data.package_id,
-          );
+        this.updateWorkspacePackageStmt.run(
+          data.name,
+          data.version || null,
+          data.path,
+          data.db_path,
+          data.package_id,
+        );
       } else {
         // Insert new row
-        this.db
-          .prepare(
-            `
-          INSERT INTO workspace_packages (package_id, name, version, path, db_path) 
-          VALUES (?, ?, ?, ?, ?)
-        `,
-          )
-          .run(
-            data.package_id,
-            data.name,
-            data.version || null,
-            data.path,
-            data.db_path,
-          );
+        this.insertWorkspacePackageStmt.run(
+          data.package_id,
+          data.name,
+          data.version || null,
+          data.path,
+          data.db_path,
+        );
       }
     });
 
@@ -423,11 +462,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     dependency_version: string;
     is_dev: boolean;
   }) {
-    const stmt = this.db.prepare(`
-      INSERT INTO workspace_package_dependencies (package_id, dependency_name, dependency_version, is_dev)
-      VALUES (@package_id, @dependency_name, @dependency_version, @is_dev)
-    `);
-    stmt.run({
+    this.insertPackageDependencyStmt.run({
       package_id: data.package_id,
       dependency_name: data.dependency_name,
       dependency_version: data.dependency_version,
@@ -436,11 +471,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
   }
 
   public clearPackageDependencies(packageId: string) {
-    this.db
-      .prepare(
-        "DELETE FROM workspace_package_dependencies WHERE package_id = ?",
-      )
-      .run(packageId);
+    this.clearPackageDependenciesStmt.run(packageId);
   }
 
   public insertPackageRunSummary(data: {
@@ -454,27 +485,21 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     files_failed: number;
     resolve_errors: number;
   }) {
-    this.db
-      .prepare(
-        "INSERT OR REPLACE INTO package_run_summaries (id, workspace_run_id, package_id, analysis_run_id, status, files_total, files_succeeded, files_failed, resolve_errors) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        data.id,
-        data.workspace_run_id,
-        data.package_id,
-        data.analysis_run_id,
-        data.status,
-        data.files_total,
-        data.files_succeeded,
-        data.files_failed,
-        data.resolve_errors,
-      );
+    this.insertPackageRunSummaryStmt.run(
+      data.id,
+      data.workspace_run_id,
+      data.package_id,
+      data.analysis_run_id,
+      data.status,
+      data.files_total,
+      data.files_succeeded,
+      data.files_failed,
+      data.resolve_errors,
+    );
   }
 
   public updatePackageRunSummaryStatus(id: string, status: string) {
-    this.db
-      .prepare("UPDATE package_run_summaries SET status = ? WHERE id = ?")
-      .run(status, id);
+    this.updatePackageRunSummaryStatusStmt.run(status, id);
   }
 
   public insertPackageExport(data: {
@@ -489,22 +514,18 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     export_id: string;
     is_default: boolean;
   }) {
-    this.db
-      .prepare(
-        "INSERT OR REPLACE INTO package_export_index (id, run_id, package_id, package_name, file_path, export_name, export_type, export_kind, export_id, is_default) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        data.id,
-        data.run_id,
-        data.package_id,
-        data.package_name,
-        data.file_path,
-        data.export_name,
-        data.export_type,
-        data.export_kind,
-        data.export_id,
-        data.is_default ? 1 : 0,
-      );
+    this.insertPackageExportStmt.run(
+      data.id,
+      data.run_id,
+      data.package_id,
+      data.package_name,
+      data.file_path,
+      data.export_name,
+      data.export_type,
+      data.export_kind,
+      data.export_id,
+      data.is_default ? 1 : 0,
+    );
   }
 
   public insertDeferredExternalImport(data: {
@@ -521,24 +542,20 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     import_type: string;
     import_kind: string;
   }) {
-    this.db
-      .prepare(
-        "INSERT OR REPLACE INTO deferred_external_imports (id, run_id, package_id, package_name, file_path, source_module, source_package_name, source_subpath, local_name, imported_name, import_type, import_kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        data.id,
-        data.run_id,
-        data.package_id,
-        data.package_name,
-        data.file_path,
-        data.source_module,
-        data.source_package_name,
-        data.source_subpath || null,
-        data.local_name,
-        data.imported_name,
-        data.import_type,
-        data.import_kind,
-      );
+    this.insertDeferredExternalImportStmt.run(
+      data.id,
+      data.run_id,
+      data.package_id,
+      data.package_name,
+      data.file_path,
+      data.source_module,
+      data.source_package_name,
+      data.source_subpath || null,
+      data.local_name,
+      data.imported_name,
+      data.import_type,
+      data.import_kind,
+    );
   }
 
   public insertPackageRelation(data: {
@@ -551,20 +568,16 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     target_symbol?: string | undefined;
     run_id: string;
   }) {
-    this.db
-      .prepare(
-        "INSERT OR REPLACE INTO package_relations (from_package_id, to_package_id, relation_kind, source_file_path, target_file_path, source_symbol, target_symbol, run_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        data.from_package_id,
-        data.to_package_id,
-        data.relation_kind,
-        data.source_file_path || null,
-        data.target_file_path || null,
-        data.source_symbol || null,
-        data.target_symbol || null,
-        data.run_id,
-      );
+    this.insertPackageRelationStmt.run(
+      data.from_package_id,
+      data.to_package_id,
+      data.relation_kind,
+      data.source_file_path || null,
+      data.target_file_path || null,
+      data.source_symbol || null,
+      data.target_symbol || null,
+      data.run_id,
+    );
   }
 
   public insertCrossPackageResolveError(data: {
@@ -579,22 +592,18 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     loc_line?: number | undefined;
     loc_column?: number | undefined;
   }) {
-    this.db
-      .prepare(
-        "INSERT INTO cross_package_resolve_errors (id, run_id, from_package_id, file_path, source_name, source_module, relation_kind, message, loc_line, loc_column, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      )
-      .run(
-        data.id,
-        data.run_id,
-        data.from_package_id,
-        data.file_path,
-        data.source_name || null,
-        data.source_module || null,
-        data.relation_kind,
-        data.message,
-        data.loc_line || null,
-        data.loc_column || null,
-        new Date().toISOString(),
-      );
+    this.insertCrossPackageResolveErrorStmt.run(
+      data.id,
+      data.run_id,
+      data.from_package_id,
+      data.file_path,
+      data.source_name || null,
+      data.source_module || null,
+      data.relation_kind,
+      data.message,
+      data.loc_line || null,
+      data.loc_column || null,
+      new Date().toISOString(),
+    );
   }
 }

@@ -1998,6 +1998,15 @@ export class CentralMaster {
         0,
       );
 
+      // The deferred pass writes thousands of rows per run; batching them
+      // into one transaction keeps each warm run off per-row WAL commits.
+      const pendingPackageRelations: Parameters<
+        WorkspaceSqliteDB["insertPackageRelation"]
+      >[0][] = [];
+      const pendingResolveErrors: Parameters<
+        WorkspaceSqliteDB["insertCrossPackageResolveError"]
+      >[0][] = [];
+
       for (const summary of summaries) {
         for (const externalImport of summary.workspaceHandoff.externalImports) {
           let targetPackageName = getPackageNameFromModule(
@@ -2052,7 +2061,7 @@ export class CentralMaster {
           }
           if (!targetPackage) {
             const message = `Failed to resolve workspace package import ${externalImport.sourceModule}`;
-            workspaceDb?.insertCrossPackageResolveError({
+            pendingResolveErrors.push({
               id: getCrossPackageErrorId(runId, externalImport),
               run_id: runId,
               from_package_id: summary.packageId,
@@ -2089,7 +2098,7 @@ export class CentralMaster {
             const message =
               resolution.error ||
               `Failed to resolve import ${externalImport.sourceModule}`;
-            workspaceDb?.insertCrossPackageResolveError({
+            pendingResolveErrors.push({
               id: getCrossPackageErrorId(runId, externalImport),
               run_id: runId,
               from_package_id: summary.packageId,
@@ -2116,7 +2125,7 @@ export class CentralMaster {
           }
 
           const relation = resolution.relation;
-          workspaceDb?.insertPackageRelation({
+          pendingPackageRelations.push({
             from_package_id: relation.fromPackageId,
             to_package_id: relation.toPackageId,
             relation_kind: relation.relationKind,
@@ -2179,6 +2188,17 @@ export class CentralMaster {
             });
           }
         }
+      }
+
+      if (workspaceDb && (pendingPackageRelations.length > 0 || pendingResolveErrors.length > 0)) {
+        workspaceDb.transaction(() => {
+          for (const row of pendingPackageRelations) {
+            workspaceDb.insertPackageRelation(row);
+          }
+          for (const row of pendingResolveErrors) {
+            workspaceDb.insertCrossPackageResolveError(row);
+          }
+        });
       }
 
       for (const summary of summaries) {
