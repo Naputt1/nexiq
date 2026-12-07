@@ -433,9 +433,30 @@ impl<'a> Collector<'a> {
         }
     }
 
+    fn class_state_by_loc(&self, loc: LocFact, name: &str) -> Option<String> {
+        for (index, candidate) in self.arena.candidates.iter().enumerate() {
+            if candidate.kind != "class" && candidate.type_ != "class" {
+                continue;
+            }
+            let Some(span) = candidate.scope else {
+                continue;
+            };
+            if !scope_contains(&span, loc) {
+                continue;
+            }
+            if let Some(state) = self.class_assigned_state_var(index, name) {
+                return Some(state.id.clone());
+            }
+        }
+        None
+    }
+
     fn reference_id(&self, name: &str, loc: LocFact) -> Option<String> {
         let scope = self.deepest_scope(0, loc);
         if let Some(id) = self.id_by_name(scope, name) {
+            return Some(id);
+        }
+        if let Some(id) = self.class_state_by_loc(loc, name) {
             return Some(id);
         }
         if self.imports.contains_key(name) {
@@ -1050,7 +1071,7 @@ impl<'a> Collector<'a> {
         }
         let loc = self.loc(span.start);
         let mut owner = self.get_owner(node_id, span);
-        if flags.map(|flags| flags.is_type()).unwrap_or(false) {
+        if flags.map(|flags| flags.is_type()).unwrap_or(false) && matches!(name, "Props" | "State") {
             if let Some(current) = owner.as_ref() {
                 if let Some(index) = self.candidate_index(&current.id) {
                     let loc = self.arena.candidates[index].loc;
