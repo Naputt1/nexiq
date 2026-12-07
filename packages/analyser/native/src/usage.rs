@@ -662,7 +662,7 @@ impl<'a> Collector<'a> {
             loc,
             &Owner {
                 id: component_id.clone(),
-                kind: "component",
+                kind: self.arena.candidates[component].kind,
                 parent: None,
             },
             &occurrence_fields,
