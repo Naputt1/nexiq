@@ -674,6 +674,7 @@ pub(crate) fn extract_variable_model(
                 .as_ref()
                 .map(|root| root.is_dependency)
                 .unwrap_or(false);
+            let _ = dependency;
             let prefix = format!("{path}:");
             let rest = src.strip_prefix(&prefix).unwrap_or("");
             let lowercase_path = rest
@@ -681,7 +682,8 @@ pub(crate) fn extract_variable_model(
                 .next()
                 .map(|first| first.is_lowercase())
                 .unwrap_or(false);
-            if lowercase_path || dependency {
+            if lowercase_path {
+                if id == "ef8fce7cafd5fa9c" { eprintln!("DBGLOOP final {}", src); }
                 jsx_src.insert(id, src);
             }
         }
@@ -710,7 +712,7 @@ fn collect_emitted_jsx_src(vars: &[VarFact], path: &str, out: &mut HashMap<Strin
     for var in vars {
         if var.type_ == "jsx" {
             if let Some(src) = var.src_id.as_deref() {
-                let hex = src.len() == 16 && src.chars().all(|c| c.is_ascii_hexdigit());
+                let hex = !src.is_empty() && src.chars().all(|c| c.is_ascii_hexdigit());
                 let path_src = src.starts_with(&format!("{path}:"));
                 if !hex && !src.starts_with("unresolved:") {
                     out.entry(var.id.clone()).or_insert_with(|| {
