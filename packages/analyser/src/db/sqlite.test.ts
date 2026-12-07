@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { SqliteDB } from "./sqlite.ts";
 import { File as AnalyserFile } from "./fileDB.ts";
-import type {
-  ComponentFile,
-  ComponentFileImport,
-  TypeDataDeclare,
+import {
+  assertAnalysisSourceSchema,
+  type ComponentFile,
+  type ComponentFileImport,
+  type TypeDataDeclare,
 } from "@nexiq/shared";
 import path from "node:path";
 import fs from "node:fs";
@@ -33,6 +34,12 @@ describe("SqliteDB Recovery", () => {
   it("should create a new database file", () => {
     const db = new SqliteDB(dbPath);
     expect(fs.existsSync(dbPath)).toBe(true);
+    db.close();
+  });
+
+  it("should satisfy the shared analysis source schema contract", () => {
+    const db = new SqliteDB(dbPath);
+    expect(() => assertAnalysisSourceSchema(db.db)).not.toThrow();
     db.close();
   });
 
