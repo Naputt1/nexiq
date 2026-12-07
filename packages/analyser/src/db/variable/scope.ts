@@ -22,6 +22,81 @@ import {
 } from "../../analyzer/pattern.ts";
 import type { BaseFunctionVariable } from "./baseFunctionVariable.ts";
 
+interface IndexedScope<T> {
+  value: T;
+  scope: VariableScope;
+}
+
+interface ScopeIndex<T> {
+  entries: IndexedScope<T>[];
+  /**
+   * True when two spans in this index overlap (nested or identical). The
+   * sorted-start binary search is only valid for disjoint spans, so callers
+   * fall back to the original insertion-order scan in that case.
+   */
+  overlapping: boolean;
+}
+
+interface FunctionEntry {
+  variable: BaseFunctionVariable<VarKind>;
+  var: Scope;
+}
+
+function compareStart(a: VariableLoc, b: VariableLoc): number {
+  return a.line === b.line ? a.column - b.column : a.line - b.line;
+}
+
+function buildIndex<T>(items: IndexedScope<T>[]): ScopeIndex<T> {
+  // Drop spans that end before they start: they can never contain a loc, and
+  // leaving them in the sorted list would break the "ends only grow" invariant.
+  const entries = items.filter(
+    (entry) => compareStart(entry.scope.end, entry.scope.start) >= 0,
+  );
+  entries.sort((a, b) => compareStart(a.scope.start, b.scope.start));
+
+  let overlapping = false;
+  let maxEnd: VariableLoc | undefined;
+  for (const entry of entries) {
+    const { start, end } = entry.scope;
+    // With ends non-decreasing, a start at or before the previous maximum end
+    // means two spans overlap (nested or identical).
+    if (maxEnd && compareStart(start, maxEnd) <= 0) {
+      overlapping = true;
+      break;
+    }
+    maxEnd = end;
+  }
+
+  return { entries, overlapping };
+}
+
+function findEntry<T>(
+  index: ScopeIndex<T>,
+  loc: VariableLoc,
+): IndexedScope<T> | undefined {
+  const { entries } = index;
+  let low = 0;
+  let high = entries.length - 1;
+  let found = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const start = entries[mid]!.scope.start;
+    if (
+      start.line < loc.line ||
+      (start.line === loc.line && start.column <= loc.column)
+    ) {
+      found = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  if (found === -1) return undefined;
+  const entry = entries[found]!;
+  return Scope.isLocInScope(loc, entry.scope) ? entry : undefined;
+}
+
 export class Scope {
   private variables = new Map<string, Variable>();
   private childScopes: Scope[] = [];
@@ -29,6 +104,9 @@ export class Scope {
   private nameToId = new Map<string, string>();
   private nameToPath = new Map<string, string[]>();
   private prevIds = new Map<string, string>();
+
+  private childScopeIndex: ScopeIndex<Scope> | undefined;
+  private functionIndex: ScopeIndex<FunctionEntry> | undefined;
 
   type = "scope";
 
@@ -49,27 +127,46 @@ export class Scope {
   }
 
   public findDeepestScope(loc: VariableLoc): Scope {
-    for (const childScope of this.childScopes) {
-      if (childScope.loc && Scope.isLocInScope(loc, childScope.loc)) {
-        return childScope.findDeepestScope(loc);
-      }
-    }
-
-    for (const v of this.variables.values()) {
-      if (isBaseFunctionVariable(v) || isClassVariable(v)) {
-        if (v.scope && Scope.isLocInScope(loc, v.scope)) {
-          return v.var.findDeepestScope(loc);
+    const childIndex = this.getChildScopeIndex();
+    if (!childIndex.overlapping) {
+      const child = findEntry(childIndex, loc);
+      if (child) return child.value.findDeepestScope(loc);
+    } else {
+      for (const childScope of this.childScopes) {
+        if (childScope.loc && Scope.isLocInScope(loc, childScope.loc)) {
+          return childScope.findDeepestScope(loc);
         }
       }
     }
+
+    const functionIndex = this.getFunctionIndex();
+    if (!functionIndex.overlapping) {
+      const entry = findEntry(functionIndex, loc);
+      if (entry) return entry.value.var.findDeepestScope(loc);
+    } else {
+      for (const v of this.variables.values()) {
+        if (isBaseFunctionVariable(v) || isClassVariable(v)) {
+          if (v.scope && Scope.isLocInScope(loc, v.scope)) {
+            return v.var.findDeepestScope(loc);
+          }
+        }
+      }
+    }
+
     return this;
   }
 
   public findDeepestVariable(
     loc: VariableLoc,
   ): BaseFunctionVariable<VarKind> | undefined {
-    let deepest: BaseFunctionVariable<VarKind> | undefined;
+    const functionIndex = this.getFunctionIndex();
+    if (!functionIndex.overlapping) {
+      const entry = findEntry(functionIndex, loc);
+      if (!entry) return undefined;
+      return entry.value.var.findDeepestVariable(loc) ?? entry.value.variable;
+    }
 
+    let deepest: BaseFunctionVariable<VarKind> | undefined;
     for (const v of this.variables.values()) {
       if (isBaseFunctionVariable(v)) {
         if (v.scope && Scope.isLocInScope(loc, v.scope)) {
@@ -92,6 +189,31 @@ export class Scope {
     return deepest;
   }
 
+  private getChildScopeIndex(): ScopeIndex<Scope> {
+    if (!this.childScopeIndex) {
+      const items: IndexedScope<Scope>[] = [];
+      for (const scope of this.childScopes) {
+        if (scope.loc) items.push({ value: scope, scope: scope.loc });
+      }
+      this.childScopeIndex = buildIndex(items);
+    }
+    return this.childScopeIndex;
+  }
+
+  private getFunctionIndex(): ScopeIndex<FunctionEntry> {
+    if (!this.functionIndex) {
+      const items: IndexedScope<FunctionEntry>[] = [];
+      for (const v of this.variables.values()) {
+        if (!(isBaseFunctionVariable(v) || isClassVariable(v))) continue;
+        if (!v.scope) continue;
+        const variable = v as BaseFunctionVariable<VarKind>;
+        items.push({ value: { variable, var: variable.var }, scope: v.scope });
+      }
+      this.functionIndex = buildIndex(items);
+    }
+    return this.functionIndex;
+  }
+
   public initPrevIds(vars: Record<string, ComponentFileVar>) {
     for (const v of Object.values(vars || {})) {
       if (v.name && v.id) {
@@ -106,6 +228,7 @@ export class Scope {
   }
 
   public add(v: Variable) {
+    const previous = this.variables.get(v.id);
     this.variables.set(v.id, v);
     const nameKey = getVariableNameKey(v.name);
     this.nameToVariable.set(nameKey, v);
@@ -128,10 +251,16 @@ export class Scope {
       v.parent = this.owner;
     }
     if (isBaseFunctionVariable(v) || isClassVariable(v)) {
+      this.functionIndex = undefined;
       if (v.var) {
         v.var.parent = this;
         v.var.owner = v;
       }
+    } else if (
+      previous &&
+      (isBaseFunctionVariable(previous) || isClassVariable(previous))
+    ) {
+      this.functionIndex = undefined;
     }
   }
 
@@ -144,6 +273,7 @@ export class Scope {
     }
 
     this.childScopes.push(scope);
+    this.childScopeIndex = undefined;
     this.childScopes.sort((a, b) => {
       const aStart = a.loc?.start.line ?? 0;
       const bStart = b.loc?.start.line ?? 0;
@@ -210,6 +340,9 @@ export class Scope {
       if (!this.variables.has(id)) {
         this.variables.set(id, v);
         v.parent = this;
+        if (isBaseFunctionVariable(v) || isClassVariable(v)) {
+          this.functionIndex = undefined;
+        }
       } else {
         const existing = this.variables.get(id)!;
         existing.merge(v as Parameters<typeof existing.merge>[0]);
