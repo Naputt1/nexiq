@@ -573,7 +573,7 @@ export class BackendServer {
         },
         {
           name: "find_unused_exports",
-          description: "Find LIKELY-unused exports as cleanup candidates. Conservative and candidate-based: an export is listed only when the graph has no usage reference, no render edge, and no incoming relation. Barrel members are medium confidence, default exports are low, and entry-file defaults, test files, framework route/page defaults, and exclude globs are skipped. This is never a final verdict — dynamic import() targets and aliased default imports are not modelled, so cross-check every candidate with grep_search before deleting. Returns completeness:'partial' with partialReason.",
+          description: "Find LIKELY-unused exports as cleanup candidates. Conservative and candidate-based: an export is listed only when the graph has no usage reference, no render edge, and no incoming relation. Barrel members are medium confidence, default exports are low, and entry-file defaults, test files, framework route/page defaults, and exclude globs are skipped. Each candidate carries evidence: its declaration site, how many incoming relations were examined, and similar used names when a near-miss exists. This is never a final verdict — dynamic import() targets and aliased default imports are not modelled — but a 'high' candidate with a declaration site, zero incoming usages and no similarNames may be reported directly; verify medium and low candidates with grep_search before deleting. Returns completeness:'partial' with partialReason.",
           outputSchema: {
             type: "object",
             properties: {

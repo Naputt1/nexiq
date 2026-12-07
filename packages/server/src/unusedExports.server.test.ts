@@ -74,6 +74,20 @@ describe("find_unused_exports MCP tool", () => {
           packageName: "app",
           confidence: "high" as const,
           reason: "No incoming graph relations or usage references for this export.",
+          evidence: {
+            declarationSite: {
+              file: "/src/orphan.ts",
+              line: 3,
+              column: 0,
+              kind: "function",
+              name: "Orphan",
+            },
+            usagesSearched: {
+              scope: "app",
+              relationsChecked: 0,
+              filesSearched: 1,
+            },
+          },
         },
       ],
       total: 1,

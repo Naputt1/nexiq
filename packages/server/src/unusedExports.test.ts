@@ -179,7 +179,23 @@ describe("findUnusedExportCandidates", () => {
       line: 7,
       packageName: "app",
       confidence: "high",
+      evidence: {
+        declarationSite: {
+          file: "/src/unused.ts",
+          line: 7,
+          column: 0,
+          kind: "component",
+          name: "UnusedThing",
+        },
+        usagesSearched: {
+          scope: "app",
+          relationsChecked: 0,
+          filesSearched: 1,
+        },
+      },
     });
+    expect(result.candidates[0]!.evidence.similarNames).toBeUndefined();
+    expect(result.partialReason).toContain("Answer directly");
   });
 
   it("suppresses exports of a dynamically imported file", () => {
@@ -659,6 +675,9 @@ describe("findUnusedExportCandidates", () => {
       "FromUi",
     ]);
     expect(scoped.candidates[0]!.packageName).toBe("ui");
+    expect(scoped.candidates[0]!.evidence.usagesSearched.scope).toBe(
+      "workspace",
+    );
 
     const missing = findUnusedExportCandidates([app, ui], {
       packageName: "missing",
@@ -711,6 +730,10 @@ describe("findUnusedExportCandidates", () => {
     expect(control.candidates.map((candidate) => candidate.exportName)).toEqual([
       "WebSocketMessage",
     ]);
+    expect(control.candidates[0]!.evidence.usagesSearched).toMatchObject({
+      scope: "@acme/client",
+      filesSearched: 1,
+    });
   });
 
   it("maps the 0/-1 line sentinel to null and marks default exports low", () => {
@@ -727,5 +750,132 @@ describe("findUnusedExportCandidates", () => {
       line: null,
       confidence: "low",
     });
+    expect(result.candidates[0]!.evidence.declarationSite).toMatchObject({
+      file: "/src/orphan.tsx",
+      line: null,
+      name: "Orphan",
+    });
+  });
+
+  it("reports the declaration site and counts incoming relation rows", () => {
+    const entityId = "ent:/src/orphan.ts:Orphan";
+    const result = run({
+      files: [
+        {
+          path: "/src/orphan.ts",
+          exports: [{ name: "Orphan", kind: "function", line: 12, column: 2 }],
+        },
+      ],
+      relations: [
+        {
+          filePath: "/src/orphan.ts",
+          from: "ent:child-a",
+          to: entityId,
+          kind: "parent-child",
+        },
+        {
+          filePath: "/src/orphan.ts",
+          from: "ent:child-b",
+          to: entityId,
+          kind: "parent-child",
+        },
+      ],
+    });
+
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]!.confidence).toBe("high");
+    expect(result.candidates[0]!.evidence).toEqual({
+      declarationSite: {
+        file: "/src/orphan.ts",
+        line: 12,
+        column: 2,
+        kind: "function",
+        name: "Orphan",
+      },
+      usagesSearched: {
+        scope: "app",
+        relationsChecked: 2,
+        filesSearched: 1,
+      },
+    });
+  });
+
+  it("lists a used name that extends the unused export name", () => {
+    const result = run({
+      files: [
+        {
+          path: "/src/names.ts",
+          exports: [{ name: "Foo" }, { name: "FooBar" }],
+        },
+      ],
+      relations: [
+        {
+          filePath: "/src/consumer.ts",
+          from: "caller",
+          to: "symbol:import:/src/consumer.ts:FooBar",
+          kind: "usage-call",
+          data: { displayLabel: "FooBar" },
+        },
+      ],
+    });
+
+    expect(result.candidates.map((candidate) => candidate.exportName)).toEqual([
+      "Foo",
+    ]);
+    expect(result.candidates[0]!.evidence.similarNames).toEqual(["FooBar"]);
+  });
+
+  it("lists a used name that the export extends", () => {
+    const result = run({
+      files: [
+        { path: "/src/names.ts", exports: [{ name: "FooBar" }] },
+      ],
+      relations: [
+        {
+          filePath: "/src/consumer.ts",
+          from: "caller",
+          to: "symbol:import:/src/consumer.ts:Foo",
+          kind: "usage-call",
+          data: { displayLabel: "Foo" },
+        },
+      ],
+    });
+
+    expect(result.candidates.map((candidate) => candidate.exportName)).toEqual([
+      "FooBar",
+    ]);
+    expect(result.candidates[0]!.evidence.similarNames).toEqual(["Foo"]);
+  });
+
+  it("lists a used typo variant but not a distant name", () => {
+    const result = run({
+      files: [{ path: "/src/load.ts", exports: [{ name: "loadData" }] }],
+      relations: [
+        {
+          filePath: "/src/consumer.ts",
+          from: "caller",
+          to: "symbol:import:/src/consumer.ts:loadDta",
+          kind: "usage-call",
+          data: { displayLabel: "loadDta" },
+        },
+        {
+          filePath: "/src/consumer.ts",
+          from: "caller",
+          to: "symbol:import:/src/consumer.ts:wxyzabcd",
+          kind: "usage-call",
+          data: { displayLabel: "wxyzabcd" },
+        },
+        {
+          filePath: "/src/consumer.ts",
+          from: "caller",
+          to: "symbol:import:/src/consumer.ts:qrstuvwx",
+          kind: "usage-call",
+          data: { displayLabel: "qrstuvwx" },
+        },
+      ],
+    });
+
+    expect(result.candidates).toHaveLength(1);
+    expect(result.candidates[0]!.evidence.similarNames).toEqual(["loadDta"]);
   });
 });
