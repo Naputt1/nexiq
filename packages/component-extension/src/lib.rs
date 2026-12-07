@@ -234,6 +234,33 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         conn.execute("ATTACH DATABASE ?1 AS source", params![cache_db_path])
             .map_err(|e| Error::from_reason(format!("Failed to attach cache database: {}", e)))?;
 
+        // Lazy skeleton or package expansion: emit combos straight from the
+        // attached source. This must run before data tables are created and the
+        // source is copied into main; that copy is the expensive part.
+        if context.lazy.unwrap_or(false) {
+            let expanded: HashSet<String> = context
+                .expanded_ids
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            let has_scope_expansion = expanded
+                .iter()
+                .any(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"));
+            if !has_scope_expansion {
+                rust_core::init_output_tables(&conn)
+                    .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
+                conn.execute_batch("BEGIN").map_err(|e| {
+                    Error::from_reason(format!("Failed to begin lazy transaction: {}", e))
+                })?;
+                insert_lazy_skeleton(&conn, &context, &expanded)?;
+                let result = serialize_connection(&conn)?;
+                drop(conn);
+                std::fs::remove_file(&tmp_path).ok();
+                return Ok(result);
+            }
+        }
+
         let is_monorepo = conn
             .prepare("SELECT 1 FROM source.workspace_packages")
             .is_ok();
@@ -358,29 +385,6 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // 5. Ensure output tables exist
     rust_core::init_output_tables(&conn)
         .map_err(|e| Error::from_reason(format!("Failed to create output tables: {}", e)))?;
-
-    // Lazy skeleton or package expansion: emit combos without aggregating the
-    // whole project. Scope expansion needs the full pass below.
-    if context.lazy.unwrap_or(false) && context.sqlite_buffer.is_none() {
-        let expanded: HashSet<String> = context
-            .expanded_ids
-            .clone()
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
-        let has_scope_expansion = expanded
-            .iter()
-            .any(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"));
-        if !has_scope_expansion {
-            conn.execute_batch("BEGIN")
-                .map_err(|e| Error::from_reason(format!("Failed to begin lazy transaction: {}", e)))?;
-            insert_lazy_skeleton(&conn, &context, &expanded)?;
-            let result = serialize_connection(&conn)?;
-            drop(conn);
-            std::fs::remove_file(&tmp_path).ok();
-            return Ok(result);
-        }
-    }
 
     // 6. Run logic
     // Fetch necessary data
