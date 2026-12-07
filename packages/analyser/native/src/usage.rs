@@ -911,6 +911,33 @@ impl<'a> Collector<'a> {
         for node_id in node_ids {
             match self.nodes.kind(node_id) {
                 AstKind::IdentifierReference(_) => self.handle_identifier(node_id),
+                AstKind::BindingIdentifier(binding) if self.type_binding_position(node_id) => {
+                    self.handle_type_qualified(node_id, binding.name.as_str(), binding.span);
+                }
+                AstKind::MethodDefinition(method)
+                    if method.r#type == MethodDefinitionType::TSAbstractMethodDefinition =>
+                {
+                    for parameter in &method.value.params.items {
+                        if let BindingPattern::BindingIdentifier(binding) = &parameter.pattern {
+                            self.handle_type_qualified(
+                                node_id,
+                                binding.name.as_str(),
+                                binding.span,
+                            );
+                        }
+                    }
+                }
+                AstKind::TSFunctionType(function_type) => {
+                    for parameter in &function_type.params.items {
+                        if let BindingPattern::BindingIdentifier(binding) = &parameter.pattern {
+                            self.handle_type_qualified(
+                                node_id,
+                                binding.name.as_str(),
+                                binding.span,
+                            );
+                        }
+                    }
+                }
                 AstKind::TSQualifiedName(qualified) => {
                     let right = &qualified.right;
                     self.handle_type_qualified(node_id, right.name.as_str(), right.span);
@@ -1014,6 +1041,38 @@ impl<'a> Collector<'a> {
     /// Babel visits the right-hand IdentifierName of a TSQualifiedName
     /// (`React.ReactNode`) as a referenced identifier; oxc represents it as a
     /// plain IdentifierName, so replay the plain-read path for it.
+    fn type_binding_position(&self, node_id: oxc_syntax::node::NodeId) -> bool {
+        let mut current = node_id;
+        loop {
+            current = self.nodes.parent_id(current);
+            match self.nodes.kind(current) {
+                AstKind::TSTypeAnnotation(_)
+                | AstKind::TSFunctionType(_)
+                | AstKind::TSMethodSignature(_)
+                | AstKind::TSPropertySignature(_)
+                | AstKind::TSIndexSignature(_)
+                | AstKind::TSTypeLiteral(_)
+                | AstKind::TSTypeAliasDeclaration(_)
+                | AstKind::TSInterfaceDeclaration(_)
+                | AstKind::TSMappedType(_)
+                | AstKind::TSConditionalType(_)
+                | AstKind::TSArrayType(_)
+                | AstKind::TSTypeOperator(_)
+                | AstKind::TSUnionType(_)
+                | AstKind::TSIntersectionType(_) => return true,
+                AstKind::Function(_)
+                | AstKind::ArrowFunctionExpression(_)
+                | AstKind::VariableDeclarator(_)
+                | AstKind::MethodDefinition(_)
+                | AstKind::PropertyDefinition(_)
+                | AstKind::Class(_)
+                | AstKind::CatchClause(_) => return false,
+                AstKind::Program(_) => return false,
+                _ => {}
+            }
+        }
+    }
+
     fn handle_type_qualified(
         &mut self,
         node_id: oxc_syntax::node::NodeId,
