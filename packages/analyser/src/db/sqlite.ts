@@ -189,7 +189,12 @@ export class SqliteDB extends BaseSqliteDB {
     }
     this.db.pragma("temp_store = MEMORY");
     this.db.pragma("mmap_size = 0");
-    this.db.pragma("cache_size = -64000");
+    // A cold package DB holds ~356MB of b-trees for the 3,931-file fixture, so
+    // a 64MB page cache made every bulk insert spill to disk. Writable
+    // connections use a 256MB cache; readonly connections keep the smaller
+    // warm-read cache (their reads are sequential blob lookups, not b-tree
+    // churn).
+    this.db.pragma(`cache_size = ${options.readonly ? -64000 : -262144}`);
     this.initSchema();
     this.initStatements();
   }
