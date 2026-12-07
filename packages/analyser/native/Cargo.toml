@@ -1,0 +1,26 @@
+[package]
+name = "nexiq-analyser-native"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "ISC"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+oxc_allocator = "=0.158.0"
+oxc_ast = "=0.158.0"
+oxc_parser = "=0.158.0"
+oxc_semantic = "=0.158.0"
+oxc_span = "=0.158.0"
+napi = { version = "2", default-features = false, features = ["napi8"] }
+napi-derive = "2"
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
