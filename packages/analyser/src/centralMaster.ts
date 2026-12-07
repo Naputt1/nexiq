@@ -438,44 +438,40 @@ function findWorkspaceFileOwner(
   };
 }
 
-function resolveImportAgainstExports(
-  externalImport: WorkspaceExternalImport,
+type ExportMatchResult =
+  | { match: WorkspacePackageExport }
+  | { failure: "unsupportedType" | "noMatch" | "ambiguous" };
+
+/**
+ * Pure export lookup for one target package. Split from
+ * `resolveImportAgainstExports` so the expensive `matchesSubpath` scan can be
+ * memoised per (package, subpath, import type, imported name); the relation
+ * itself stays per-import because it carries the importing file's ids.
+ */
+function matchExport(
   targetExports: WorkspacePackageExport[],
   entryCandidates: string[],
-  resolvedTargetPath?: string,
-): {
-  relation?: ResolvedCrossPackageRelation;
-  error?: string;
-} {
-  // A resolved on-disk target (`@mattermost/client` -> packages/client/src)
-  // supersedes the bare-module subpath, which is empty for the package root.
-  const subpath = resolvedTargetPath ?? externalImport.sourceSubpath;
+  subpath: string | undefined,
+  importType: string,
+  importedName: string,
+): ExportMatchResult {
   const scopedExports = targetExports.filter((candidate) =>
     matchesSubpath(candidate.filePath, subpath),
   );
 
   let candidates = scopedExports;
-  if (externalImport.importType === "default") {
+  if (importType === "default") {
     candidates = candidates.filter((candidate) => candidate.isDefault);
-  } else if (
-    externalImport.importType === "named" ||
-    externalImport.importType === "type"
-  ) {
-    const importedName =
-      externalImport.importedName || externalImport.localName;
+  } else if (importType === "named" || importType === "type") {
     candidates = candidates.filter(
       (candidate) => candidate.exportName === importedName,
     );
   } else {
-    return {
-      error: `Unsupported workspace import type ${externalImport.importType}`,
-    };
+    return { failure: "unsupportedType" };
   }
 
   if (candidates.length === 0) {
-    return {
-      error: `No matching export found for ${externalImport.sourceModule}`,
-    };
+    return { failure: "noMatch" };
   }
 
   if (candidates.length > 1) {
@@ -488,29 +484,79 @@ function resolveImportAgainstExports(
   }
 
   if (candidates.length > 1) {
+    return { failure: "ambiguous" };
+  }
+
+  return { match: candidates[0]! };
+}
+
+function exportMatchError(
+  failure: "unsupportedType" | "noMatch" | "ambiguous",
+  sourceModule: string,
+  importType: string,
+): string {
+  switch (failure) {
+    case "unsupportedType":
+      return `Unsupported workspace import type ${importType}`;
+    case "noMatch":
+      return `No matching export found for ${sourceModule}`;
+    case "ambiguous":
+      return `Ambiguous export match for ${sourceModule}`;
+  }
+}
+
+function resolveImportAgainstExports(
+  externalImport: WorkspaceExternalImport,
+  targetExports: WorkspacePackageExport[],
+  entryCandidates: string[],
+  resolvedTargetPath?: string,
+): {
+  relation?: ResolvedCrossPackageRelation;
+  error?: string;
+} {
+  // A resolved on-disk target (`@mattermost/client` -> packages/client/src)
+  // supersedes the bare-module subpath, which is empty for the package root.
+  const subpath = resolvedTargetPath ?? externalImport.sourceSubpath;
+  const result = matchExport(
+    targetExports,
+    entryCandidates,
+    subpath,
+    externalImport.importType,
+    externalImport.importedName || externalImport.localName,
+  );
+  if ("failure" in result) {
     return {
-      error: `Ambiguous export match for ${externalImport.sourceModule}`,
+      error: exportMatchError(
+        result.failure,
+        externalImport.sourceModule,
+        externalImport.importType,
+      ),
     };
   }
 
-  const match = candidates[0]!;
+  const match = result.match;
+  return { relation: buildCrossPackageRelation(externalImport, match) };
+}
+
+function buildCrossPackageRelation(
+  externalImport: WorkspaceExternalImport,
+  match: WorkspacePackageExport,
+): ResolvedCrossPackageRelation {
   return {
-    relation: {
-      fromPackageId: externalImport.packageId,
-      fromPackageName: externalImport.packageName,
-      toPackageId: match.packageId,
-      toPackageName: match.packageName,
-      sourceFilePath: externalImport.filePath,
-      targetFilePath: match.filePath,
-      sourceLocalName: externalImport.localName,
-      targetExportName: match.exportName,
-      targetExportId: match.exportId,
-      sourceImportId: getImportSymbolId(
-        externalImport.filePath,
-        externalImport.localName,
-      ),
-      relationKind: "import",
-    },
+    fromPackageId: externalImport.packageId,
+    fromPackageName: externalImport.packageName,
+    toPackageId: match.packageId,
+    toPackageName: match.packageName,
+    sourceFilePath: externalImport.filePath,
+    targetFilePath: match.filePath,
+    sourceLocalName: externalImport.localName,
+    targetExportName: match.exportName,
+    targetExportId: match.exportId,
+    sourceImportId: getImportSymbolId(
+      externalImport.filePath,
+      externalImport.localName,
+    ),
+    relationKind: "import",
   };
 }
 
@@ -1988,8 +2034,7 @@ export class CentralMaster {
         string,
         Map<string, CrossPackageImportRelation>
       >();
-      const crossPackageResolveStart = performance.now();
-      const crossPackageErrorsByPackage = new Map<string, number>();
+      const crossPackageResolveStart = performance.now();      const crossPackageErrorsByPackage = new Map<string, number>();
       const canonicalImportResolutions = new Map<string, string>();
       const namespaceBindings = new Map<string, NamespaceBinding>();
       let totalCrossPackageErrors = 0;
@@ -2006,6 +2051,10 @@ export class CentralMaster {
       const pendingResolveErrors: Parameters<
         WorkspaceSqliteDB["insertCrossPackageResolveError"]
       >[0][] = [];
+      // Cross-package imports repeat the same (package, subpath, import type,
+      // imported name) lookup thousands of times; the expensive subpath scan
+      // is pure, so memoise it. The relation itself stays per-import.
+      const exportMatchCache = new Map<string, ExportMatchResult>();
 
       const deferredLoopStart = performance.now();
       for (const summary of summaries) {
@@ -2088,17 +2137,28 @@ export class CentralMaster {
             continue;
           }
 
-          const resolution = resolveImportAgainstExports(
-            externalImport,
-            targetPackage.handoff.exports,
-            targetPackage.handoff.entryCandidates,
-            resolvedTargetPath,
-          );
+          const subpath = resolvedTargetPath ?? externalImport.sourceSubpath;
+          const importedName =
+            externalImport.importedName || externalImport.localName;
+          const matchKey = `${targetPackage.packageId}\u0000${subpath ?? ""}\u0000${externalImport.importType}\u0000${importedName}`;
+          let matchResult = exportMatchCache.get(matchKey);
+          if (!matchResult) {
+            matchResult = matchExport(
+              targetPackage.handoff.exports,
+              targetPackage.handoff.entryCandidates,
+              subpath,
+              externalImport.importType,
+              importedName,
+            );
+            exportMatchCache.set(matchKey, matchResult);
+          }
 
-          if (!resolution.relation) {
-            const message =
-              resolution.error ||
-              `Failed to resolve import ${externalImport.sourceModule}`;
+          if ("failure" in matchResult) {
+            const message = exportMatchError(
+              matchResult.failure,
+              externalImport.sourceModule,
+              externalImport.importType,
+            );
             pendingResolveErrors.push({
               id: getCrossPackageErrorId(runId, externalImport),
               run_id: runId,
@@ -2125,7 +2185,10 @@ export class CentralMaster {
             continue;
           }
 
-          const relation = resolution.relation;
+          const relation = buildCrossPackageRelation(
+            externalImport,
+            matchResult.match,
+          );
           pendingPackageRelations.push({
             from_package_id: relation.fromPackageId,
             to_package_id: relation.toPackageId,
@@ -2423,7 +2486,12 @@ export class CentralMaster {
             for (const filePath of pkg.filePaths) {
               let file: ComponentFile | undefined;
               try {
-                file = readDb.loadFileResults(filePath);
+                // Only sqlite output drops the merged documents, and the
+                // stream never reads usage relations itself; memory/file
+                // output serialises them, so only skip the backfill there.
+                file = readDb.loadFileResults(filePath, false, {
+                  relations: graphOutput !== "sqlite",
+                });
               } catch (err: unknown) {
                 console.warn(
                   `Failed to rehydrate ${filePath} from ${summary.dbPath}:`,
