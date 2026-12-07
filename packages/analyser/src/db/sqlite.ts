@@ -17,9 +17,7 @@ import type {
   ResolveErrorRow,
   DBBatch,
   DataEdge,
-  SymbolRow,
   ScopeRow,
-  VariableNamePattern,
 } from "@nexiq/shared";
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
@@ -49,6 +47,9 @@ function collectVarSkeletons(
  * are pruned when a new run begins so caches do not grow on every analysis.
  */
 const KEEP_RUNS = 2;
+
+/** Rows per multi-row INSERT OR REPLACE statement in processBatch. */
+const BATCH_INSERT_ROWS = 512;
 
 /** Match the pre-optimisation normalisation: 0 → null line, -1 → null column. */
 function normaliseRelation(rel: RelationRow): RelationRow {
@@ -216,11 +217,6 @@ export class SqliteDB extends BaseSqliteDB {
     return badPath;
   }
 
-  private insertEntityStmt!: Database.Statement;
-  private insertScopeStmt!: Database.Statement;
-  private insertSymbolStmt!: Database.Statement;
-  private insertRenderStmt!: Database.Statement;
-  private insertExportStmt!: Database.Statement;
   private insertFileStmt!: Database.Statement;
   private selectFileIdStmt!: Database.Statement;
   private deleteRelationsByScopeStmt!: Database.Statement;
@@ -231,6 +227,12 @@ export class SqliteDB extends BaseSqliteDB {
   private deleteScopesStmt!: Database.Statement;
   private insertRelationStmt!: Database.Statement;
   private upsertEdgeStmt!: Database.Statement;
+  /**
+   * Multi-row INSERT OR REPLACE statements, keyed by `table:rowCount`. Batch
+   * sizes repeat across files, so each compiled statement is reused instead
+   * of re-prepared per batch.
+   */
+  private batchInsertStmts = new Map<string, Database.Statement>();
 
   private insertFileRunStatusStmt!: Database.Statement;
   private insertFileBlobStmt!: Database.Statement;
@@ -248,32 +250,6 @@ export class SqliteDB extends BaseSqliteDB {
   private scopeRowsById?: Map<string, { parentId: string | null; entityId: string | null }>;
 
   private initStatements() {
-    this.insertEntityStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO entities 
-      (id, scope_id, kind, name, type, line, column, end_line, end_column, declaration_kind, data_json)
-      VALUES (@id, @scope_id, @kind, @name, @type, @line, @column, @end_line, @end_column, @declaration_kind, @data_json)
-    `);
-
-    this.insertScopeStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO scopes (id, file_id, parent_id, parent_ref, kind, entity_id, data_json)
-      VALUES (@id, @file_id, @parent_id, @parent_ref, @kind, @entity_id, @data_json)
-    `);
-
-    this.insertSymbolStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO symbols (id, entity_id, scope_id, name, path, is_alias, has_default, data_json)
-      VALUES (@id, @entity_id, @scope_id, @name, @path, @is_alias, @has_default, @data_json)
-    `);
-
-    this.insertRenderStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO renders (id, file_id, parent_entity_id, parent_render_id, render_index, tag, symbol_id, line, column, kind, data_json)
-      VALUES (@id, @file_id, @parent_entity_id, @parent_render_id, @render_index, @tag, @symbol_id, @line, @column, @kind, @data_json)
-    `);
-
-    this.insertExportStmt = this.db.prepare(`
-      INSERT OR REPLACE INTO exports (id, scope_id, symbol_id, entity_id, name, is_default, export_kind)
-      VALUES (@id, @scope_id, @symbol_id, @entity_id, @name, @is_default, @export_kind)
-    `);
-
     this.insertFileStmt = this.db.prepare(`
       INSERT INTO files (path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1287,84 +1263,216 @@ export class SqliteDB extends BaseSqliteDB {
       .run(packageId);
   }
 
-  private insertEntity(
-    data: Omit<EntityRow, "name"> & {
-      name: VariableNamePattern | string | null;
-    },
-  ) {
-    const nameStr = !data.name
-      ? ""
-      : typeof data.name === "string"
-        ? data.name
-        : getVariableNameKey(data.name);
-    const params = {
-      id: data.id,
-      scope_id: data.scope_id,
-      kind: data.kind,
-      name: nameStr,
-      type: data.type || null,
-      line: data.line ?? null,
-      column: data.column ?? null,
-      end_line: data.end_line ?? null,
-      end_column: data.end_column ?? null,
-      declaration_kind: data.declaration_kind || null,
-      data_json: data.data_json || null,
-    };
-
-    this.insertEntityStmt.run(params);
+  /**
+   * Multi-row INSERT OR REPLACE: one statement per chunk instead of one per
+   * row. SQLite applies the VALUES rows in order, so a duplicate primary key
+   * inside a chunk still keeps the last write, matching the per-row
+   * statements this replaces (regression-tested in sqlite-duplicate-key.test).
+   */
+  private runBatchedInsert(
+    table: string,
+    columns: readonly string[],
+    rows: readonly unknown[][],
+  ): void {
+    for (let start = 0; start < rows.length; start += BATCH_INSERT_ROWS) {
+      const chunk = rows.slice(start, start + BATCH_INSERT_ROWS);
+      const key = `${table}:${chunk.length}`;
+      let stmt = this.batchInsertStmts.get(key);
+      if (!stmt) {
+        const placeholder = `(${columns.map(() => "?").join(", ")})`;
+        stmt = this.db.prepare(
+          `INSERT OR REPLACE INTO ${table} (${columns.join(", ")}) VALUES ${Array(chunk.length).fill(placeholder).join(", ")}`,
+        );
+        this.batchInsertStmts.set(key, stmt);
+      }
+      stmt.run(chunk.flat());
+    }
   }
 
-  private insertScope(data: ScopeRow) {
-    this.insertScopeStmt.run({
-      id: data.id,
-      file_id: data.file_id,
-      parent_id: data.parent_id || null,
-      parent_ref: data.parent_ref || null,
-      kind: data.kind,
-      entity_id: data.entity_id || null,
-      data_json: data.data_json || null,
-    });
-  }
+  private processBatch(fileId: number, batch: DBBatch) {
+    if (batch.scopes.size > 0) {
+      const rows: unknown[][] = [];
+      for (const scope of batch.scopes) {
+        rows.push([
+          scope.id,
+          fileId,
+          scope.parent_id || null,
+          scope.parent_ref || null,
+          scope.kind,
+          scope.entity_id || null,
+          scope.data_json || null,
+        ]);
+      }
+      this.runBatchedInsert(
+        "scopes",
+        [
+          "id",
+          "file_id",
+          "parent_id",
+          "parent_ref",
+          "kind",
+          "entity_id",
+          "data_json",
+        ],
+        rows,
+      );
+    }
 
-  private insertSymbol(data: SymbolRow) {
-    this.insertSymbolStmt.run({
-      id: data.id,
-      entity_id: data.entity_id,
-      scope_id: data.scope_id,
-      name: data.name,
-      path: data.path || null,
-      is_alias: data.is_alias ? 1 : 0,
-      has_default: data.has_default ? 1 : 0,
-      data_json: data.data_json || null,
-    });
-  }
+    if (batch.entities.size > 0) {
+      const rows: unknown[][] = [];
+      for (const entity of batch.entities) {
+        const nameStr = !entity.name
+          ? ""
+          : typeof entity.name === "string"
+            ? entity.name
+            : getVariableNameKey(entity.name);
+        rows.push([
+          entity.id,
+          entity.scope_id,
+          entity.kind,
+          nameStr,
+          entity.type || null,
+          entity.line ?? null,
+          entity.column ?? null,
+          entity.end_line ?? null,
+          entity.end_column ?? null,
+          entity.declaration_kind || null,
+          entity.data_json ??
+            (entity.metadata ? JSON.stringify(entity.metadata) : null),
+        ]);
+      }
+      this.runBatchedInsert(
+        "entities",
+        [
+          "id",
+          "scope_id",
+          "kind",
+          "name",
+          "type",
+          "line",
+          "column",
+          "end_line",
+          "end_column",
+          "declaration_kind",
+          "data_json",
+        ],
+        rows,
+      );
+    }
 
-  private insertRender(data: RenderRow) {
-    this.insertRenderStmt.run({
-      id: data.id,
-      file_id: data.file_id,
-      parent_entity_id: data.parent_entity_id,
-      parent_render_id: data.parent_render_id || null,
-      render_index: data.render_index,
-      tag: data.tag || "unknown",
-      symbol_id: data.symbol_id || null,
-      line: data.line ?? null,
-      column: data.column ?? null,
-      kind: data.kind,
-      data_json: data.data_json || null,
-    });
-  }
+    if (batch.symbols.size > 0) {
+      const rows: unknown[][] = [];
+      for (const symbol of batch.symbols) {
+        rows.push([
+          symbol.id,
+          symbol.entity_id,
+          symbol.scope_id,
+          symbol.name,
+          symbol.path || null,
+          symbol.is_alias ? 1 : 0,
+          symbol.has_default ? 1 : 0,
+          symbol.data_json || null,
+        ]);
+      }
+      this.runBatchedInsert(
+        "symbols",
+        [
+          "id",
+          "entity_id",
+          "scope_id",
+          "name",
+          "path",
+          "is_alias",
+          "has_default",
+          "data_json",
+        ],
+        rows,
+      );
+    }
 
-  private insertExport(data: ExportRow) {
-    this.insertExportStmt.run({
-      id: data.id,
-      scope_id: data.scope_id,
-      symbol_id: data.symbol_id || null,
-      entity_id: data.entity_id || null,
-      name: data.name || null,
-      is_default: data.is_default ? 1 : 0,
-      export_kind: data.export_kind ?? null,
-    });
+    if (batch.renders.size > 0) {
+      const rows: unknown[][] = [];
+      for (const render of batch.renders) {
+        rows.push([
+          render.id,
+          fileId,
+          render.parent_entity_id,
+          render.parent_render_id || null,
+          render.render_index,
+          render.tag || "unknown",
+          render.symbol_id || null,
+          render.line ?? null,
+          render.column ?? null,
+          render.kind,
+          render.data_json || null,
+        ]);
+      }
+      this.runBatchedInsert(
+        "renders",
+        [
+          "id",
+          "file_id",
+          "parent_entity_id",
+          "parent_render_id",
+          "render_index",
+          "tag",
+          "symbol_id",
+          "line",
+          "column",
+          "kind",
+          "data_json",
+        ],
+        rows,
+      );
+    }
+
+    if (batch.exports.size > 0) {
+      const rows: unknown[][] = [];
+      for (const exp of batch.exports) {
+        rows.push([
+          exp.id,
+          exp.scope_id,
+          exp.symbol_id || null,
+          exp.entity_id || null,
+          exp.name || null,
+          exp.is_default ? 1 : 0,
+          exp.export_kind ?? null,
+        ]);
+      }
+      this.runBatchedInsert(
+        "exports",
+        [
+          "id",
+          "scope_id",
+          "symbol_id",
+          "entity_id",
+          "name",
+          "is_default",
+          "export_kind",
+        ],
+        rows,
+      );
+    }
+
+    if (batch.relations.size > 0) {
+      const rows: unknown[][] = [];
+      for (const rel of batch.relations) {
+        rows.push([
+          fileId,
+          rel.from_id,
+          rel.to_id,
+          rel.kind,
+          rel.line ?? 0,
+          rel.column ?? -1,
+          rel.data_json ?? null,
+        ]);
+      }
+      this.runBatchedInsert(
+        "relations",
+        ["file_id", "from_id", "to_id", "kind", "line", "column", "data_json"],
+        rows,
+      );
+    }
   }
 
   public deleteFile(filePath: string) {
@@ -1443,40 +1551,6 @@ export class SqliteDB extends BaseSqliteDB {
       stamps.set(row.path, { fingerprint: row.fingerprint, hash: row.hash });
     }
     return stamps;
-  }
-
-  private processBatch(fileId: number, batch: DBBatch) {
-    for (const scope of batch.scopes) {
-      this.insertScope({ ...scope, file_id: fileId });
-    }
-    for (const entity of batch.entities) {
-      this.insertEntity({
-        ...entity,
-        data_json:
-          entity.data_json ??
-          (entity.metadata ? JSON.stringify(entity.metadata) : null),
-      });
-    }
-    for (const symbol of batch.symbols) {
-      this.insertSymbol(symbol);
-    }
-    for (const render of batch.renders) {
-      this.insertRender({ ...render, file_id: fileId });
-    }
-    for (const exp of batch.exports) {
-      this.insertExport(exp);
-    }
-    for (const rel of batch.relations) {
-      this.insertRelationStmt.run(
-        fileId,
-        rel.from_id,
-        rel.to_id,
-        rel.kind,
-        rel.line ?? 0,
-        rel.column ?? -1,
-        rel.data_json ?? null,
-      );
-    }
   }
 
   public saveFileResultsForRun(
