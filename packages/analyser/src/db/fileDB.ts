@@ -164,6 +164,23 @@ export type ReExportData = {
   column: number;
 };
 
+/**
+ * Usage relations duplicate the occurrence location in three places: the
+ * `relations` row (`file_id`, `line`, `column`) and the occurrence JSON
+ * (`filePath`, `line`, `column`). Keep the canonical occurrence fields in the
+ * row and strip the copies here; `SqliteDB.loadUsageRelations` replays them in
+ * their original order for the rehydrated graph.
+ */
+function slimRelationData(data: object): object {
+  const {
+    filePath: _filePath,
+    line: _line,
+    column: _column,
+    ...rest
+  } = data as Record<string, unknown>;
+  return rest;
+}
+
 export class File {
   path: string;
   fingerPrint: string;
@@ -271,7 +288,9 @@ export class File {
         kind: rel.kind,
         line: rel.line ?? null,
         column: rel.column ?? null,
-        data_json: rel.data_json ? JSON.stringify(rel.data_json) : null,
+        data_json: rel.data_json
+          ? JSON.stringify(slimRelationData(rel.data_json))
+          : null,
       });
     }
   }

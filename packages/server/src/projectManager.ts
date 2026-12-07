@@ -2052,8 +2052,10 @@ export class ProjectManager {
     const accesses = project
       .db!.db.prepare(
         `
-      SELECT NULLIF(r.line, 0) AS line, NULLIF(r.column, -1) AS column, r.data_json
+      SELECT NULLIF(r.line, 0) AS line, NULLIF(r.column, -1) AS column, r.data_json,
+             f.path AS file
       FROM relations r
+      JOIN files f ON f.id = r.file_id
       WHERE r.kind = 'usage-read'
         AND (json_extract(r.data_json, '$.displayLabel') = ?
              OR json_extract(r.data_json, '$.displayLabel') LIKE ?)
@@ -2063,6 +2065,7 @@ export class ProjectManager {
       line: number;
       column: number;
       data_json: string | null;
+      file: string;
     }>;
 
     // Look up entity IDs matching the query symbol name for owner filtering
@@ -2082,7 +2085,7 @@ export class ProjectManager {
     for (const access of accesses) {
       if (!access.data_json) continue;
       const data = JSON.parse(access.data_json) as UsageOccurrence;
-      const file = data.filePath;
+      const file = access.file;
       if (!file) continue;
 
       const result: FieldAccessResult = {

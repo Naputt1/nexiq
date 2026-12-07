@@ -249,10 +249,7 @@ export class SqliteDB extends BaseSqliteDB {
   private loadFileBlockedVarsStmt!: Database.Statement;
   private deleteFileBlockedVarsStmt!: Database.Statement;
   private loadUsageRelationsStmt!: Database.Statement;
-  private loadEntityScopeStmt!: Database.Statement;
   private saveFileResultsTransaction!: Database.Transaction;
-  /** scope id -> (parent scope id, owning entity id). */
-  private scopeRowsById?: Map<string, { parentId: string | null; entityId: string | null }>;
 
   private initStatements() {
     this.insertFileStmt = this.db.prepare(`
@@ -337,13 +334,12 @@ export class SqliteDB extends BaseSqliteDB {
     this.loadUsageRelationsStmt = this.db.prepare(
       // Cross-package `import` rows are graph edges, not file usage: they must
       // not be rehydrated into a file's in-memory relations, or a warm run
-      // would differ from a cold one.
-      `SELECT rel.* FROM relations rel
+      // would differ from a cold one. The file path is selected for the usage
+      // occurrence rebuild (`data_json` no longer duplicates it).
+      `SELECT rel.*, f.path AS row_file_path FROM relations rel
+       JOIN files f ON f.id = rel.file_id
        WHERE rel.file_id = ? AND rel.kind != 'import'
        ORDER BY rel.rowid`,
-    );
-    this.loadEntityScopeStmt = this.db.prepare(
-      "SELECT scope_id FROM entities WHERE id = ?",
     );
     this.saveFileResultsTransaction = this.db.transaction(
       (data: FileResultWithPackage | File) => {
@@ -453,9 +449,12 @@ export class SqliteDB extends BaseSqliteDB {
     // duplicate rows. v13 adds dynamic-import relations, so cached graphs must
     // be rebuilt to persist them. v14 drops idx_relations_from: the relations
     // primary key (from_id, to_id, kind, line, column) autoindex already serves
-    // every from_id-prefix lookup. Package DBs are rebuildable caches: an older
-    // DB is dropped and the package is re-analyzed once.
-    const targetVersion = 14;
+    // every from_id-prefix lookup. v15 slims persisted bytes: entity skeletons
+    // no longer repeat row columns, usage occurrences no longer repeat
+    // file/line/column, and scope-derived parent-child rows are no longer
+    // written. Package DBs are rebuildable caches: an older DB is dropped and
+    // the package is re-analyzed once.
+    const targetVersion = 15;
 
     if (currentVersion < targetVersion) {
       // Force recreation of affected tables to apply new schema/FK changes
@@ -1008,11 +1007,12 @@ export class SqliteDB extends BaseSqliteDB {
    * canonical nesting source: a variable belongs to the scope named by
    * `entities.scope_id`, and a function/class owns `scope:block:<id>` for its
    * body. That is exactly the live tree's shape, without needing parent-child
-   * relation rows (which are emitted for relational consumers only).
+   * relation rows (v15 no longer writes them).
    */
   private buildVarTreeFromRows(
     entities: EntityRow[],
     scopes: ScopeRow[],
+    filePath: string,
     renders?: Map<string, ComponentInfoRender>,
   ): Record<string, ComponentFileVar> {
     const moduleScope = scopes.find((scope) => scope.kind === "module");
@@ -1023,7 +1023,7 @@ export class SqliteDB extends BaseSqliteDB {
     const build = (scopeId: string): Record<string, ComponentFileVar> => {
       const vars: Record<string, ComponentFileVar> = {};
       for (const e of entitiesByScope.get(scopeId) ?? []) {
-        const node = this.parseVarEntity(e, renders);
+        const node = this.parseVarEntity(e, filePath, renders);
         if ("var" in node) {
           (node as { var: Record<string, ComponentFileVar> }).var = build(
             `scope:block:${e.id}`,
@@ -1053,13 +1053,19 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   /**
-   * Durable entities store the variable's serialized getData() form with its
+   * Durable entity rows carry the variable's serialized getData() form with its
    * recursive fields emptied (`var: {}`, `children: {}`, `render: null`) plus
-   * the render ids needed to reattach them. Rows written before that format
-   * only carry class metadata, so they fall back to the column-driven shape.
+   * the render ids needed to reattach them. The base fields duplicated by the
+   * entity row (`id`, `kind`, `type`, `file`, `declarationKind`, `loc`) are
+   * stripped at write time and replayed here in their canonical order, so the
+   * rebuilt tree stays byte-identical to the live one. Rows written before that
+   * format only carry class metadata, so they fall back to the column-driven
+   * shape.
    */
   private parseVarSkeleton(
     dataJson: string,
+    entity: EntityRow,
+    filePath: string,
     renders?: Map<string, ComponentInfoRender>,
   ): ComponentFileVar {
     const parsed = JSON.parse(dataJson || "{}") as Record<string, unknown>;
@@ -1067,32 +1073,48 @@ export class SqliteDB extends BaseSqliteDB {
     const childrenIds = parsed.__childrenIds as string[] | undefined;
     delete parsed.__renderId;
     delete parsed.__childrenIds;
+
+    const node: Record<string, unknown> = {
+      id: entity.id,
+      name: parsed.name,
+      kind: entity.kind,
+      type: entity.type,
+      file: filePath,
+      hash: parsed.hash,
+    };
+    if ("parentId" in parsed) node.parentId = parsed.parentId;
+    if (entity.declaration_kind) node.declarationKind = entity.declaration_kind;
+    if ("dependencies" in parsed) node.dependencies = parsed.dependencies;
+    node.loc = { line: entity.line ?? 0, column: entity.column ?? 0 };
+    if ("scopeId" in parsed) node.scopeId = parsed.scopeId;
+    if ("isStatic" in parsed) node.isStatic = parsed.isStatic;
+    if ("memberKind" in parsed) node.memberKind = parsed.memberKind;
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!(key in node)) node[key] = value;
+    }
+
     if (childrenIds) {
       const children: Record<string, ComponentInfoRender> = {};
       for (const id of childrenIds) {
         const render = renders?.get(id);
         if (render) children[id] = render;
       }
-      parsed.children = children;
+      node.children = children;
     }
     if (renderId !== undefined) {
-      parsed.render = renderId ? (renders?.get(renderId) ?? null) : null;
+      node.render = renderId ? (renders?.get(renderId) ?? null) : null;
     }
-    return parsed as unknown as ComponentFileVar;
+    return node as unknown as ComponentFileVar;
   }
 
   private parseVarEntity(
     e: EntityRow,
+    filePath: string,
     renders?: Map<string, ComponentInfoRender>,
   ): ComponentFileVar {
     const parsed = JSON.parse(e.data_json || "{}") as Record<string, unknown>;
-    if (
-      typeof parsed.id === "string" &&
-      typeof parsed.kind === "string" &&
-      typeof parsed.type === "string" &&
-      "name" in parsed
-    ) {
-      return this.parseVarSkeleton(e.data_json || "{}", renders);
+    if (typeof parsed.hash === "string" && "name" in parsed) {
+      return this.parseVarSkeleton(e.data_json || "{}", e, filePath, renders);
     }
 
     const node: Record<string, unknown> = {
@@ -1161,62 +1183,31 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   /**
-   * True when `scopes` cannot explain `rel`: the child entity does not sit
-   * inside any scope transitively owned by the parent entity. Such rows are
-   * real, explicitly persisted relations; explainable ones are derived views
-   * of the var tree (which `File.load` rebuilds from scope rows).
-   *
-   * The check walks the child's scope ancestors in JS over one lazily loaded
-   * scope map. The previous per-file recursive CTE made SQLite full-scan
-   * `entities` for every rehydrated file (~23ms/file cold on the 3,931-file
-   * fixture, ~88s of one cold run); warm runs hid it behind the page cache.
+   * Usage occurrences are persisted without `filePath`/`line`/`column`: the
+   * row already carries all three (`file_id` joins to `files.path`) and the
+   * stripping is undone here, restoring the occurrence's original key order so
+   * the rehydrated graph stays byte-identical to the live one.
    */
-  private isScopeDerivedParentChild(rel: RelationRow): boolean {
-    if (!this.scopeRowsById) {
-      this.scopeRowsById = new Map();
-      for (const row of this.db
-        .prepare("SELECT id, parent_id, entity_id FROM scopes")
-        .iterate() as IterableIterator<{
-        id: string;
-        parent_id: string | null;
-        entity_id: string | null;
-      }>) {
-        this.scopeRowsById.set(row.id, {
-          parentId: row.parent_id,
-          entityId: row.entity_id,
-        });
-      }
-    }
-    const childScope = this.loadEntityScopeStmt.get(rel.to_id) as
-      | { scope_id: string }
-      | undefined;
-    let current = childScope?.scope_id;
-    while (current) {
-      const scope = this.scopeRowsById.get(current);
-      if (!scope) {
-        return false;
-      }
-      if (scope.entityId && scope.entityId === rel.from_id) {
-        return true;
-      }
-      current = scope.parentId ?? undefined;
-    }
-    return false;
-  }
-
   private loadUsageRelations(fileId: number): RelationRow[] {
-    // Parent-child edges are emitted as a denormalized view of the var tree:
-    // the analyser's own `file.relations` never contains them (scope nesting is
-    // rebuilt from `entities.scope_id` + `scopes.parent_id`). Only rows that the
-    // scope graph cannot explain are real, explicitly persisted relations, so
-    // skip the derived ones while restoring everything else.
-    const rows = this.loadUsageRelationsStmt.all(fileId) as RelationRow[];
-    return rows
-      .filter(
-        (rel) =>
-          rel.kind !== "parent-child" || !this.isScopeDerivedParentChild(rel),
-      )
-      .map((rel) => normaliseRelation(rel));
+    const rows = this.loadUsageRelationsStmt.all(fileId) as Array<
+      RelationRow & { row_file_path: string }
+    >;
+    return rows.map(({ row_file_path, ...rel }) => {
+      if (rel.data_json) {
+        const parsed = JSON.parse(rel.data_json) as Record<string, unknown>;
+        if (typeof parsed.usageId === "string") {
+          const { usageId, ...rest } = parsed;
+          rel.data_json = JSON.stringify({
+            usageId,
+            filePath: row_file_path,
+            line: rel.line,
+            column: rel.column,
+            ...rest,
+          });
+        }
+      }
+      return normaliseRelation(rel);
+    });
   }
 
   public getFileErrorsForRun(runId: string, filePath?: string) {
@@ -1690,7 +1681,12 @@ export class SqliteDB extends BaseSqliteDB {
             const entities = varRows?.entities ?? [];
             const scopes = varRows?.scopes ?? [];
             const renderMap = this.buildRenderMap(varRows?.renders ?? []);
-            varTree = this.buildVarTreeFromRows(entities, scopes, renderMap);
+            varTree = this.buildVarTreeFromRows(
+              entities,
+              scopes,
+              filePath,
+              renderMap,
+            );
             const rebuiltBlockScopes = this.buildBlockScopesFromRows(
               entities,
               scopes,
@@ -1756,7 +1752,12 @@ export class SqliteDB extends BaseSqliteDB {
       .all(fileId) as ExportRow[];
 
     const renderMap = this.buildRenderMap(varRows.renders);
-    const varTree = this.buildVarTreeFromRows(entities, scopes, renderMap);
+    const varTree = this.buildVarTreeFromRows(
+      entities,
+      scopes,
+      fileRow.path,
+      renderMap,
+    );
     const blockScopes = this.buildBlockScopesFromRows(entities, scopes);
 
     const result: ComponentFile = {

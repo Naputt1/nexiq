@@ -209,14 +209,10 @@ describe("analyser cache snapshots", () => {
       db2.close();
 
       // Stale per-file usage relations must be purged. Only graph edges
-      // (file_id null, no data_json) and the derived var-nesting rows written
-      // from the file's scope tree may remain.
+      // (file_id null, no data_json) may remain; v15 no longer writes the
+      // derived var-nesting rows.
       expect(
-        after.every(
-          (r) =>
-            (r.file_id === null && !r.data_json) ||
-            (r.kind === "parent-child" && !r.data_json),
-        ),
+        after.every((r) => r.file_id === null && !r.data_json),
       ).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
