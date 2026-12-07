@@ -2007,6 +2007,7 @@ export class CentralMaster {
         WorkspaceSqliteDB["insertCrossPackageResolveError"]
       >[0][] = [];
 
+      const deferredLoopStart = performance.now();
       for (const summary of summaries) {
         for (const externalImport of summary.workspaceHandoff.externalImports) {
           let targetPackageName = getPackageNameFromModule(
@@ -2189,7 +2190,12 @@ export class CentralMaster {
           }
         }
       }
+      this.onPhase?.(
+        "crossPackageDeferredLoop",
+        performance.now() - deferredLoopStart,
+      );
 
+      const workspaceRelationWriteStart = performance.now();
       if (workspaceDb && (pendingPackageRelations.length > 0 || pendingResolveErrors.length > 0)) {
         workspaceDb.transaction(() => {
           for (const row of pendingPackageRelations) {
@@ -2200,7 +2206,12 @@ export class CentralMaster {
           }
         });
       }
+      this.onPhase?.(
+        "crossPackageWorkspaceRelationWrite",
+        performance.now() - workspaceRelationWriteStart,
+      );
 
+      const packageRelationWriteStart = performance.now();
       for (const summary of summaries) {
         const binding = packageByName.get(summary.packageName);
         if (
@@ -2223,9 +2234,18 @@ export class CentralMaster {
           db.close();
         }
       }
+      this.onPhase?.(
+        "crossPackagePackageRelationWrite",
+        performance.now() - packageRelationWriteStart,
+      );
 
+      const edgeDedupeStart = performance.now();
       const existingEdgeKeys = new Set(
         merged.edges.map((edge) => edgeKey(edge)),
+      );
+      this.onPhase?.(
+        "crossPackageEdgeDedupe",
+        performance.now() - edgeDedupeStart,
       );
       // Per-package stream contribution of THIS run. Written to
       // package_run_artifacts below so the next run can replay a package
@@ -2498,6 +2518,7 @@ export class CentralMaster {
         }
       };
 
+      const streamMergeStart = performance.now();
       if (graphOutput === "memory") {
         for (const entry of mergedFileEntries()) {
           merged.files[entry.path] = entry.file;
@@ -2524,6 +2545,10 @@ export class CentralMaster {
         }
       }
       mergedFileCount += skippedFileCount;
+      this.onPhase?.(
+        "crossPackageStreamMerge",
+        performance.now() - streamMergeStart,
+      );
 
       // Persist the next run's skip inputs. Only sqlite output can reuse
       // them (memory/file always rehydrate), so this table is written only
