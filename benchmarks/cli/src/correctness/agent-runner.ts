@@ -1,6 +1,11 @@
 import { get_encoding } from "tiktoken";
 import type { BenchmarkStep, LlmClient, McpRunner } from "../runner.js";
 import { normalizePath } from "./extract.js";
+import {
+  buildSystemPrompt,
+  resolveDeclaredSubProjects,
+  sanitizeToolArgs,
+} from "./steering.js";
 import type { AgentArm, ExtractorKind } from "./types.js";
 
 const encoding = get_encoding("cl100k_base");
@@ -15,36 +20,6 @@ const GREP_TOOLS = new Set([
 
 function countTokens(text: string | undefined): number {
   return text ? encoding.encode(text).length : 0;
-}
-
-function answerShape(extractor: ExtractorKind): string {
-  return extractor === "traceChain"
-    ? 'an ordered JSON array of "Component@relative/path" strings, starting at the queried component and walking up the render tree'
-    : "a JSON array of corpus-relative file paths";
-}
-
-// Graph-first steering (nexiq arm only): measured -46% tokens at equal accuracy
-// on renderer queries when the agent queries the pre-built semantic graph before
-// falling back to grep. Gate it behind --no-steer so the effect can be A/B tested.
-const GRAPH_STEERING = `
-
-TOOL STRATEGY — GRAPH FIRST:
-You have structured query tools over a pre-built React semantic graph. For questions about where a component is rendered, what renders it, where a prop comes from, what uses a symbol, or change impact: FIRST call the graph tools — get_component_hierarchy {componentName, depth} for renderer questions; trace_data_flow {componentName, fieldPath, maxDepth:5} for prop-origin questions; get_symbol_info {query, usages:true} for usage/impact questions; get_field_accesses {query, fieldPath} for prop access sites. For change-impact questions, call get_change_impact {projectPath, symbol or symbolId, maxDepth?} and read affected symbols with their distance/via; its completeness is always "partial", so treat the result as a starting set and grep for consumers it may have missed. For dead-export questions, call find_unused_exports {projectPath, includeTypes?, limit?, exclude?}: it returns candidate exports with confidence high/medium/low and is never a verdict, so confirm candidates with grep_search before reporting or deleting them. These return compact, precise answers; prefer them over grep_search/read_file.
-
-Fall back to grep_search/read_file/run_shell_command when a graph tool returns empty, an error, or an answer that looks incomplete for the question — then combine both. Do not re-verify a graph answer that already fully answers the question.`;
-
-function systemPrompt(
-  projectRoot: string,
-  extractor: ExtractorKind,
-  steer: boolean,
-): string {
-  return `You are a codebase-comprehension agent answering a structural question about a React project.
-
-The project is open at: ${projectRoot}
-Pass this exact path as the 'projectPath' argument to every tool call.${steer ? GRAPH_STEERING : ""}
-
-When you have the answer, reply with ONLY a JSON object of the form {"answer": [...]} where "answer" is ${answerShape(extractor)}.
-Return paths relative to the project root, without a leading "./". Do not add prose after the JSON. If nothing matches, return {"answer": []} as soon as the first tool or grep pass shows there is nothing to find — do not keep searching to fill a quota.`;
 }
 
 export interface AgentRunResult {
@@ -151,13 +126,15 @@ export async function runAgent(options: {
       ? tools
       : tools.filter((tool) => GREP_TOOLS.has(tool.name));
 
+  const declaredSubProjects = resolveDeclaredSubProjects(options.projectRoot);
   const system: BenchmarkStep = {
     role: "system",
-    content: systemPrompt(
-      options.projectRoot,
-      options.extractor,
-      steer && options.arm === "nexiq",
-    ),
+    content: buildSystemPrompt({
+      projectRoot: options.projectRoot,
+      extractor: options.extractor,
+      steer: steer && options.arm === "nexiq",
+      declaredSubProjects,
+    }),
     tokens: 0,
   };
   system.tokens = countTokens(system.content);
@@ -224,7 +201,10 @@ export async function runAgent(options: {
 
     for (const call of response.toolCalls) {
       toolCalls += 1;
-      const args = { ...(call.arguments as Record<string, unknown>) };
+      const args = sanitizeToolArgs(
+        { ...(call.arguments as Record<string, unknown>) },
+        declaredSubProjects,
+      );
       if (
         call.name.startsWith("get_") ||
         call.name.startsWith("list_") ||

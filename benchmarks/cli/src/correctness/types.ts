@@ -131,6 +131,8 @@ export interface AggregateScore {
   silentMissRate: number;
   /** Macro-F1 over non-direct queries (re-export / hoc / alias / context). */
   hardMacroF1: number;
+  /** Number of non-direct queries the hard macro-F1 was computed over; 0 means the hard gate is not meaningful for the selected subset. */
+  hardCount: number;
 }
 
 export interface GateResult {

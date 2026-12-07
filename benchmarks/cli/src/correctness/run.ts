@@ -329,12 +329,14 @@ async function main(): Promise<void> {
 
   const gates: GateResult[] = [];
   if (runTool) {
-    gates.push({
-      name: "tool hard macro-F1",
-      value: toolAggregate.hardMacroF1,
-      threshold: truth.passBar.toolMacroF1,
-      pass: toolAggregate.hardMacroF1 >= truth.passBar.toolMacroF1,
-    });
+    if (toolAggregate.hardCount > 0) {
+      gates.push({
+        name: "tool hard macro-F1",
+        value: toolAggregate.hardMacroF1,
+        threshold: truth.passBar.toolMacroF1,
+        pass: toolAggregate.hardMacroF1 >= truth.passBar.toolMacroF1,
+      });
+    }
     gates.push({
       name: "tool silent-miss rate",
       value: toolAggregate.silentMissRate,
