@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   ProjectManager,
+  readAnalysisTimeoutMs,
   type ComponentHierarchyNode,
   type ProjectInfo,
 } from "./projectManager.js";
@@ -431,6 +432,163 @@ describe("ProjectManager", () => {
       const graph = await runWorker("/test/noop-memory", {});
 
       expect(graph).toEqual({});
+    });
+  });
+
+  describe("readAnalysisTimeoutMs (NEXIQ_ANALYSIS_TIMEOUT_S)", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("defaults to 600s when unset", () => {
+      const previous = process.env.NEXIQ_ANALYSIS_TIMEOUT_S;
+      delete process.env.NEXIQ_ANALYSIS_TIMEOUT_S;
+      try {
+        expect(readAnalysisTimeoutMs()).toBe(600_000);
+      } finally {
+        if (previous === undefined) {
+          delete process.env.NEXIQ_ANALYSIS_TIMEOUT_S;
+        } else {
+          process.env.NEXIQ_ANALYSIS_TIMEOUT_S = previous;
+        }
+      }
+    });
+
+    it("defaults to 600s when empty", () => {
+      vi.stubEnv("NEXIQ_ANALYSIS_TIMEOUT_S", "");
+      expect(readAnalysisTimeoutMs()).toBe(600_000);
+    });
+
+    it("reads positive whole seconds", () => {
+      vi.stubEnv("NEXIQ_ANALYSIS_TIMEOUT_S", "900");
+      expect(readAnalysisTimeoutMs()).toBe(900_000);
+    });
+
+    it("treats 0 as disabled", () => {
+      vi.stubEnv("NEXIQ_ANALYSIS_TIMEOUT_S", "0");
+      expect(readAnalysisTimeoutMs()).toBe(0);
+    });
+
+    it.each(["abc", "-1", "1.5", "Infinity", "NaN"])(
+      "falls back to 600s for %s",
+      (value) => {
+        vi.stubEnv("NEXIQ_ANALYSIS_TIMEOUT_S", value);
+        expect(readAnalysisTimeoutMs()).toBe(600_000);
+      },
+    );
+  });
+
+  describe("analysis worker timeout diagnostics (issue #156)", () => {
+    type WorkerHost = {
+      runAnalysisWorker(
+        srcDir: string,
+        options: { cacheFile?: string; sqlitePath?: string },
+      ): Promise<JsonData>;
+    };
+
+    const runWorker = (
+      srcDir: string,
+      options: { cacheFile?: string; sqlitePath?: string },
+    ) =>
+      (projectManager as unknown as WorkerHost).runAnalysisWorker(
+        srcDir,
+        options,
+      );
+
+    /** A fake worker that never exits on its own, as a hung merge would. */
+    function mockHangingWorker() {
+      const child = new EventEmitter() as EventEmitter & {
+        stdin: {
+          write: ReturnType<typeof vi.fn>;
+          end: ReturnType<typeof vi.fn>;
+        };
+        stderr: EventEmitter & { setEncoding: ReturnType<typeof vi.fn> };
+        kill: ReturnType<typeof vi.fn>;
+      };
+      child.stdin = { write: vi.fn(), end: vi.fn() };
+      const stderr = new EventEmitter() as EventEmitter & {
+        setEncoding: ReturnType<typeof vi.fn>;
+      };
+      stderr.setEncoding = vi.fn();
+      child.stderr = stderr;
+      child.kill = vi.fn();
+      vi.mocked(fork).mockImplementation((() => child) as unknown as typeof fork);
+      return child;
+    }
+
+    const timeoutRejection = (promise: Promise<JsonData>) =>
+      promise.then(
+        () => undefined,
+        (e: unknown) => e as Error,
+      );
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    });
+
+    it("rejects with elapsed time, limit, root and the stderr tail", async () => {
+      vi.useFakeTimers();
+      vi.stubEnv("NEXIQ_ANALYSIS_TIMEOUT_S", "1");
+      const child = mockHangingWorker();
+
+      const rejection = timeoutRejection(
+        runWorker("/test/timeout-root", {
+          sqlitePath: "/test/cache/timeout.sqlite",
+        }),
+      );
+      child.stderr.emit("data", "workspace merge: merging package graphs…");
+      await vi.advanceTimersByTimeAsync(1000);
+      const error = await rejection;
+
+      expect(child.kill).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(Error);
+      expect(error?.message).toContain("Analysis timed out after 1.0s");
+      expect(error?.message).toContain("(limit 1s)");
+      expect(error?.message).toContain("/test/timeout-root");
+      expect(error?.message).toContain(
+        "workspace merge: merging package graphs…",
+      );
+    });
+
+    it("says so when the worker printed no stderr", async () => {
+      vi.useFakeTimers();
+      vi.stubEnv("NEXIQ_ANALYSIS_TIMEOUT_S", "1");
+      mockHangingWorker();
+
+      const rejection = timeoutRejection(
+        runWorker("/test/timeout-silent", {
+          sqlitePath: "/test/cache/timeout-silent.sqlite",
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(1000);
+      const error = await rejection;
+
+      expect(error?.message).toContain("(no stderr output)");
+    });
+
+    it("keeps waiting when the timeout is 0", async () => {
+      vi.useFakeTimers();
+      vi.stubEnv("NEXIQ_ANALYSIS_TIMEOUT_S", "0");
+      const child = mockHangingWorker();
+      vi.mocked(fs.statSync).mockReturnValue({
+        mtimeMs: Date.now() + 60_000,
+      } as unknown as fs.Stats);
+
+      const promise = runWorker("/test/no-timeout", {
+        sqlitePath: "/test/cache/no-timeout.sqlite",
+      });
+      let settled = false;
+      void promise
+        .finally(() => {
+          settled = true;
+        })
+        .catch(() => {});
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      expect(settled).toBe(false);
+
+      child.emit("exit", 0);
+      await expect(promise).resolves.toEqual({});
     });
   });
 

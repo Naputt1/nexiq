@@ -280,6 +280,20 @@ async function withPhaseAsync<T>(
   return result;
 }
 
+/**
+ * Post-package workspace progress. The server forks the analysis and captures
+ * this worker's stderr, so these lines make a slow merge attributable (and
+ * appear in the tail of a timeout error) instead of silent (issue #156).
+ */
+function logWorkspaceProgress(message: string): void {
+  process.stderr.write(`workspace merge: ${message}\n`);
+}
+
+/** Elapsed wall time since `startMs`, in seconds with one decimal. */
+function secondsSince(startMs: number): string {
+  return ((performance.now() - startMs) / 1000).toFixed(1);
+}
+
 async function runWithConcurrency<T>(
   items: T[],
   concurrency: number,
@@ -1386,6 +1400,7 @@ export class CentralMaster {
   }
 
   public async analyzeWorkspace(): Promise<AnalyzeProjectResult> {
+    const workspaceStartMs = performance.now();
     const rootDir = resolvePath(this.srcDir).replace(/[/\\]$/, "");
     const discoveredPackages = (
       await withPhaseAsync(this.onPhase, "discoverPackages", async () =>
@@ -1899,6 +1914,12 @@ export class CentralMaster {
           }
         });
       });
+
+      logWorkspaceProgress(
+        `${summaries.length} packages analysed in ${secondsSince(
+          workspaceStartMs,
+        )}s; merging package graphs…`,
+      );
 
       // Package-local edges and resolve tasks: pushed in summaries order so
       // the merged arrays keep the same relative order as the pre-restructure
@@ -2628,6 +2649,9 @@ export class CentralMaster {
         "crossPackageStreamMerge",
         performance.now() - streamMergeStart,
       );
+      logWorkspaceProgress(
+        `cross-package resolution done in ${secondsSince(workspaceStartMs)}s`,
+      );
 
       // Persist the next run's skip inputs. Only sqlite output can reuse
       // them (memory/file always rehydrate), so this table is written only
@@ -2672,6 +2696,10 @@ export class CentralMaster {
           }
         });
       }
+
+      logWorkspaceProgress(
+        `finishing run… (${secondsSince(workspaceStartMs)}s elapsed)`,
+      );
 
       withPhase(this.onPhase, "workspaceSummaryStatus", () => {
         for (const summary of summaries) {
