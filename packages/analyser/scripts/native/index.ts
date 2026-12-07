@@ -1,0 +1,158 @@
+/**
+ * Lazy loader and TypeScript surface for the optional native analyser addon.
+ *
+ * The addon (`native/nexiq-analyser-native.node`) is built from
+ * `packages/analyser/native` with `pnpm --filter @nexiq/analyser native:build`.
+ * It is NOT required at runtime: every entry point here throws a clear,
+ * actionable error when the binary is missing, and callers that care
+ * (`scripts/native/gate.ts`, the vitest suite) check `isNativeAvailable()`
+ * first. CI has no Rust toolchain and never loads it.
+ */
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+
+export const DEFAULT_ADDON_PATH = path.resolve(
+  here,
+  "../../native/nexiq-analyser-native.node",
+);
+
+export type NativeLoc = {
+  /** 1-based line. */
+  line: number;
+  /** 0-based UTF-16 column, same convention as Babel's `loc.start.column`. */
+  column: number;
+};
+
+export type NativeImportSpecifier = {
+  localName: string;
+  importedName: string | null;
+  /** `default` | `named` | `namespace` — the persisted `ComponentFileImport.type`. */
+  type: "default" | "named" | "namespace";
+  importKind: "value" | "type";
+  loc: NativeLoc;
+};
+
+export type NativeImport = {
+  /** Raw module specifier as written, not resolved. */
+  source: string;
+  importKind: "value" | "type";
+  /** True when the statement is `export ... from` rather than `import`. */
+  reExport: boolean;
+  specifiers: NativeImportSpecifier[];
+  loc: NativeLoc;
+};
+
+export type NativeExport = {
+  name: string;
+  /** `named` | `default` | `type` — the persisted `ComponentFileExport.type`. */
+  type: "named" | "default" | "type";
+  /** `value` | `type` | `component` | `function` | `class`. */
+  exportKind: "value" | "type" | "component" | "function" | "class";
+  loc: NativeLoc;
+};
+
+export type NativeStarExport = {
+  /** Raw module specifier as written, not resolved. */
+  source: string;
+  loc: NativeLoc;
+};
+
+export type NativeDeclaration = {
+  name: string;
+  /** `const` | `let` | `var` | `function` | `class`. */
+  kind: string;
+  loc: NativeLoc;
+};
+
+export type NativeFlags = {
+  hasJSX: boolean;
+  hasJSXLike: boolean;
+  hasUseLike: boolean;
+  hasClass: boolean;
+  isEntryLike: boolean;
+  mayReact: boolean;
+};
+
+export type NativeDiagnostic = {
+  message: string;
+  loc: NativeLoc;
+};
+
+export type FileFacts = {
+  path: string;
+  imports: NativeImport[];
+  exports: NativeExport[];
+  starExports: NativeStarExport[];
+  declarations: NativeDeclaration[];
+  flags: NativeFlags;
+  diagnostics: NativeDiagnostic[];
+};
+
+type Addon = {
+  extractFileFacts(source: string, path: string): FileFacts;
+};
+
+let addon: Addon | null | undefined;
+
+function addonPath(): string {
+  return process.env.NEXIQ_NATIVE_ADDON || DEFAULT_ADDON_PATH;
+}
+
+/** True when the addon binary exists; cheap, does not load it. */
+export function isNativeAvailable(): boolean {
+  return fs.existsSync(addonPath());
+}
+
+/**
+ * Load the addon once. Throws with build instructions when the binary is
+ * absent or was built for a different platform.
+ */
+export function loadNative(): Addon {
+  if (addon !== undefined) {
+    if (addon === null) throw missingAddonError();
+    return addon;
+  }
+  const target = addonPath();
+  if (!fs.existsSync(target)) {
+    addon = null;
+    throw missingAddonError();
+  }
+  const require = createRequire(import.meta.url);
+  try {
+    addon = require(target) as Addon;
+  } catch (error) {
+    addon = null;
+    throw new Error(
+      `Failed to load the native analyser addon at ${target}. Rebuild it with ` +
+        `\`pnpm --filter @nexiq/analyser native:build\`.`,
+      { cause: error },
+    );
+  }
+  return addon;
+}
+
+/** Extract facts for one file. The addon is loaded on first use. */
+export function extractFileFacts(source: string, filePath: string): FileFacts {
+  const facts = loadNative().extractFileFacts(source, filePath);
+  // napi maps `Option<String>::None` to `undefined`; the persisted analyser
+  // shape uses `null` for imports without an imported name.
+  for (const statement of facts.imports) {
+    for (const specifier of statement.specifiers) {
+      specifier.importedName ??= null;
+    }
+  }
+  return facts;
+}
+
+function missingAddonError(): Error {
+  return new Error(
+    `The native analyser addon is not built (expected ${addonPath()}). ` +
+      `Run \`pnpm --filter @nexiq/analyser native:build\` (needs Rust) or set ` +
+      `NEXIQ_NATIVE_ADDON to an existing .node file. The JS analyser does not ` +
+      `need this addon.`,
+  );
+}
