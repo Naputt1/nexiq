@@ -10,6 +10,7 @@
 mod hash;
 mod render;
 mod types;
+mod usage;
 mod vars;
 
 use napi::bindgen_prelude::*;
@@ -103,6 +104,17 @@ pub struct DiagnosticFact {
 }
 
 #[napi(object)]
+pub struct RelationFact {
+    pub from_id: String,
+    pub to_id: String,
+    pub kind: String,
+    pub line: u32,
+    pub column: u32,
+    /// `ComponentRelation.data_json` serialized as JSON.
+    pub data_json: String,
+}
+
+#[napi(object)]
 pub struct FileFacts {
     pub path: String,
     pub imports: Vec<ImportFact>,
@@ -114,6 +126,7 @@ pub struct FileFacts {
     pub vars: Vec<VarFact>,
     pub block_scopes: Vec<BlockScopeFact>,
     pub blocked_vars: Vec<BlockedVarFact>,
+    pub relations: Vec<RelationFact>,
     /// `TypeDataDeclare` records without the analyser-derived `id`/`name.id`,
     /// serialized as JSON.
     pub ts_types_json: String,
@@ -780,6 +793,7 @@ fn extract_with(
         path,
         source,
         semantic.nodes(),
+        semantic.scoping(),
         &lines,
         &extractor.imports,
         flags.has_jsx || flags.has_jsx_like,
@@ -806,6 +820,7 @@ fn extract_with(
         vars: variables.vars,
         block_scopes: variables.block_scopes,
         blocked_vars: variables.blocked_vars,
+        relations: variables.relations,
         ts_types_json,
         entry_point_json,
     })

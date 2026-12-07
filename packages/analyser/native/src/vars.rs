@@ -106,10 +106,10 @@ pub(crate) struct SpanLoc {
     pub(crate) end: LocFact,
 }
 
-struct ImportInfo {
-    source: String,
-    type_: String,
-    imported_name: Option<String>,
+pub(crate) struct ImportInfo {
+    pub(crate) source: String,
+    pub(crate) type_: String,
+    pub(crate) imported_name: Option<String>,
 }
 
 pub(crate) struct Candidate {
@@ -247,6 +247,7 @@ pub(crate) struct VariableModel {
     pub vars: Vec<VarFact>,
     pub block_scopes: Vec<BlockScopeFact>,
     pub blocked_vars: Vec<BlockedVarFact>,
+    pub relations: Vec<crate::RelationFact>,
 }
 
 /// An arena with no candidates, for expression printing that needs no variable
@@ -338,6 +339,7 @@ pub(crate) fn extract_variable_model(
     path: &str,
     source: &str,
     nodes: &AstNodes<'_>,
+    scoping: &oxc_semantic::Scoping,
     lines: &Lines<'_>,
     imports: &[crate::ImportFact],
     scan_react: bool,
@@ -637,7 +639,7 @@ pub(crate) fn extract_variable_model(
         workspace_exports_json,
         &arena,
     );
-    let extras = compute_extras(
+    let mut extras = compute_extras(
         path,
         source,
         nodes,
@@ -652,11 +654,54 @@ pub(crate) fn extract_variable_model(
     );
     render.resolve_missing_value_ids(|name, loc| state_dependency_id(&arena, &extras, name, loc));
     let vars = emit_scope_vars(&arena, &render, &extras, 0);
+    let mut jsx_src = std::collections::HashMap::new();
+    for (index, candidate) in arena.candidates.iter().enumerate() {
+        if candidate.type_ != "jsx" {
+            continue;
+        }
+        let id = arena.ids[index].clone();
+        if let Some(src) = render.jsx_src_usage(index) {
+            jsx_src.insert(id.clone(), src);
+        }
+        if let Some(tag) = render.root(index).map(|root| root.tag) {
+            if tag.contains('.') {
+                jsx_src.insert(id.clone(), crate::hash::id(&[&tag]));
+            }
+        }
+        if let Some(src) = render.jsx_src(index) {
+            let root = render.root(index);
+            let dependency = root
+                .as_ref()
+                .map(|root| root.is_dependency)
+                .unwrap_or(false);
+            let prefix = format!("{path}:");
+            let rest = src.strip_prefix(&prefix).unwrap_or("");
+            let lowercase_path = rest
+                .chars()
+                .next()
+                .map(|first| first.is_lowercase())
+                .unwrap_or(false);
+            if lowercase_path || dependency {
+                jsx_src.insert(id, src);
+            }
+        }
+    }
+    let relations = crate::usage::collect_usage(
+        path,
+        lines,
+        nodes,
+        scoping,
+        &arena,
+        &jsx_src,
+        &mut extras,
+        &import_map,
+    );
 
     VariableModel {
         vars,
         block_scopes,
         blocked_vars,
+        relations,
     }
 }
 
@@ -1360,7 +1405,8 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
     }
 
     fn catch_param(&self, pattern: &BindingPattern<'_>, out: &mut Vec<Candidate>) {
-        let Some((name_type, name)) = binding_display(self.source, self.lines, self.nodes, pattern) else {
+        let Some((name_type, name)) = binding_display(self.source, self.lines, self.nodes, pattern)
+        else {
             return;
         };
         let span = pattern.span();
@@ -1439,7 +1485,8 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         if !self.has_variable_component_name(node_id) {
             return None;
         }
-        let (name_type, name) = binding_display(self.source, self.lines, self.nodes, &declarator.id)?;
+        let (name_type, name) =
+            binding_display(self.source, self.lines, self.nodes, &declarator.id)?;
         let loc = self.loc(declarator.id.span().start);
         let argument = call
             .arguments
@@ -1596,7 +1643,9 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
         }
 
         let BindingPattern::BindingIdentifier(identifier) = &declarator.id else {
-            let Some((name_type, name)) = pattern_display(self.source, self.lines, self.nodes, &declarator.id) else {
+            let Some((name_type, name)) =
+                pattern_display(self.source, self.lines, self.nodes, &declarator.id)
+            else {
                 return None;
             };
             return Some(Candidate {
@@ -2594,7 +2643,7 @@ fn is_jsx_expression(expression: &Expression<'_>) -> bool {
     }
 }
 
-fn scope_contains(scope: &SpanLoc, loc: LocFact) -> bool {
+pub(crate) fn scope_contains(scope: &SpanLoc, loc: LocFact) -> bool {
     if loc.line < scope.start.line || loc.line > scope.end.line {
         return false;
     }
@@ -2735,8 +2784,12 @@ fn pattern_display<'a>(
     pattern: &BindingPattern<'_>,
 ) -> Option<(&'static str, String)> {
     match pattern {
-        BindingPattern::ObjectPattern(_) => Some(("object", generate_pattern(source, lines, nodes, pattern, 0))),
-        BindingPattern::ArrayPattern(_) => Some(("array", generate_pattern(source, lines, nodes, pattern, 0))),
+        BindingPattern::ObjectPattern(_) => {
+            Some(("object", generate_pattern(source, lines, nodes, pattern, 0)))
+        }
+        BindingPattern::ArrayPattern(_) => {
+            Some(("array", generate_pattern(source, lines, nodes, pattern, 0)))
+        }
         _ => None,
     }
 }
@@ -2769,7 +2822,13 @@ fn generate_pattern<'a>(
                     if let BindingPattern::AssignmentPattern(assignment) = &property.value {
                         format!(
                             "{pad}{key} = {}",
-                            generate_expression(source, lines, nodes, &assignment.right, indent + 2)
+                            generate_expression(
+                                source,
+                                lines,
+                                nodes,
+                                &assignment.right,
+                                indent + 2
+                            )
                         )
                     } else {
                         format!("{pad}{key}")
@@ -2855,7 +2914,10 @@ fn generate_pattern<'a>(
             }
             if let Some(rest) = &array.rest {
                 entries.push((
-                    format!("...{}", generate_pattern(source, lines, nodes, &rest.argument, indent)),
+                    format!(
+                        "...{}",
+                        generate_pattern(source, lines, nodes, &rest.argument, indent)
+                    ),
                     rest.span.end,
                 ));
             }
@@ -2975,7 +3037,13 @@ fn generate_expression<'a>(
                         } else {
                             parts.push(format!(
                                 "{pad}{key}: {}",
-                                generate_expression(source, lines, nodes, &property.value, indent + 2)
+                                generate_expression(
+                                    source,
+                                    lines,
+                                    nodes,
+                                    &property.value,
+                                    indent + 2
+                                )
                             ));
                         }
                     }
@@ -3129,7 +3197,9 @@ fn generate_jsx_children<'a>(
                     ));
                 }
             }
-            JSXChild::Element(element) => out.push_str(&generate_jsx_element(source, lines, nodes, element)),
+            JSXChild::Element(element) => {
+                out.push_str(&generate_jsx_element(source, lines, nodes, element))
+            }
             JSXChild::Fragment(fragment) => out.push_str(&format!(
                 "<>{}</>",
                 generate_jsx_children(source, lines, nodes, &fragment.children)
@@ -3442,7 +3512,7 @@ fn walk_expression_deps(expression: &Expression<'_>, out: &mut Vec<NameId>) {
     }
 }
 
-fn is_react_variable(candidate: &Candidate) -> bool {
+pub(crate) fn is_react_variable(candidate: &Candidate) -> bool {
     matches!(candidate.kind, "component" | "memo" | "callback")
         || (candidate.kind == "hook" && candidate.type_ == "function")
 }
@@ -3461,7 +3531,7 @@ fn parent_depth(arena: &VarArena, index: usize) -> usize {
 /// whose `scope` contains `loc`.
 /// A variable placed in a block scope (or below one) is not part of the
 /// function variable tree that `Scope.findDeepestVariable` walks.
-fn hidden_from_variable_tree(arena: &VarArena, index: usize) -> bool {
+pub(crate) fn hidden_from_variable_tree(arena: &VarArena, index: usize) -> bool {
     let mut scope = Some(arena.placement[index]);
     while let Some(current) = scope {
         if arena.scopes[current].block.is_some() {
@@ -3479,7 +3549,7 @@ fn state_owner_visible(arena: &VarArena, index: usize) -> bool {
     arena.parent[index].is_none() && !hidden_from_variable_tree(arena, index)
 }
 
-fn deepest_variable_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
+pub(crate) fn deepest_variable_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
     let mut best: Option<(usize, usize)> = None;
     for index in 0..arena.candidates.len() {
         if arena.var_scope[index].is_none() {
@@ -3506,7 +3576,7 @@ fn deepest_variable_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
 
 /// `Scope.findDeepestVariable`: the deepest function/class variable whose
 /// scope contains `loc`.
-fn base_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
+pub(crate) fn base_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
     let mut best: Option<(usize, usize)> = None;
     for index in 0..arena.candidates.len() {
         let candidate = &arena.candidates[index];
@@ -3534,7 +3604,7 @@ fn base_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
 
 /// `File.getReactFunctionFromLoc`: exact loc variable when it is function-like,
 /// else the deepest variable, then the nearest React function ancestor.
-fn react_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
+pub(crate) fn react_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
     let exact = arena
         .loc_map
         .get(&(loc.line, loc.column))
@@ -3551,7 +3621,7 @@ fn react_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
 }
 
 /// `ComponentDB.getVariableID` (name based, dotted names descend var scopes).
-fn get_variable_id(arena: &VarArena, name: &str) -> Option<String> {
+pub(crate) fn get_variable_id(arena: &VarArena, name: &str) -> Option<String> {
     let parts: Vec<&str> = name.split('.').collect();
     let mut scope = 0usize;
     let mut id: Option<String> = None;
@@ -3578,7 +3648,7 @@ fn get_variable_id(arena: &VarArena, name: &str) -> Option<String> {
     id
 }
 
-fn owner_name_id(arena: &VarArena, owner: usize, name: &str) -> Option<String> {
+pub(crate) fn owner_name_id(arena: &VarArena, owner: usize, name: &str) -> Option<String> {
     let scope = arena.var_scope[owner]?;
     arena.name_maps[scope].get(name).cloned()
 }
@@ -3960,9 +4030,7 @@ fn resolve_members_of<'a>(
         // `extractPropertiesFromType` walks intersections and aliases.
         TSType::TSIntersectionType(intersection) => {
             for member in &intersection.types {
-                resolve_members_of(
-                    source, nodes, lines, imports, arena, member, depth + 1, out,
-                );
+                resolve_members_of(source, nodes, lines, imports, arena, member, depth + 1, out);
             }
         }
         TSType::TSParenthesizedType(parenthesized) => resolve_members_of(
@@ -3982,9 +4050,7 @@ fn resolve_members_of<'a>(
             let name = identifier.name.as_str();
             for (_, node) in nodes.iter_enumerated() {
                 match node.kind() {
-                    AstKind::TSTypeAliasDeclaration(declaration)
-                        if declaration.id.name == name =>
-                    {
+                    AstKind::TSTypeAliasDeclaration(declaration) if declaration.id.name == name => {
                         resolve_members_of(
                             source,
                             nodes,
@@ -3997,9 +4063,7 @@ fn resolve_members_of<'a>(
                         );
                         return;
                     }
-                    AstKind::TSInterfaceDeclaration(declaration)
-                        if declaration.id.name == name =>
-                    {
+                    AstKind::TSInterfaceDeclaration(declaration) if declaration.id.name == name => {
                         for member in &declaration.body.body {
                             if let TSSignature::TSPropertySignature(property) = member {
                                 if let Some(value) = type_member_value(
@@ -4010,8 +4074,7 @@ fn resolve_members_of<'a>(
                             }
                         }
                         for heritage in &declaration.extends {
-                            if let TSTypeName::IdentifierReference(identifier) =
-                                &heritage.type_name
+                            if let TSTypeName::IdentifierReference(identifier) = &heritage.type_name
                             {
                                 for (_, parent) in nodes.iter_enumerated() {
                                     let AstKind::TSTypeAliasDeclaration(alias) = parent.kind()
@@ -4134,8 +4197,7 @@ fn extract_state_keys<'a>(
                             let AstKind::VariableDeclarator(declarator) = node.kind() else {
                                 continue;
                             };
-                            let BindingPattern::BindingIdentifier(binding) = &declarator.id
-                            else {
+                            let BindingPattern::BindingIdentifier(binding) = &declarator.id else {
                                 continue;
                             };
                             if binding.name != identifier.name {
@@ -4143,7 +4205,14 @@ fn extract_state_keys<'a>(
                             }
                             if let Some(init) = &declarator.init {
                                 extract_state_keys(
-                                    source, nodes, lines, imports, arena, init, depth + 1, out,
+                                    source,
+                                    nodes,
+                                    lines,
+                                    imports,
+                                    arena,
+                                    init,
+                                    depth + 1,
+                                    out,
                                 );
                             }
                             break;
@@ -4155,21 +4224,33 @@ fn extract_state_keys<'a>(
         Expression::ArrowFunctionExpression(arrow) => match &arrow.body {
             ArrowFunctionBody::FunctionBody(body) => {
                 extract_state_keys_from_body(
-                    source, nodes, lines, imports, arena, body, depth + 1, out,
+                    source,
+                    nodes,
+                    lines,
+                    imports,
+                    arena,
+                    body,
+                    depth + 1,
+                    out,
                 );
             }
             _ => {
                 if let Some(body) = arrow.body.as_expression() {
-                    extract_state_keys(
-                        source, nodes, lines, imports, arena, body, depth + 1, out,
-                    );
+                    extract_state_keys(source, nodes, lines, imports, arena, body, depth + 1, out);
                 }
             }
         },
         Expression::FunctionExpression(function) => {
             if let Some(body) = &function.body {
                 extract_state_keys_from_body(
-                    source, nodes, lines, imports, arena, body, depth + 1, out,
+                    source,
+                    nodes,
+                    lines,
+                    imports,
+                    arena,
+                    body,
+                    depth + 1,
+                    out,
                 );
             }
         }
@@ -4193,19 +4274,17 @@ fn extract_state_keys_from_body<'a>(
     let Some(argument) = &statement.argument else {
         return;
     };
-    extract_state_keys(
-        source, nodes, lines, imports, arena, argument, depth, out,
-    );
+    extract_state_keys(source, nodes, lines, imports, arena, argument, depth, out);
 }
 
 #[derive(Clone, Default)]
-struct PropUse {
-    name: String,
-    type_: String,
-    kind: String,
-    loc: Option<LocFact>,
-    default_value: Option<serde_json::Value>,
-    props: Vec<PropUse>,
+pub(crate) struct PropUse {
+    pub(crate) name: String,
+    pub(crate) type_: String,
+    pub(crate) kind: String,
+    pub(crate) loc: Option<LocFact>,
+    pub(crate) default_value: Option<serde_json::Value>,
+    pub(crate) props: Vec<PropUse>,
 }
 
 fn loc_json(loc: LocFact) -> serde_json::Value {
@@ -4257,9 +4336,7 @@ fn prop_json_hashed(component_id: &str, prop: &PropUse, hash: String) -> serde_j
 }
 
 fn prop_exists(props: &[serde_json::Value], name: &str) -> bool {
-    props
-        .iter()
-        .any(|prop| prop["name"].as_str() == Some(name))
+    props.iter().any(|prop| prop["name"].as_str() == Some(name))
 }
 
 fn prop_json(component_id: &str, prop: &PropUse) -> serde_json::Value {
@@ -4268,9 +4345,18 @@ fn prop_json(component_id: &str, prop: &PropUse) -> serde_json::Value {
         "id".to_string(),
         serde_json::Value::String(format!("{component_id}:prop:{}", prop.name)),
     );
-    object.insert("name".to_string(), serde_json::Value::String(prop.name.clone()));
-    object.insert("type".to_string(), serde_json::Value::String(prop.type_.clone()));
-    object.insert("kind".to_string(), serde_json::Value::String(prop.kind.clone()));
+    object.insert(
+        "name".to_string(),
+        serde_json::Value::String(prop.name.clone()),
+    );
+    object.insert(
+        "type".to_string(),
+        serde_json::Value::String(prop.type_.clone()),
+    );
+    object.insert(
+        "kind".to_string(),
+        serde_json::Value::String(prop.kind.clone()),
+    );
     if let Some(default) = &prop.default_value {
         object.insert("defaultValue".to_string(), default.clone());
     }
@@ -4288,7 +4374,10 @@ fn prop_json(component_id: &str, prop: &PropUse) -> serde_json::Value {
     if let Some(loc) = prop.loc {
         object.insert("loc".to_string(), loc_json(loc));
     }
-    object.insert("hash".to_string(), serde_json::Value::String(prop_hash(prop)));
+    object.insert(
+        "hash".to_string(),
+        serde_json::Value::String(prop_hash(prop)),
+    );
     serde_json::Value::Object(object)
 }
 
@@ -4311,7 +4400,9 @@ fn prop_chain(expression: &Expression<'_>) -> Option<PropChain> {
                 return None;
             };
             let mut chain = prop_chain(&member.object)?;
-            chain.segments.push(literal.value.as_str().unwrap_or_default().to_string());
+            chain
+                .segments
+                .push(literal.value.as_str().unwrap_or_default().to_string());
             Some(chain)
         }
         Expression::TSNonNullExpression(expression) => prop_chain(&expression.expression),
@@ -4380,7 +4471,10 @@ fn usage_prop_json(component_id: &str, prop: &PropUse, with_hash: bool) -> serde
         object.insert("loc".to_string(), loc_json(loc));
     }
     if with_hash {
-        object.insert("hash".to_string(), serde_json::Value::String(prop_hash(prop)));
+        object.insert(
+            "hash".to_string(),
+            serde_json::Value::String(prop_hash(prop)),
+        );
     } else {
         object.insert(
             "id".to_string(),
@@ -4421,7 +4515,12 @@ fn extract_accessed_props<'a>(
                 let value = match &property.value {
                     BindingPattern::AssignmentPattern(assignment) => {
                         default_value = crate::render::expression_data_for(
-                            source, lines, nodes, imports, arena, &assignment.right,
+                            source,
+                            lines,
+                            nodes,
+                            imports,
+                            arena,
+                            &assignment.right,
                         );
                         &assignment.left
                     }
@@ -4473,15 +4572,7 @@ fn extract_accessed_props<'a>(
             }
         }
         BindingPattern::AssignmentPattern(assignment) => {
-            extract_accessed_props(
-                source,
-                lines,
-                nodes,
-                imports,
-                arena,
-                &assignment.left,
-                out,
-            );
+            extract_accessed_props(source, lines, nodes, imports, arena, &assignment.left, out);
         }
         BindingPattern::BindingIdentifier(_) => {}
     }
@@ -4491,7 +4582,11 @@ fn qualified_name(name: &TSTypeName<'_>) -> String {
     match name {
         TSTypeName::IdentifierReference(identifier) => identifier.name.as_str().to_string(),
         TSTypeName::QualifiedName(name) => {
-            format!("{}.{}", qualified_name(&name.left), name.right.name.as_str())
+            format!(
+                "{}.{}",
+                qualified_name(&name.left),
+                name.right.name.as_str()
+            )
         }
         TSTypeName::ThisExpression(_) => "this".to_string(),
     }
@@ -4523,7 +4618,9 @@ fn fc_type_argument<'a>(annotation: &'a TSTypeAnnotation<'a>) -> Option<&'a TSTy
         return None;
     };
     let name = qualified_name(&reference.type_name);
-    if name != "FC" && name != "FunctionComponent" && name != "React.FC"
+    if name != "FC"
+        && name != "FunctionComponent"
+        && name != "React.FC"
         && name != "React.FunctionComponent"
     {
         return None;
@@ -4586,7 +4683,9 @@ fn babel_type_name(type_: &TSType<'_>) -> &'static str {
 }
 
 fn annotation_type_name(annotation: Option<&TSTypeAnnotation<'_>>) -> &'static str {
-    annotation.map_or("any", |annotation| babel_type_name(&annotation.type_annotation))
+    annotation.map_or("any", |annotation| {
+        babel_type_name(&annotation.type_annotation)
+    })
 }
 
 fn extract_pattern_props<'a>(
@@ -4617,7 +4716,12 @@ fn extract_pattern_props<'a>(
                 let value = match &property.value {
                     BindingPattern::AssignmentPattern(assignment) => {
                         default_value = crate::render::expression_data_for(
-                            source, lines, nodes, imports, arena, &assignment.right,
+                            source,
+                            lines,
+                            nodes,
+                            imports,
+                            arena,
+                            &assignment.right,
                         );
                         &assignment.left
                     }
@@ -4664,9 +4768,7 @@ fn extract_pattern_props<'a>(
         }
         BindingPattern::ArrayPattern(array) => {
             for element in array.elements.iter().flatten() {
-                extract_pattern_props(
-                    source, lines, nodes, imports, arena, element, None, out,
-                );
+                extract_pattern_props(source, lines, nodes, imports, arena, element, None, out);
             }
             if let Some(rest) = &array.rest {
                 if let BindingPattern::BindingIdentifier(identifier) = &rest.argument {
@@ -4796,7 +4898,14 @@ fn resolve_printed_members<'a>(
                     ),
                     AstKind::TSInterfaceDeclaration(declaration) => {
                         resolve_interface_printed(
-                            source, lines, nodes, imports, arena, declaration, depth + 1, out,
+                            source,
+                            lines,
+                            nodes,
+                            imports,
+                            arena,
+                            declaration,
+                            depth + 1,
+                            out,
                         );
                     }
                     _ => {}
@@ -4862,7 +4971,14 @@ fn resolve_interface_printed<'a>(
             }
             if let AstKind::TSInterfaceDeclaration(parent) = node.kind() {
                 resolve_interface_printed(
-                    source, lines, nodes, imports, arena, parent, depth + 1, out,
+                    source,
+                    lines,
+                    nodes,
+                    imports,
+                    arena,
+                    parent,
+                    depth + 1,
+                    out,
                 );
             }
         }
@@ -5040,8 +5156,8 @@ fn compute_extras<'a>(
                 };
                 extras.is_static[index] = Some(method.r#static);
                 extras.async_[index] = Some(method.value.r#async);
-                extras.member_kind[index] = Some(
-                    if matches!(method.key, PropertyKey::PrivateIdentifier(_)) {
+                extras.member_kind[index] =
+                    Some(if matches!(method.key, PropertyKey::PrivateIdentifier(_)) {
                         "private-method".to_string()
                     } else {
                         match method.kind {
@@ -5051,8 +5167,7 @@ fn compute_extras<'a>(
                             MethodDefinitionKind::Method => "method",
                         }
                         .to_string()
-                    },
-                );
+                    });
             }
             AstKind::PropertyDefinition(property) => {
                 let Some(index) = arena
@@ -5124,11 +5239,7 @@ fn compute_extras<'a>(
                     owner = owner.and_then(|index| arena.parent[index]);
                 }
                 let Some(owner) = owner else { continue };
-                (
-                    Some(argument),
-                    ctx.loc(member.property.span.start),
-                    owner,
-                )
+                (Some(argument), ctx.loc(member.property.span.start), owner)
             }
             AstKind::PropertyDefinition(property) => {
                 if !matches!(&property.key, PropertyKey::StaticIdentifier(identifier) if identifier.name == "state")
@@ -5257,11 +5368,10 @@ fn compute_extras<'a>(
             continue;
         }
         let loc = ctx.loc(method.key.span().start);
-        let scope = method
-            .value
-            .body
-            .as_ref()
-            .map_or_else(|| ctx.span_loc(method.value.span), |body| ctx.span_loc(body.span));
+        let scope = method.value.body.as_ref().map_or_else(
+            || ctx.span_loc(method.value.span),
+            |body| ctx.span_loc(body.span),
+        );
         extras.effects[owner].push(EffectInfo {
             id: format!("{}:effect:{}:{}", arena.ids[owner], loc.line, loc.column),
             name,
@@ -5662,7 +5772,14 @@ fn compute_extras<'a>(
         let mut resolved = Vec::new();
         if let Some(type_) = resolution_type.or(prop_type) {
             resolve_printed_members(
-                source, lines, nodes, imports, arena, type_, 0, &mut resolved,
+                source,
+                lines,
+                nodes,
+                imports,
+                arena,
+                type_,
+                0,
+                &mut resolved,
             );
         }
         if resolved.is_empty() {
@@ -5779,16 +5896,14 @@ fn compute_extras<'a>(
             if component_id.is_empty() {
                 continue;
             }
-            let from_this_props = prop_chain(init).is_some_and(|chain| {
-                chain.base_this && chain.segments == ["props".to_string()]
-            });
-            let from_props_param =
-                match (strip_parens(init), extras.prop_name[owner].as_deref()) {
-                    (Expression::Identifier(identifier), Some(prop_name)) => {
-                        identifier.name.as_str() == prop_name
-                    }
-                    _ => false,
-                };
+            let from_this_props = prop_chain(init)
+                .is_some_and(|chain| chain.base_this && chain.segments == ["props".to_string()]);
+            let from_props_param = match (strip_parens(init), extras.prop_name[owner].as_deref()) {
+                (Expression::Identifier(identifier), Some(prop_name)) => {
+                    identifier.name.as_str() == prop_name
+                }
+                _ => false,
+            };
             if !from_this_props && !from_props_param {
                 continue;
             }
@@ -5805,7 +5920,13 @@ fn compute_extras<'a>(
             }
             let mut accessed = Vec::new();
             extract_accessed_props(
-                source, lines, nodes, imports, arena, &declarator.id, &mut accessed,
+                source,
+                lines,
+                nodes,
+                imports,
+                arena,
+                &declarator.id,
+                &mut accessed,
             );
             for prop in &accessed {
                 add_usage_prop(&mut extras.props[owner], &component_id, prop, true);
@@ -5827,7 +5948,9 @@ fn compute_extras<'a>(
                 let Some(mut chain) = prop_chain(&member.object) else {
                     continue;
                 };
-                chain.segments.push(literal.value.as_str().unwrap_or_default().to_string());
+                chain
+                    .segments
+                    .push(literal.value.as_str().unwrap_or_default().to_string());
                 (ctx.loc(member.span.start), chain)
             }
             _ => continue,
@@ -5888,10 +6011,7 @@ fn compute_extras<'a>(
                 line: loc["line"].as_u64().unwrap_or(0) as u32,
                 column: loc["column"].as_u64().unwrap_or(0) as u32,
             });
-            let type_ = member["type"]
-                .as_str()
-                .unwrap_or("any")
-                .to_string();
+            let type_ = member["type"].as_str().unwrap_or("any").to_string();
             let prop = PropUse {
                 name,
                 type_,
@@ -6205,7 +6325,12 @@ fn compute_extras<'a>(
             continue;
         }
         resolve_ts_type_slot(&mut extras.prop_type[index], nodes, path, workspace_exports);
-        resolve_ts_type_slot(&mut extras.state_type[index], nodes, path, workspace_exports);
+        resolve_ts_type_slot(
+            &mut extras.state_type[index],
+            nodes,
+            path,
+            workspace_exports,
+        );
     }
 
     extras

@@ -35,7 +35,8 @@
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "native:render-gate": "tsx scripts/native/renderGate.ts"
+    "native:render-gate": "tsx scripts/native/renderGate.ts",
+    "native:usage-gate": "tsx scripts/native/usageGate.ts"
   },
   "keywords": [],
   "author": "",

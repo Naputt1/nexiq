@@ -246,6 +246,24 @@ export type NativeEntryPoint = {
   component?: string;
 };
 
+export type NativeRelation = {
+  from_id: string;
+  to_id: string;
+  kind: string;
+  line: number;
+  column: number;
+  data_json: Record<string, unknown> | null;
+};
+
+export type RawRelation = {
+  fromId: string;
+  toId: string;
+  kind: string;
+  line: number;
+  column: number;
+  dataJson: string;
+};
+
 export type FileFacts = {
   path: string;
   imports: NativeImport[];
@@ -259,6 +277,7 @@ export type FileFacts = {
   blockedVars: NativeBlockedVar[];
   tsTypes: NativeTsType[];
   entryPoint: NativeEntryPoint | null;
+  relations: NativeRelation[];
 };
 
 /** Wire shape: JSON payloads are parsed by `extractFileFacts`. */
@@ -299,10 +318,14 @@ type RawVar = Omit<
   var: RawVar[];
 };
 
-type RawFileFacts = Omit<FileFacts, "tsTypes" | "entryPoint" | "vars"> & {
+type RawFileFacts = Omit<
+  FileFacts,
+  "tsTypes" | "entryPoint" | "vars" | "relations"
+> & {
   tsTypesJson: string;
   entryPointJson: string | null | undefined;
   vars: RawVar[];
+  relations: RawRelation[];
 };
 
 type Addon = {
@@ -369,6 +392,16 @@ export function extractFileFacts(
   const facts: FileFacts = {
     ...raw,
     vars: raw.vars.map(toNativeVar),
+    relations: raw.relations.map((relation) => ({
+      from_id: relation.fromId,
+      to_id: relation.toId,
+      kind: relation.kind,
+      line: relation.line,
+      column: relation.column,
+      data_json: relation.dataJson
+        ? (JSON.parse(relation.dataJson) as Record<string, unknown>)
+        : null,
+    })),
     tsTypes: JSON.parse(tsTypesJson) as NativeTsType[],
     entryPoint: entryPointJson
       ? (JSON.parse(entryPointJson) as NativeEntryPoint)

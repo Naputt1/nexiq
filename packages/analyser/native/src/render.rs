@@ -108,6 +108,7 @@ pub(crate) struct RenderData {
     /// `JSXVariable.srcId`, set by `File.addRender` when a render starts at
     /// the JSX variable's location.
     jsx_src: HashMap<usize, String>,
+    jsx_src_usage: HashMap<usize, String>,
     /// `ComponentFileVarDependency` entries a JSX variable accumulates from
     /// `addJSXVariable` child linking and `JSXExpressionContainer` refs.
     jsx_deps: HashMap<usize, Vec<(String, String, Option<Vec<String>>)>>,
@@ -120,6 +121,10 @@ impl RenderData {
 
     pub(crate) fn jsx_src(&self, candidate: usize) -> Option<String> {
         self.jsx_src.get(&candidate).cloned()
+    }
+
+    pub(crate) fn jsx_src_usage(&self, candidate: usize) -> Option<String> {
+        self.jsx_src_usage.get(&candidate).cloned()
     }
 
     pub(crate) fn jsx_deps(&self, candidate: usize) -> &[(String, String, Option<Vec<String>>)] {
@@ -235,6 +240,7 @@ struct Sim<'a> {
     candidate_children: HashMap<usize, Vec<usize>>,
     pending: Vec<PendingRender>,
     jsx_src: HashMap<usize, String>,
+    jsx_src_usage: HashMap<usize, String>,
     jsx_deps: HashMap<usize, Vec<(String, String, Option<Vec<String>>)>>,
 }
 
@@ -354,6 +360,7 @@ pub(crate) fn extract_render_model(
         candidate_children: HashMap::new(),
         pending: Vec::new(),
         jsx_src: HashMap::new(),
+        jsx_src_usage: HashMap::new(),
         jsx_deps: HashMap::new(),
     };
 
@@ -457,6 +464,7 @@ pub(crate) fn extract_render_model(
         roots: sim.roots,
         children: sim.candidate_children,
         jsx_src: sim.jsx_src,
+        jsx_src_usage: sim.jsx_src_usage,
         jsx_deps: sim.jsx_deps,
     }
 }
@@ -505,6 +513,7 @@ fn scratch_sim<'a>(
         candidate_children: HashMap::new(),
         pending: Vec::new(),
         jsx_src: HashMap::new(),
+        jsx_src_usage: HashMap::new(),
         jsx_deps: HashMap::new(),
     }
 }
@@ -718,22 +727,16 @@ impl<'a> Sim<'a> {
             // still typed "data" while rendering, so `isJSXVariable` is false.
             let mut candidate = self.lookup_candidate(name, loc);
             let fallback = |sim: &Sim<'a>| {
-                sim.arena.var_maps[0]
-                    .get(name)
-                    .copied()
-                    .filter(|&index| {
-                        sim.visible(index)
-                            && sim.arena.candidates[index].kind == "component"
-                    })
+                sim.arena.var_maps[0].get(name).copied().filter(|&index| {
+                    sim.visible(index) && sim.arena.candidates[index].kind == "component"
+                })
             };
             if candidate.is_none() {
                 candidate = fallback(self);
             }
             // A shadowing local that is not a component does not stop
             // `File.getVariableID` from finding the file-level component.
-            if candidate.is_none_or(|index| {
-                self.arena.candidates[index].kind != "component"
-            }) {
+            if candidate.is_none_or(|index| self.arena.candidates[index].kind != "component") {
                 candidate = fallback(self);
             }
             let Some(candidate) = candidate else {
@@ -801,16 +804,12 @@ impl<'a> Sim<'a> {
                     continue;
                 };
                 let resolved_id = self.lookup_name_id(lookup_name, loc, true).filter(|id| {
-                    self.arena
-                        .candidates
-                        .iter()
-                        .enumerate()
-                        .any(|(index, _)| {
-                            // Pattern bindings register `id:path` names for the
-                            // owning variable, so accept its derived ids too.
-                            self.arena.ids[index] == *id
-                                || id.starts_with(&format!("{}:", self.arena.ids[index]))
-                        })
+                    self.arena.candidates.iter().enumerate().any(|(index, _)| {
+                        // Pattern bindings register `id:path` names for the
+                        // owning variable, so accept its derived ids too.
+                        self.arena.ids[index] == *id
+                            || id.starts_with(&format!("{}:", self.arena.ids[index]))
+                    })
                 });
                 row.push(resolved_id);
             }
@@ -1210,6 +1209,18 @@ impl<'a> Sim<'a> {
         if let Some(jsx) = self.jsx_candidate(loc) {
             if !src_id.is_empty() {
                 self.jsx_src.insert(jsx, src_id.clone());
+                if tag.contains('.') {
+                    self.jsx_src_usage.insert(jsx, crate::hash::id(&[tag]));
+                }
+                let first = tag.chars().next().unwrap_or('a');
+                if !allow_fallback
+                    && (is_dependency
+                        || first.is_lowercase()
+                        || tag == "Fragment"
+                        || kind == "loop")
+                {
+                    self.jsx_src_usage.insert(jsx, src_id.clone());
+                }
             }
         }
         if let Some(&existing) = self.index.get(&instance_id) {
