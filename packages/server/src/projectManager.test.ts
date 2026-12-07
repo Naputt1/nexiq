@@ -3195,6 +3195,37 @@ describe("ProjectManager", () => {
       expect(symbolQueries).toHaveLength(1);
     });
 
+    it("evicts the oldest detail when the cache is full", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const stmt = createMockStmt();
+        if (sql.includes("FROM symbols s") && sql.includes("JOIN entities")) {
+          stmt.get.mockReturnValue({
+            id: "n",
+            name: "Button",
+            pure_path: "/src/Button.tsx",
+            kind: "component",
+            componentType: "function",
+            line: 4,
+            column: 2,
+            data_json: '{"extra":true}',
+            fileName: "/src/Button.tsx",
+          });
+        }
+        return stmt as unknown as Database.Statement;
+      });
+
+      const project = await projectManager.openProject(projectPath);
+      for (let i = 0; i < 300; i++) {
+        await projectManager.getNodeDetail(projectPath, `n${i}`);
+      }
+
+      expect(project.nodeDetailCache.size).toBe(256);
+      expect(project.nodeDetailCache.has("n0")).toBe(false);
+      expect(project.nodeDetailCache.has("n43")).toBe(false);
+      expect(project.nodeDetailCache.has("n44")).toBe(true);
+      expect(project.nodeDetailCache.has("n299")).toBe(true);
+    });
+
     it("falls back to a render detail without raw data", async () => {
       mockDb.prepare.mockImplementation((sql: string) => {
         const stmt = createMockStmt();

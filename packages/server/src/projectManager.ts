@@ -53,6 +53,13 @@ import {
 const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
 
 /**
+ * Detail rows retain the parsed `data_json` payload, so an unbounded cache
+ * grows with every node a client inspects. Keep the selected node and recent
+ * history hot without retaining a whole corpus.
+ */
+const NODE_DETAIL_CACHE_LIMIT = 256;
+
+/**
  * Resolve an arbitrary entity to the component that encloses it. `usage-render-call`
  * rows point at the JSX owner (e.g. `jsx@52:12`), whose scope chain ends at a
  * component entity. Only the first component ancestor is returned.
@@ -1356,6 +1363,18 @@ export class ProjectManager {
     }
   }
 
+  private cacheNodeDetail(
+    project: ProjectInfo,
+    nodeId: string,
+    detail: GraphNodeDetail,
+  ): void {
+    if (project.nodeDetailCache.size >= NODE_DETAIL_CACHE_LIMIT) {
+      const oldest = project.nodeDetailCache.keys().next().value;
+      project.nodeDetailCache.delete(oldest!);
+    }
+    project.nodeDetailCache.set(nodeId, detail);
+  }
+
   async getNodeDetail(
     projectPath: string,
     nodeId: string,
@@ -1405,7 +1424,7 @@ export class ProjectManager {
           ? JSON.parse(symbolResult.data_json)
           : undefined,
       };
-      project.nodeDetailCache.set(nodeId, detail);
+      this.cacheNodeDetail(project, nodeId, detail);
       return detail;
     }
 
@@ -1441,7 +1460,7 @@ export class ProjectManager {
           ? JSON.parse(renderResult.data_json)
           : undefined,
       };
-      project.nodeDetailCache.set(nodeId, detail);
+      this.cacheNodeDetail(project, nodeId, detail);
       return detail;
     }
 
