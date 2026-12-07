@@ -36,6 +36,8 @@ export function resolveWorkerScript(): string {
  *
  * Tasks that hang past `TASK_TIMEOUT_MS` are rejected; the hung worker is
  * retired and, if any surviving workers remain, the task is retried once.
+ * Retiring the last worker hands the remaining batches to the serial fallback
+ * (or rejects them), exactly like worker death.
  */
 const TASK_TIMEOUT_MS = 60_000;
 const isDev = process.env.MODE === "development";
@@ -237,33 +239,7 @@ export class WorkerPool {
     // the pool is empty there is nobody left to run them, so hand them to the
     // serial fallback instead of rejecting (and silently dropping) the files.
     if (this.workers.length === 0) {
-      const drained = this.taskQueue.splice(0);
-      const entries = task ? [task.entry, ...drained] : drained;
-      if (this.serialFallback && entries.length > 0) {
-        this.fallbackToSerial(err, entries);
-        return;
-      }
-
-      // No fallback: reject the in-flight task and queue rather than hanging.
-      if (task) {
-        if (task.entry.timer) {
-          clearTimeout(task.entry.timer);
-        }
-        task.reject(err);
-      }
-      if (drained.length > 0) {
-        console.error(
-          `[WorkerPool] All workers have died. Rejecting ${drained.length} queued task(s).`,
-        );
-        for (const queued of drained) {
-          if (queued.timer) {
-            clearTimeout(queued.timer);
-          }
-          queued.reject(
-            new Error("WorkerPool exhausted: all workers have crashed"),
-          );
-        }
-      }
+      this.drainEmptyPool(err, task?.entry);
       return;
     }
 
@@ -321,6 +297,43 @@ export class WorkerPool {
     }
   }
 
+  /**
+   * Settle everything the pool can no longer run because no worker remains:
+   * hand the in-flight batch and the queue to the serial fallback, or reject
+   * them when no fallback is registered. Never leaves a promise pending.
+   */
+  private drainEmptyPool(
+    err: Error,
+    inFlight: TaskEntry | undefined,
+    exhaustedMessage = "WorkerPool exhausted: all workers have crashed",
+  ) {
+    const drained = this.taskQueue.splice(0);
+    const entries = inFlight ? [inFlight, ...drained] : drained;
+    if (this.serialFallback && entries.length > 0) {
+      this.fallbackToSerial(err, entries);
+      return;
+    }
+
+    // No fallback: reject the in-flight task and queue rather than hanging.
+    if (inFlight) {
+      if (inFlight.timer) {
+        clearTimeout(inFlight.timer);
+      }
+      inFlight.reject(err);
+    }
+    if (drained.length > 0) {
+      console.error(
+        `[WorkerPool] No workers remain. Rejecting ${drained.length} queued task(s).`,
+      );
+      for (const queued of drained) {
+        if (queued.timer) {
+          clearTimeout(queued.timer);
+        }
+        queued.reject(new Error(exhaustedMessage));
+      }
+    }
+  }
+
   private onTaskTimeout(entry: TaskEntry, worker: Worker) {
     const workerIndex = this.workers.findIndex((w) => w.worker === worker);
     if (workerIndex === -1) return;
@@ -332,6 +345,18 @@ export class WorkerPool {
     // Retire the hung worker permanently (no re-spawn).
     this.workers.splice(workerIndex, 1);
     this.currentTasks.delete(worker);
+
+    // Retiring the last worker is the same end-state as total worker loss:
+    // nothing can dispatch the queue (or a retry), so drain it instead of
+    // leaving its promises pending with no dispatcher and no timer.
+    if (this.workers.length === 0) {
+      this.drainEmptyPool(
+        new Error("Task timed out"),
+        entry,
+        "WorkerPool exhausted: all workers have been retired",
+      );
+      return;
+    }
 
     if (entry.retriesLeft > 0) {
       // Requeue for a surviving worker to retry.

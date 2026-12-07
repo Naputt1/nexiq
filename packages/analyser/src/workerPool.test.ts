@@ -219,8 +219,11 @@ setTimeout(() => process.exit(1), 10);`,
 
     const pool = new WorkerPool(1, idleCrashWorker, undefined, fallback);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(pool.isAlive).toBe(false);
+      // The worker exits 10ms after ready; poll instead of a fixed sleep so a
+      // slow CI runner cannot beat the death event.
+      await vi.waitFor(() => {
+        expect(pool.isAlive).toBe(false);
+      }, { timeout: 5_000, interval: 20 });
       expect(fallback).not.toHaveBeenCalled();
     } finally {
       await pool.terminate();
@@ -247,6 +250,188 @@ setTimeout(() => process.exit(1), 10);`,
       });
       await expect(first).rejects.toThrow();
       await expect(second).rejects.toThrow(/crashed/);
+    } finally {
+      await pool.terminate();
+    }
+  });
+});
+
+describe("WorkerPool task timeout retirement", () => {
+  const tempDirs: string[] = [];
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  afterEach(() => {
+    vi.useRealTimers();
+    errorSpy.mockClear();
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /**
+   * A worker that accepts a batch and never answers it, so only the pool's
+   * timeout timer can settle the promise. It exits on its own shortly after
+   * loading (code 0, so `onWorkerDied` is not involved) because retired
+   * workers are removed from the pool without being terminated.
+   */
+  function writeHungWorker(dir: string): string {
+    const script = path.join(dir, "hung-worker.mjs");
+    fs.writeFileSync(
+      script,
+      `import { parentPort } from "node:worker_threads";
+parentPort.on("message", () => {});
+setTimeout(() => process.exit(0), 300);`,
+    );
+    return script;
+  }
+
+  function setupPool(
+    size: number,
+    fallback?: SerialFallback,
+  ): { pool: WorkerPool; dir: string } {
+    const dir = createTempDir("nexiq-worker-timeout-");
+    tempDirs.push(dir);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    return {
+      pool: new WorkerPool(size, writeHungWorker(dir), undefined, fallback),
+      dir,
+    };
+  }
+
+  /** Promise state after the timer advance, without waiting on a hung promise. */
+  function observe(promises: Promise<unknown>[]): string[] {
+    const outcomes: string[] = [];
+    promises.forEach((promise, index) => {
+      promise.then(
+        () => outcomes.push(`fulfilled:${index}`),
+        (err: Error) => outcomes.push(`rejected:${index}:${err.message}`),
+      );
+    });
+    return outcomes;
+  }
+
+  it("drains the timed-out batch and the queue to the serial fallback when the last worker retires", async () => {
+    const fallbackCalls: string[][] = [];
+    const { pool } = setupPool(1, (filePaths) => fallbackCalls.push(filePaths));
+    try {
+      const promises = tasks(["/src/A.tsx", "/src/B.tsx", "/src/C.tsx"]).map(
+        (task) => pool.runTask(task),
+      );
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      // Red-first: pre-fix the retried entry is requeued with no dispatcher.
+      expect(fallbackCalls).toEqual([
+        ["/src/A.tsx", "/src/B.tsx", "/src/C.tsx"],
+      ]);
+      const responses = await Promise.all(promises);
+      for (const response of responses) {
+        expect(response.serialFallback).toBe(true);
+        expect(response.results).toEqual([]);
+      }
+      expect(pool.isAlive).toBe(false);
+    } finally {
+      await pool.terminate();
+    }
+  });
+
+  it("rejects every pending batch when the last worker retires with no fallback", async () => {
+    const { pool } = setupPool(1);
+    try {
+      const promises = tasks(["/src/A.tsx", "/src/B.tsx", "/src/C.tsx"]).map(
+        (task) => pool.runTask(task),
+      );
+      const outcomes = observe(promises);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      // Bounded check: pre-fix nothing settles and this length is 0.
+      expect(outcomes).toEqual([
+        "rejected:0:Task timed out",
+        "rejected:1:WorkerPool exhausted: all workers have been retired",
+        "rejected:2:WorkerPool exhausted: all workers have been retired",
+      ]);
+      expect(pool.isAlive).toBe(false);
+    } finally {
+      await pool.terminate();
+    }
+  });
+
+  it("rejects the retried batch when its retry is exhausted while a worker remains", async () => {
+    const fallback = vi.fn();
+    const { pool } = setupPool(3, fallback);
+    try {
+      const promises = [
+        pool.runTask({ type: "analyze_files", filePaths: ["/src/A.tsx"] }),
+      ];
+      const outcomes = observe(promises);
+
+      // First timeout retires worker 0 and retries on worker 1; the second
+      // retires worker 1 with retriesLeft 0 while worker 2 is still alive.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(outcomes).toEqual([]);
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(outcomes).toEqual(["rejected:0:Task timed out"]);
+      expect(fallback).not.toHaveBeenCalled();
+      expect(pool.isAlive).toBe(true);
+    } finally {
+      await pool.terminate();
+    }
+  });
+
+  it("drains to the serial fallback when a retry re-dispatched to the last worker times out", async () => {
+    const fallbackCalls: string[][] = [];
+    const { pool } = setupPool(2, (filePaths) => fallbackCalls.push(filePaths));
+    try {
+      const first = pool.runTask({
+        type: "analyze_files",
+        filePaths: ["/src/A.tsx"],
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fallbackCalls).toEqual([]);
+
+      // The exhausted retry now runs on the surviving worker; a new batch
+      // waits behind it. Its timeout retires the last worker.
+      const second = pool.runTask({
+        type: "analyze_files",
+        filePaths: ["/src/B.tsx"],
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(fallbackCalls).toEqual([["/src/A.tsx", "/src/B.tsx"]]);
+      const responses = await Promise.all([first, second]);
+      for (const response of responses) {
+        expect(response.serialFallback).toBe(true);
+      }
+      expect(pool.isAlive).toBe(false);
+    } finally {
+      await pool.terminate();
+    }
+  });
+
+  it("rejects a queued retry that still carries its expired timer when the last worker retires", async () => {
+    const { pool } = setupPool(2);
+    try {
+      // Both workers take one batch. The first timeout requeues A, but worker
+      // 1 is still busy so A waits in the queue while holding its old timer.
+      const first = pool.runTask({
+        type: "analyze_files",
+        filePaths: ["/src/A.tsx"],
+      });
+      const second = pool.runTask({
+        type: "analyze_files",
+        filePaths: ["/src/B.tsx"],
+      });
+      const outcomes = observe([first, second]);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(outcomes).toEqual([
+        "rejected:1:Task timed out",
+        "rejected:0:WorkerPool exhausted: all workers have been retired",
+      ]);
+      expect(pool.isAlive).toBe(false);
     } finally {
       await pool.terminate();
     }
