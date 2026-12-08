@@ -349,10 +349,11 @@ function regenerateGeneratedLiterals(value: unknown): void {
 function varRecord(
   vars: NativeVar[],
   filePath: string,
+  blocked = false,
 ): Record<string, ComponentFileVar> {
   const record: Record<string, ComponentFileVar> = {};
   for (const variable of vars) {
-    record[variable.id] = toComponentVar(variable, filePath);
+    record[variable.id] = toComponentVar(variable, filePath, blocked);
   }
   return record;
 }
@@ -363,7 +364,7 @@ function toComponentVar(
   blocked = false,
 ): ComponentFileVar {
   const children = renderRecord(variable.children);
-  const nested = varRecord(variable.var, filePath);
+  const nested = varRecord(variable.var, filePath, blocked);
   const base = {
     id: variable.id,
     name: variable.nameObject as VariableName,
@@ -415,9 +416,18 @@ function toComponentVar(
     ...(variable.memo ? { memo: true } : {}),
   } as ComponentFileVar;
   if (variable.type === "jsx") {
-    (base as { render?: unknown }).render = variable.render
-      ? toRender(variable.render)
-      : null;
+    const render = variable.render ? toRender(variable.render) : null;
+    if (
+      blocked &&
+      render &&
+      !variable.render?.parentId &&
+      getVariableNameKey(variable.nameObject as VariableName).startsWith("jsx@")
+    ) {
+      // A blocked synthetic JSX variable has no analyser parent, so its
+      // root render targets the variable's own children map.
+      render.renderIndex = 0;
+    }
+    (base as { render?: unknown }).render = render;
     if (variable.srcId) (base as { srcId?: string }).srcId = variable.srcId;
     return base;
   }
