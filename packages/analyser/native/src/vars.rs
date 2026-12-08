@@ -4110,6 +4110,53 @@ pub(crate) fn deepest_variable_at(arena: &VarArena, loc: LocFact) -> Option<usiz
 
 /// `Scope.findDeepestVariable`: the deepest function/class variable whose
 /// scope contains `loc`.
+fn base_function_at_for_return(arena: &VarArena, loc: LocFact, include_hidden: bool) -> Option<usize> {
+    let mut best: Option<(usize, usize)> = None;
+    for index in 0..arena.candidates.len() {
+        let candidate = &arena.candidates[index];
+        if candidate.type_ != "function" && candidate.kind != "class" {
+            continue;
+        }
+        if !include_hidden && hidden_from_variable_tree(arena, index) {
+            continue;
+        }
+        let Some(span) = candidate.scope else {
+            continue;
+        };
+        if !scope_contains(&span, loc) {
+            continue;
+        }
+        let depth = parent_depth(arena, index);
+        if best.map_or(true, |(best_depth, best_index)| {
+            depth > best_depth || (depth == best_depth && index > best_index)
+        }) {
+            best = Some((depth, index));
+        }
+    }
+    let index = best?.1;
+    if !hidden_from_variable_tree(arena, index) {
+        return Some(index);
+    }
+    // A named block-scoped function has a declaration location, so
+    // `JSXElement` reaches it directly. A callback arrow has none; its JSX
+    // return belongs to the enclosing visible function, if there is one.
+    if !arena.candidates[index].name.starts_with("anonymous@") {
+        return Some(index);
+    }
+    let mut current = arena.parent[index];
+    while let Some(parent) = current {
+        let candidate = &arena.candidates[parent];
+        if candidate.type_ == "function" || candidate.kind == "class" {
+            if !hidden_from_variable_tree(arena, parent) {
+                return Some(parent);
+            }
+            return None;
+        }
+        current = arena.parent[parent];
+    }
+    None
+}
+
 pub(crate) fn base_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> {
     let mut best: Option<(usize, usize)> = None;
     for index in 0..arena.candidates.len() {
@@ -6889,10 +6936,14 @@ fn compute_extras<'a>(
                     continue;
                 };
                 let loc = ctx.loc(statement.span.start);
-                let Some(owner) = base_function_at(arena, loc) else {
+                let value = return_value(source, lines, nodes, imports, arena, &ctx, argument);
+                let is_jsx = matches!(
+                    strip_parens(argument),
+                    Expression::JSXElement(_) | Expression::JSXFragment(_)
+                );
+                let Some(owner) = base_function_at_for_return(arena, loc, is_jsx) else {
                     continue;
                 };
-                let value = return_value(source, lines, nodes, imports, arena, &ctx, argument);
                 writes.push((
                     (statement.span.end, 0),
                     (statement.span.start, 0),
@@ -6906,7 +6957,11 @@ fn compute_extras<'a>(
                 };
                 let body = strip_parens(body);
                 let body_loc = ctx.loc(body.span().start);
-                let Some(owner) = base_function_at(arena, body_loc) else {
+                let is_jsx = matches!(
+                    body,
+                    Expression::JSXElement(_) | Expression::JSXFragment(_)
+                );
+                let Some(owner) = base_function_at_for_return(arena, body_loc, is_jsx) else {
                     continue;
                 };
                 let value = return_value(source, lines, nodes, imports, arena, &ctx, body);
