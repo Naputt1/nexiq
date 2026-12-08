@@ -7041,7 +7041,7 @@ fn with_arrow_body_comments(
         .into_iter()
         .map(|(_, text)| text)
         .collect::<Vec<_>>()
-        .join(" ");
+        .join("\n");
     let Some(literal) = value
         .get_mut("literal")
         .and_then(|literal| literal.get_mut("value"))
@@ -7049,7 +7049,11 @@ fn with_arrow_body_comments(
     else {
         return Some(value);
     };
-    value["literal"]["value"] = serde_json::Value::String(format!("{comments} {literal}"));
+    value["literal"]["value"] = serde_json::Value::String(format!("{comments}\n{literal}"));
+    if let Some(source) = value.get("__source").and_then(|source| source.as_str()) {
+        value["__source"] =
+            serde_json::Value::String(format!("{comments}\n{source}"));
+    }
     Some(value)
 }
 
