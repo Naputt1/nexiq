@@ -1,8 +1,6 @@
-import { getDeterministicId } from "../utils/hash.ts";
 import {
-  extractFileFacts,
-  type FileFacts,
-  type NativeVar,
+  extractFileSignaturesBatch,
+  type NativeFileSignature,
 } from "../../scripts/native/index.ts";
 
 type ExportTable = {
@@ -22,54 +20,31 @@ type ExportTable = {
 export type NativeWorkspace = {
   importsByFile: Map<string, string[]>;
   exportsByFile: Map<string, Record<string, string>>;
-  /** Facts from the signature pass, reused by extraction to avoid a second parse. */
-  factsByFile: Map<string, FileFacts>;
 };
 
-function collectExportTable(
-  facts: FileFacts,
-  filePath: string,
-): ExportTable {
-  const variableIds = new Map<string, string>();
-  const variableIdsByName = (vars: NativeVar[]) => {
-    for (const variable of vars) {
-      variableIds.set(variable.name, variable.id);
-      variableIdsByName(variable.var);
-    }
-  };
-  variableIdsByName(facts.vars);
-  const typeIds = new Map<string, string>();
-  for (const type of facts.tsTypes) {
-    const name = type.name?.name;
-    if (name) typeIds.set(name, getDeterministicId(filePath, name));
-  }
+function exportTableFromSignature(signature: NativeFileSignature): ExportTable {
   const ids: Record<string, string> = {};
   const fallback: Record<string, string> = {};
-  let defaultName: string | null = null;
-  for (const exported of facts.exports) {
-    if (exported.type === "default") defaultName = exported.name;
+  for (const exported of signature.exports) {
     // Only real declarations are local ids. A re-export is resolved through
     // its import first, exactly like `ComponentDB.resolveExportId`.
-    const local = variableIds.get(exported.name) ?? typeIds.get(exported.name);
-    if (local) ids[exported.name] = local;
-    fallback[exported.name] = getDeterministicId(filePath, exported.name);
+    if (exported.localId) ids[exported.name] = exported.localId;
+    fallback[exported.name] = exported.fallbackId;
   }
   const imports: ExportTable["imports"] = {};
-  for (const declaration of facts.imports) {
-    for (const specifier of declaration.specifiers) {
-      imports[specifier.localName] = {
-        source: declaration.source,
-        importedName: specifier.importedName,
-        type: specifier.type,
-      };
-    }
+  for (const specifier of signature.imports) {
+    imports[specifier.localName] = {
+      source: specifier.source,
+      importedName: specifier.importedName,
+      type: specifier.type,
+    };
   }
   return {
     ids,
     fallback,
-    defaultName,
+    defaultName: signature.defaultName,
     imports,
-    stars: facts.starExports.map((s) => s.source),
+    stars: signature.stars,
   };
 }
 
@@ -146,19 +121,35 @@ function resolveExportId(
  * extraction; the JS analyser resolves them later from loaded files. These
  * maps give the crate the same information up front so its serialized render
  * and variable trees already carry the final ids.
+ *
+ * The signature pass is the crate's parallel batch entry: every file is parsed
+ * exactly once here (only its export/import signature crosses the boundary),
+ * then the extraction batch parses it once more with the maps applied. Reading
+ * the sources and merging the tables stay in JS.
  */
 export function buildNativeWorkspace(
   filePaths: string[],
   readFile: (filePath: string) => string,
   resolveImport: (filePath: string, source: string) => string,
   isDependency: (filePath: string, source: string) => boolean = () => false,
+  threads?: number,
 ): NativeWorkspace {
+  const sources = filePaths.map((filePath) => ({
+    path: filePath,
+    source: readFile(filePath),
+  }));
+  const signatures = extractFileSignaturesBatch(sources, threads);
   const tables = new Map<string, ExportTable>();
-  const factsByFile = new Map<string, FileFacts>();
-  for (const filePath of filePaths) {
-    const facts = extractFileFacts(readFile(filePath), filePath);
-    factsByFile.set(filePath, facts);
-    tables.set(filePath, collectExportTable(facts, filePath));
+  for (const entry of signatures) {
+    const filePath = sources[entry.index]?.path;
+    if (entry.error !== null || !entry.signature || filePath === undefined) {
+      throw new Error(
+        `[native-analyser] signature extraction failed for ${
+          filePath ?? `<index ${entry.index}>`
+        }: ${entry.error ?? "missing signature"}`,
+      );
+    }
+    tables.set(filePath, exportTableFromSignature(entry.signature));
   }
 
   const importsByFile = new Map<string, string[]>();
@@ -192,5 +183,5 @@ export function buildNativeWorkspace(
     importsByFile.set(filePath, imports);
     exportsByFile.set(filePath, exports);
   }
-  return { importsByFile, exportsByFile, factsByFile };
+  return { importsByFile, exportsByFile };
 }

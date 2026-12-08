@@ -39,9 +39,10 @@ import type {
 import { resolvePath } from "./utils/path.ts";
 import {
   assertNativeReady,
-  buildNativeFile,
+  buildFromFacts,
   nativeAnalyserEnabled,
 } from "./native/componentFile.ts";
+import { extractFileFactsBatch, nativeThreadCount } from "../scripts/native/index.ts";
 import {
   buildNativeWorkspace,
   type NativeWorkspace,
@@ -520,6 +521,9 @@ export class PackageMaster {
    * resolves imported component tags, hooks and prop types during traversal,
    * where the JS analyser resolves them after all files are loaded; the maps
    * hand the crate the same ids up front.
+   *
+   * The signature batch runs inside the addon's thread pool, so this pass no
+   * longer serializes the package behind a single-threaded prepass.
    */
   private getNativeWorkspace(): NativeWorkspace {
     if (!this.nativeWorkspace) {
@@ -532,52 +536,122 @@ export class PackageMaster {
           this.componentDB.getImportFileName(source, filePath),
         (filePath, source) =>
           this.componentDB.isDependency(source, filePath),
+        nativeThreadCount(this.threads),
       );
     }
     return this.nativeWorkspace;
   }
 
+  private nativeThreads(): number | undefined {
+    return nativeThreadCount(this.threads);
+  }
+
+  /**
+   * Native extraction never uses the worker pool: the addon parses every file
+   * of the package in one parallel batch entry, and the main thread keeps the
+   * resolve/persist/workspace-merge stages. `filesToAnalyze` order is the
+   * accumulation order, so results are independent of thread count.
+   */
+  private runNativeBatchAnalysis(
+    filesToAnalyze: string[],
+    succeededFiles: string[],
+  ): number {
+    assertNativeReady();
+    const workspace = this.getNativeWorkspace();
+    let failed = 0;
+    const inputs = filesToAnalyze.map((filePath) => {
+      const existing = this.componentDB.getFile(filePath);
+      return {
+        path: filePath,
+        source: fs.readFileSync(resolvePath(this.srcDir, filePath), "utf-8"),
+        workspaceImports: workspace.importsByFile.get(filePath),
+        workspaceExportsJson: workspace.exportsByFile.get(filePath)
+          ? JSON.stringify(workspace.exportsByFile.get(filePath))
+          : undefined,
+        hash: existing?.hash ?? "",
+        fingerPrint: existing?.fingerPrint ?? "",
+      };
+    });
+
+    const extractStart = performance.now();
+    const entries = extractFileFactsBatch(inputs, this.nativeThreads());
+    this.onPhase?.("nativeExtract", performance.now() - extractStart);
+
+    const buildStart = performance.now();
+    for (let index = 0; index < filesToAnalyze.length; index++) {
+      const filePath = filesToAnalyze[index]!;
+      const input = inputs[index]!;
+      this.componentDB.clearStack();
+      this.markFileStatus(filePath, "running");
+      const entry = entries[index];
+      if (!entry || entry.index !== index) {
+        failed++;
+        this.recordFileError(
+          filePath,
+          "extract",
+          "native batch returned results out of order",
+        );
+        this.markFileStatus(filePath, "failed_extract");
+        continue;
+      }
+      if (entry.error !== null || !entry.facts) {
+        failed++;
+        this.recordFileError(
+          filePath,
+          "extract",
+          entry.error ?? "native extraction returned no facts",
+          { parser: "oxc" },
+        );
+        this.markFileStatus(filePath, "failed_extract");
+        continue;
+      }
+      try {
+        const built = buildFromFacts(entry.facts, {
+          source: input.source,
+          filePath,
+          hash: input.hash,
+          fingerPrint: input.fingerPrint,
+          packageId:
+            this.packageJson.getPackageIdForFile(
+              resolvePath(this.srcDir, filePath),
+            ) || undefined,
+          resolveImport: (source) =>
+            this.componentDB.getImportFileName(source, filePath),
+          resolveDynamicImport: (source) =>
+            this.componentDB.resolveDynamicImportTarget(source, filePath),
+        });
+        this.componentDB.replaceFile(filePath, built.fileData);
+        this.componentDB.loadBlockedVars(filePath, built.blockedVars);
+        this.componentDB.resolveLoadedTsTypes(filePath);
+        const file = this.componentDB.getFile(filePath);
+        if (file) {
+          this.markFileStatus(filePath, "parsed", {
+            fileHash: file.hash,
+            fingerprint: file.fingerPrint,
+          });
+          if (this.sqlite && this.packageRow?.id) {
+            file.package_id = this.packageRow.id;
+          }
+        }
+        succeededFiles.push(filePath);
+      } catch (error) {
+        failed++;
+        const err = error instanceof Error ? error : new Error(String(error));
+        this.recordFileError(filePath, "extract", err.message, {
+          stack: err.stack,
+          parser: "oxc",
+        });
+        this.markFileStatus(filePath, "failed_extract");
+      }
+      maybeGc(this.gcState);
+    }
+    this.onPhase?.("nativeBuild", performance.now() - buildStart);
+    return failed;
+  }
+
   private runSingleThreadedAnalysis(fileName: string): AnalyserFile {
     this.componentDB.clearStack();
     const code = fs.readFileSync(resolvePath(this.srcDir, fileName), "utf-8");
-    if (nativeAnalyserEnabled()) {
-      assertNativeReady();
-      const existing = this.componentDB.getFile(fileName);
-      const workspace = this.getNativeWorkspace();
-      let built;
-      try {
-        built = buildNativeFile({
-          source: code,
-          filePath: fileName,
-          hash: existing.hash,
-          fingerPrint: existing.fingerPrint,
-          packageId:
-            this.packageJson.getPackageIdForFile(
-              resolvePath(this.srcDir, fileName),
-            ) || undefined,
-          resolveImport: (source) =>
-            this.componentDB.getImportFileName(source, fileName),
-          resolveDynamicImport: (source) =>
-            this.componentDB.resolveDynamicImportTarget(source, fileName),
-          workspaceImports: workspace.importsByFile.get(fileName),
-          workspaceExports: workspace.exportsByFile.get(fileName),
-          facts: workspace.factsByFile.get(fileName),
-        });
-      } catch (error) {
-        console.error(
-          `[native-analyser] extraction failed for ${fileName}; file will be recorded as failed`,
-          error,
-        );
-        throw error;
-      }
-      this.componentDB.replaceFile(fileName, built.fileData);
-      this.componentDB.loadBlockedVars(fileName, built.blockedVars);
-      this.componentDB.resolveLoadedTsTypes(fileName);
-      // The JS path resolves type declarations when adding them; native facts
-      // carry the unresolved declaration, so replay that step here and queue
-      // the same cross-file tasks.
-      return this.componentDB.getFile(fileName);
-    }
     const ast: File = parseCode(code);
     const kind = classifyFile(code);
 
@@ -867,12 +941,14 @@ export class PackageMaster {
     let mainMergeMs = 0;
 
     await withPhaseAsync(this.onPhase, "analyze", async () => {
-      if (this.shouldUseWorkerPool(filesToAnalyze.length)) {
+      if (nativeAnalyserEnabled()) {
+        filesFailed += this.runNativeBatchAnalysis(
+          filesToAnalyze,
+          succeededFiles,
+        );
+      } else if (this.shouldUseWorkerPool(filesToAnalyze.length)) {
         const workerScript = resolveWorkerScript();
         const workerCount = this.getWorkerCount(filesToAnalyze.length);
-        const nativeWorkspace = nativeAnalyserEnabled()
-          ? this.getNativeWorkspace()
-          : undefined;
         const sessionConfig: WorkerSessionConfig = {
           srcDir: this.srcDir,
           viteAliases: this.viteAliases,
@@ -881,12 +957,6 @@ export class PackageMaster {
           tsConfigMap: this.tsConfigManager.toJSON(),
           tsConfigBaseUrl: this.tsConfigBaseUrl,
           knownFilePaths: [...this.knownFilePaths],
-          nativeWorkspaceImports: nativeWorkspace
-            ? Object.fromEntries(nativeWorkspace.importsByFile)
-            : undefined,
-          nativeWorkspaceExports: nativeWorkspace
-            ? Object.fromEntries(nativeWorkspace.exportsByFile)
-            : undefined,
         };
         let reusedPool = false;
         if (this.workerPoolProvider) {
@@ -915,20 +985,9 @@ export class PackageMaster {
           }
           try {
             const ipcStart = performance.now();
-            const nativeFacts = nativeAnalyserEnabled()
-              ? Object.fromEntries(
-                  batch
-                    .map((filePath) => [
-                      filePath,
-                      this.getNativeWorkspace().factsByFile.get(filePath),
-                    ])
-                    .filter((entry) => entry[1] !== undefined),
-                )
-              : undefined;
             const response = await workerPool!.runTask({
               type: "analyze_files",
               filePaths: batch,
-              nativeFacts,
             });
             ipcWaitMs += performance.now() - ipcStart;
             workerCpuTotalMs += response.workerCpuMs || 0;

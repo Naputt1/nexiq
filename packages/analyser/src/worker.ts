@@ -31,12 +31,6 @@ import { TsConfigManager } from "./tsconfig.ts";
 import { maybeGc } from "./memory.ts";
 import { buildVisitors } from "./analyzer/visitors.ts";
 import { classifyFile } from "./analyzer/fileKind.ts";
-import {
-  assertNativeReady,
-  buildNativeFile,
-  type FileFacts,
-  nativeAnalyserEnabled,
-} from "./native/componentFile.ts";
 
 /** Set by workerData at spawn and replaceable by a `configure` message. */
 let sessionConfig = (workerData || {}) as WorkerSessionConfig;
@@ -63,7 +57,6 @@ function analyzeFileInBatch(
   packageJson: PackageJson,
   filePath: string,
   srcDir: string,
-  facts?: FileFacts | undefined,
 ): {
   fileData: ComponentFile;
   blockedVars: Record<string, Record<string, ComponentFileVar>>;
@@ -79,55 +72,6 @@ function analyzeFileInBatch(
   const readStart = performance.now();
   const code = fs.readFileSync(fullPath, "utf-8");
   const readMs = performance.now() - readStart;
-
-  if (nativeAnalyserEnabled()) {
-    assertNativeReady();
-    const extractStart = performance.now();
-    componentDB.addFile(filePath);
-    const existing = componentDB.getFile(filePath);
-    let built;
-    try {
-      built = buildNativeFile({
-        source: code,
-        filePath,
-        hash: existing.hash,
-        fingerPrint: existing.fingerPrint,
-        packageId: packageJson.getPackageIdForFile(fullPath) || undefined,
-        resolveImport: (source) =>
-          componentDB.getImportFileName(source, filePath),
-        resolveDynamicImport: (source) =>
-          componentDB.resolveDynamicImportTarget(source, filePath),
-        workspaceImports: sessionConfig.nativeWorkspaceImports?.[filePath],
-        workspaceExports: sessionConfig.nativeWorkspaceExports?.[filePath],
-        facts,
-      });
-    } catch (error) {
-      console.error(
-        `[native-analyser] extraction failed for ${filePath}; file will be recorded as failed`,
-        error,
-      );
-      throw error;
-    }
-    componentDB.replaceFile(filePath, built.fileData);
-    componentDB.loadBlockedVars(filePath, built.blockedVars);
-    componentDB.resolveLoadedTsTypes(filePath);
-    const extractMs = performance.now() - extractStart;
-    const file = componentDB.getFile(filePath);
-    if (file) {
-      file.init = true;
-      file.package_id = packageJson.getPackageIdForFile(fullPath) || undefined;
-    }
-    return {
-      fileData: file ? file.getData() : built.fileData,
-      blockedVars: file ? file.getBlockedVars() : built.blockedVars,
-      readMs,
-      parseMs: 0,
-      traverseMainMs: 0,
-      usageMs: 0,
-      extractMs,
-      serializeMs: 0,
-    };
-  }
 
   const parseStart = performance.now();
   const ast = parseCode(code);
@@ -266,7 +210,6 @@ if (parentPort) {
           packageJson,
           filePath,
           srcDir,
-          request.nativeFacts?.[filePath],
         );
         const resolveTasks = componentDB.getResolveTasks();
         workerCpuMs += readMs + parseMs + extractMs;

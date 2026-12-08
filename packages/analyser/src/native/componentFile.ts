@@ -14,7 +14,6 @@ import { generateFn } from "../utils/babel.ts";
 import { getDeterministicId } from "../utils/hash.ts";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import {
-  extractFileFacts,
   isNativeAvailable,
   type FileFacts,
   type NativeRender,
@@ -44,8 +43,6 @@ export type NativeFileInput = {
   workspaceImports?: string[] | undefined;
   /** Local import name -> resolved export id in the workspace. */
   workspaceExports?: Record<string, string> | undefined;
-  /** Facts from the workspace signature pass; skips a second native parse. */
-  facts?: FileFacts | undefined;
 };
 
 export type { FileFacts } from "../../scripts/native/index.ts";
@@ -73,16 +70,6 @@ export function assertNativeReady(): void {
         "NEXIQ_NATIVE_ADDON to an existing .node file.",
     );
   }
-}
-
-export function buildNativeFile(input: NativeFileInput): NativeFileOutput {
-  const facts = extractFileFacts(
-    input.source,
-    input.filePath,
-    input.workspaceImports,
-    input.workspaceExports,
-  );
-  return buildFromFacts(facts, input);
 }
 
 export function buildFromFacts(

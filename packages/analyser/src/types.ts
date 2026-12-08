@@ -203,19 +203,11 @@ export interface WorkerSessionConfig {
   tsConfigBaseUrl?: string | undefined;
   /** Analysed file keys (`/src/App.tsx`) for case-exact import probing. */
   knownFilePaths?: string[] | undefined;
-  /** Native only: local import names that resolve inside the workspace. */
-  nativeWorkspaceImports?: Record<string, string[]> | undefined;
-  /** Native only: local import name -> resolved workspace export id. */
-  nativeWorkspaceExports?: Record<string, Record<string, string>> | undefined;
 }
-
-import type { FileFacts } from "../scripts/native/index.ts";
 
 export interface FileBatchTask {
   type: "analyze_files";
   filePaths: string[];
-  /** Per-file facts from the native workspace signature pass. */
-  nativeFacts?: Record<string, FileFacts>;
 }
 
 /**
