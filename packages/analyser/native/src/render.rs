@@ -615,6 +615,7 @@ pub(crate) fn extract_render_model(
     }
 
     sim.replay_pending();
+    sim.propagate_deferred();
     sim.fill_dependency_ids();
 
     for (parent, children) in &sim.render_children {
@@ -1002,7 +1003,7 @@ impl<'a> Sim<'a> {
                     lookup_name,
                     loc,
                     owner_index,
-                    true,
+                    !node.deferred,
                 );
                 let resolved_id = resolved_id.filter(|id| {
                     self.arena.candidates.iter().enumerate().any(|(index, candidate)| {
@@ -1711,6 +1712,25 @@ impl<'a> Sim<'a> {
             );
         }
         self.replaying = false;
+    }
+
+    /// A deferred render replays from `resolve()` after usage relations and
+    /// every variable exist. Descendants of such a render replay with it, so
+    /// they see the completed file even when their own tag mounted directly.
+    fn propagate_deferred(&mut self) {
+        let own: Vec<bool> = self
+            .nodes_out
+            .iter()
+            .map(|node| self.is_deferred_render(&node.tag, &node.kind, node.is_dependency))
+            .collect();
+        for index in 0..self.nodes_out.len() {
+            let inherited = self.nodes_out[index]
+                .parent_id
+                .as_deref()
+                .and_then(|parent| self.index.get(parent).copied())
+                .is_some_and(|parent| self.nodes_out[parent].deferred);
+            self.nodes_out[index].deferred = own[index] || inherited;
+        }
     }
 
     fn nearest_component(&self, candidate: usize) -> Option<usize> {
