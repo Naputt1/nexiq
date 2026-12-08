@@ -225,7 +225,7 @@ impl RenderData {
                         }
                     }
                 }
-                current = arena.parent[index];
+                current = arena.scopes[arena.placement[index]].owner;
             }
             arena
                 .name_maps
@@ -901,18 +901,10 @@ impl<'a> Sim<'a> {
         }
     }
 
-    fn lookup_name_id(&self, name: &str, loc: LocFact, visible: bool) -> Option<String> {
-        let scope = self
-            .deepest_variable(loc)
-            .and_then(|candidate| self.arena.var_scope[candidate])
-            .unwrap_or(0);
-        self.lookup_name_id_in_scope(name, scope, visible)
-    }
-
     fn lookup_name_id_for(
         &self,
         name: &str,
-        loc: LocFact,
+        _loc: LocFact,
         owner: Option<usize>,
         visible: bool,
     ) -> Option<String> {
@@ -923,9 +915,9 @@ impl<'a> Sim<'a> {
                     return Some(id);
                 }
             }
-            current = self.arena.parent[index];
+            current = self.arena.scopes[self.arena.placement[index]].owner;
         }
-        self.lookup_name_id(name, loc, visible)
+        self.lookup_name_id_in_scope(name, 0, visible)
     }
 
     fn lookup_name_id_in_scope(
