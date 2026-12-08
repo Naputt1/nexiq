@@ -939,8 +939,7 @@ impl<'a> Collector<'a> {
                     }
                 }
                 AstKind::TSQualifiedName(qualified) => {
-                    let right = &qualified.right;
-                    self.handle_type_qualified(node_id, right.name.as_str(), right.span);
+                    self.handle_qualified_type_name(node_id, qualified);
                 }
                 AstKind::TSTypeAliasDeclaration(declaration) => {
                     let name = declaration.id.name.as_str();
@@ -1036,6 +1035,27 @@ impl<'a> Collector<'a> {
             &owner,
             &extras,
         );
+    }
+
+    /// Babel visits the left side of a qualified type name before its right
+    /// side; oxc gives us the whole chain on the parent node, so emit the
+    /// identifiers from the root down.
+    fn handle_qualified_type_name(
+        &mut self,
+        node_id: oxc_syntax::node::NodeId,
+        qualified: &TSQualifiedName<'_>,
+    ) {
+        match &qualified.left {
+            TSTypeName::IdentifierReference(identifier) => {
+                self.handle_type_qualified(node_id, identifier.name.as_str(), identifier.span);
+            }
+            TSTypeName::QualifiedName(inner) => {
+                self.handle_qualified_type_name(node_id, inner);
+            }
+            TSTypeName::ThisExpression(_) => {}
+        }
+        let right = &qualified.right;
+        self.handle_type_qualified(node_id, right.name.as_str(), right.span);
     }
 
     /// Babel visits the right-hand IdentifierName of a TSQualifiedName
@@ -1800,38 +1820,6 @@ impl<'a> Collector<'a> {
                     if matches!(member.object, Expression::ThisExpression(_))
                         && member.property.name == "state"
                         && matches!(assignment.right, Expression::ObjectExpression(_))
-            )
-        })
-    }
-
-    fn class_has_state_assignment(&self, class: usize) -> bool {
-        let class_loc = self.arena.candidates[class].loc;
-        let Some(span) = self.nodes.iter().find_map(|node| match node.kind() {
-            AstKind::Class(class_node)
-                if class_node
-                    .id
-                    .as_ref()
-                    .is_some_and(|id| self.loc(id.span.start) == class_loc) =>
-            {
-                Some(class_node.span())
-            }
-            _ => None,
-        }) else {
-            return false;
-        };
-        self.nodes.iter().any(|node| {
-            let node_span = node.kind().span();
-            if node_span.start < span.start || node_span.end > span.end {
-                return false;
-            }
-            let AstKind::AssignmentExpression(assignment) = node.kind() else {
-                return false;
-            };
-            matches!(
-                assignment.left.as_simple_assignment_target(),
-                Some(SimpleAssignmentTarget::StaticMemberExpression(member))
-                    if matches!(member.object, Expression::ThisExpression(_))
-                        && member.property.name == "state"
             )
         })
     }

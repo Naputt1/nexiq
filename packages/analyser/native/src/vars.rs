@@ -40,12 +40,16 @@ pub struct VarFact {
     /// Display name: identifier name, `anonymous@line:column`, `jsx@line:column`
     /// or the generated pattern source for destructuring patterns.
     pub name: String,
+    /// Parent variable id, when this declaration is nested in another one.
+    pub parent_id: Option<String>,
     /// `function` | `data` | `jsx` | `class`.
     #[napi(js_name = "type")]
     pub type_: String,
     pub loc: LocFact,
     /// Direct children the native walk can derive (M3b/M4 may add more).
     pub child_count: u32,
+    /// Full `VariableName` pattern, JSON (`getPattern` shape with ids).
+    pub name_json: String,
     /// `const` | `let` | `var` | `using` | `await using` when applicable.
     pub declaration_kind: Option<String>,
     /// `ComponentFileVarDependency` map (`id -> { id, name }`), JSON.
@@ -79,6 +83,8 @@ pub struct VarFact {
     pub prop_type_json: Option<String>,
     /// `ClassComponentVariable.stateType`, JSON.
     pub state_type_json: Option<String>,
+    /// `StateVariable.setter` (`this.setState` for class states).
+    pub setter: Option<String>,
     /// `BaseFunctionVariable.superClass`, JSON.
     pub super_class_json: Option<String>,
     /// `Variable.isStatic` for class members.
@@ -89,6 +95,10 @@ pub struct VarFact {
     pub component_type: Option<String>,
     /// `ComponentVariable.contexts`.
     pub contexts: Option<Vec<String>>,
+    /// `ComponentVariable.forwardRef`.
+    pub forward_ref: Option<bool>,
+    /// `ComponentVariable.memo`.
+    pub memo: Option<bool>,
     /// `JSXVariable.srcId`.
     pub src_id: Option<String>,
     /// Root render tree owned by this variable (`ComponentFileVarJSX.render`).
@@ -241,6 +251,9 @@ pub struct BlockedVarFact {
     pub column: u32,
     /// Direct children the model derives (report-only until M4).
     pub child_count: u32,
+    /// The blocked variable serialized exactly as `File.getBlockedVars`
+    /// would (`getData()` of the variable, nested `var` included).
+    pub variable: Option<VarFact>,
 }
 
 pub(crate) struct VariableModel {
@@ -248,6 +261,7 @@ pub(crate) struct VariableModel {
     pub block_scopes: Vec<BlockScopeFact>,
     pub blocked_vars: Vec<BlockedVarFact>,
     pub relations: Vec<crate::RelationFact>,
+    pub dynamic_imports: Vec<crate::DynamicImportFact>,
 }
 
 /// An arena with no candidates, for expression printing that needs no variable
@@ -264,6 +278,10 @@ pub(crate) fn empty_arena() -> VarArena {
         name_maps: Vec::new(),
         loc_map: HashMap::new(),
         specials: Vec::new(),
+        name_json: Vec::new(),
+        component_flags: Vec::new(),
+        block_order: Vec::new(),
+        enum_parents: Vec::new(),
     }
 }
 
@@ -288,6 +306,14 @@ pub(crate) struct VarArena {
     pub loc_map: HashMap<(u32, u32), usize>,
     /// Special (react hook) metadata, aligned with `candidates`.
     pub specials: Vec<Option<SpecialInfo>>,
+    /// `VariableName` JSON aligned with `candidates`.
+    pub name_json: Vec<String>,
+    /// `(forwardRef, memo)` component wrapper flags aligned with `candidates`.
+    pub component_flags: Vec<(bool, bool)>,
+    /// Block scopes in `Scope.getBlockScopes` order.
+    pub block_order: Vec<usize>,
+    /// Enum member candidate -> owning enum id.
+    pub enum_parents: Vec<Option<String>>,
 }
 
 /// Per-variable data computed after the scope arena exists (dependencies,
@@ -314,6 +340,9 @@ pub(crate) struct Extras {
     /// State variables a class creates outside the candidate model
     /// (`this.state = {...}` keys and `stateType` members).
     pub state_vars: Vec<Vec<VarFact>>,
+    /// Number of entries in `state_vars[owner]` created during traversal;
+    /// state-type members appended afterwards keep the JS resolution order.
+    pub state_traversal_counts: Vec<usize>,
     pub async_: Vec<Option<bool>>,
     pub call_ids: Vec<Option<String>>,
 }
@@ -477,7 +506,7 @@ pub(crate) fn extract_variable_model(
 
     compute_child_counts(&mut candidates[..normal_len], &block_spans);
 
-    let (block_scopes, blocked_vars, scopes, var_scopes, placement) =
+    let (block_scopes, blocked_vars, scopes, var_scopes, placement, block_order) =
         build_scopes(&ctx, &candidates, &specials, &block_spans);
 
     // Pattern ASTs keyed by the location the variable is created at, used to
@@ -499,6 +528,20 @@ pub(crate) fn extract_variable_model(
             _ => {}
         }
     }
+
+    let name_json: Vec<String> = candidates
+        .iter()
+        .map(|candidate| match patterns.get(&(candidate.loc.line, candidate.loc.column)) {
+            Some(pattern) => variable_name_json(&ctx, pattern, None).to_string(),
+            None => serde_json::json!({
+                "type": "identifier",
+                "name": candidate.name,
+                "loc": {"line": candidate.loc.line, "column": candidate.loc.column},
+                "id": crate::hash::id(&[&candidate.name]),
+            })
+            .to_string(),
+        })
+        .collect();
 
     let mut parent: Vec<Option<usize>> = vec![None; candidates.len()];
     for index in 0..candidates.len() {
@@ -590,6 +633,74 @@ pub(crate) fn extract_variable_model(
         loc_map.insert((loc.line, loc.column), index);
     }
 
+    // `ComponentVariable.forwardRef` / `memo` are set when the component
+    // candidate comes from a wrapper call (`forwardRef(() => ...)`,
+    // `memo(() => ...)`); derive them from the declarator of the candidate.
+    let mut component_by_span: HashMap<(u32, u32), usize> = HashMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        if candidate.kind == "component" {
+            component_by_span.insert((candidate.span.start, candidate.span.end), index);
+        }
+    }
+    let import_map: HashMap<String, ImportInfo> = imports
+        .iter()
+        .flat_map(|fact| {
+            fact.specifiers.iter().map(move |specifier| {
+                (
+                    specifier.local_name.clone(),
+                    ImportInfo {
+                        source: fact.source.clone(),
+                        type_: specifier.type_.clone(),
+                        imported_name: specifier.imported_name.clone(),
+                    },
+                )
+            })
+        })
+        .collect();
+    let mut component_flags = vec![(false, false); candidates.len()];
+    for node in nodes.iter() {
+        let AstKind::VariableDeclarator(declarator) = node.kind() else {
+            continue;
+        };
+        let Some(init) = &declarator.init else {
+            continue;
+        };
+        let Expression::CallExpression(call) = strip_parens(init) else {
+            continue;
+        };
+        let Some(&index) = component_by_span.get(&(declarator.span.start, declarator.span.end))
+        else {
+            continue;
+        };
+        component_flags[index] = (
+            is_forward_ref_call(&import_map, call),
+            is_react_memo_call(&import_map, call),
+        );
+    }
+
+    let mut enum_parents: Vec<Option<String>> = vec![None; candidates.len()];
+    for (_, node) in nodes.iter_enumerated() {
+        let AstKind::TSEnumDeclaration(declaration) = node.kind() else {
+            continue;
+        };
+        let loc = lines.loc(declaration.id.span.start);
+        let Some(parent) = candidates
+            .iter()
+            .position(|candidate| candidate.loc == loc && candidate.span == declaration.span)
+        else {
+            continue;
+        };
+        let parent_id = ids[parent].clone();
+        for (index, candidate) in candidates.iter().enumerate() {
+            if index != parent
+                && candidate.span.start >= declaration.span.start
+                && candidate.span.end <= declaration.span.end
+            {
+                enum_parents[index] = Some(parent_id.clone());
+            }
+        }
+    }
+
     let arena = VarArena {
         candidates,
         scopes,
@@ -601,6 +712,10 @@ pub(crate) fn extract_variable_model(
         name_maps,
         loc_map,
         specials,
+        name_json,
+        component_flags,
+        block_order,
+        enum_parents,
     };
     // Expression nodes reachable as call arguments/array elements, keyed by
     // span: `useRef`/`useContext` arguments and `reactDeps` entries.
@@ -653,7 +768,10 @@ pub(crate) fn extract_variable_model(
         &expressions,
     );
     render.resolve_missing_value_ids(|name, loc| state_dependency_id(&arena, &extras, name, loc));
-    let vars = emit_scope_vars(&arena, &render, &extras, 0);
+    // `File.addRender` resolves render dependency valueIds from usage
+    // relations, and usage needs the emitted JSX sources, so emit twice: a
+    // first pass feeds usage, the final pass carries the filled valueIds.
+    let pre_vars = emit_scope_vars(&arena, &render, &extras, 0);
     let mut jsx_src = std::collections::HashMap::new();
     for (index, candidate) in arena.candidates.iter().enumerate() {
         if candidate.type_ != "jsx" {
@@ -687,7 +805,7 @@ pub(crate) fn extract_variable_model(
             }
         }
     }
-    collect_emitted_jsx_src(&vars, path, &mut jsx_src);
+    collect_emitted_jsx_src(&pre_vars, path, &mut jsx_src);
     let relations = crate::usage::collect_usage(
         path,
         lines,
@@ -698,12 +816,148 @@ pub(crate) fn extract_variable_model(
         &mut extras,
         &import_map,
     );
+    render.fill_usage_value_ids(&arena, &relations);
+    let vars = emit_scope_vars(&arena, &render, &extras, 0);
+    // Blocked variables are excluded from `fileData.var`; serialize each one
+    // exactly as the analyser's `getBlockedVars` would (nested `var`/renders
+    // included), in the same scope/var order `build_scopes` used.
+    let mut blocked_vars = blocked_vars;
+    let mut blocked_cursor = 0;
+    for scope_index in &arena.block_order {
+        for &var_index in &arena.scopes[*scope_index].vars {
+            if let Some(entry) = blocked_vars.get_mut(blocked_cursor) {
+                entry.variable = Some(emit_var(&arena, &render, &extras, var_index));
+            }
+            blocked_cursor += 1;
+        }
+    }
+    // `File.addRender` materializes a `jsx@line:column` variable when a root
+    // render has no surrounding candidate. Those variables live in the
+    // deepest block scope and are serialized only through `getBlockedVars`.
+    for (loc, src_id, render_fact) in render.anonymous_roots() {
+        if arena.loc_map.contains_key(&(loc.line, loc.column)) {
+            continue;
+        }
+        let mut block: Option<SpanLoc> = None;
+        for scope in &arena.scopes {
+            let Some(span) = scope.block else {
+                continue;
+            };
+            let inside = (span.start.line < loc.line
+                || (span.start.line == loc.line && span.start.column <= loc.column))
+                && (loc.line < span.end.line
+                    || (loc.line == span.end.line && loc.column < span.end.column));
+            if !inside {
+                continue;
+            }
+            let smaller = block.is_none_or(|current| {
+                let current_size = (current.end.line - current.start.line) * 10_000
+                    + current.end.column
+                    - current.start.column;
+                let next_size = (span.end.line - span.start.line) * 10_000
+                    + span.end.column
+                    - span.start.column;
+                next_size < current_size
+            });
+            if smaller {
+                block = Some(span);
+            }
+        }
+        let Some(block) = block else {
+            continue;
+        };
+        let name = format!("jsx@{}:{}", loc.line, loc.column);
+        let id = crate::hash::id(&[path, &name]);
+        let name_id = crate::hash::id(&[&name]);
+        blocked_vars.push(BlockedVarFact {
+            block_start: block.start,
+            block_end: block.end,
+            kind: "normal".to_string(),
+            name_type: "identifier".to_string(),
+            name: name.clone(),
+            type_: "jsx".to_string(),
+            line: loc.line,
+            column: loc.column,
+            child_count: 0,
+            variable: Some(VarFact {
+                setter: None,
+                id,
+                kind: "normal".to_string(),
+                name_type: "identifier".to_string(),
+                name: name.clone(),
+                type_: "jsx".to_string(),
+                loc,
+                child_count: 0,
+                parent_id: None,
+                name_json: serde_json::json!({
+                    "type": "identifier",
+                    "name": name,
+                    "loc": {"line": loc.line, "column": loc.column},
+                    "id": name_id,
+                })
+                .to_string(),
+                declaration_kind: None,
+                dependencies_json: "{}".to_string(),
+                states: None,
+                refs: None,
+                hooks: None,
+                effects_json: None,
+                react_deps_json: None,
+                call_json: None,
+                default_data_json: None,
+                context: None,
+                async_: None,
+                return_json: None,
+                scope: None,
+                prop_name: None,
+                props_json: None,
+                prop_type_json: None,
+                state_type_json: None,
+                super_class_json: None,
+                is_static: None,
+                member_kind: None,
+                component_type: None,
+                contexts: None,
+                forward_ref: None,
+                memo: None,
+                src_id: Some(src_id),
+                render: Some(render_fact),
+                children: Vec::new(),
+                var: Vec::new(),
+            }),
+        });
+    }
+
+    let dynamic_imports = nodes
+        .iter()
+        .filter_map(|node| {
+            let AstKind::ImportExpression(import) = node.kind() else {
+                return None;
+            };
+            let source = match &import.source {
+                Expression::StringLiteral(literal) => literal.value.as_str(),
+                Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                    Some(template.quasis.first()?.value.raw.as_str())
+                }
+                _ => return None,
+            }?;
+            let loc = lines.loc(import.span.start);
+            Some(crate::DynamicImportFact {
+                source: source.to_string(),
+                owner: deepest_variable_at(&arena, loc)
+                    .map(|index| arena.ids[index].clone())
+                    .unwrap_or_else(|| format!("scope:module:{path}")),
+                loc,
+            })
+        })
+        .collect();
 
     VariableModel {
         vars,
         block_scopes,
         blocked_vars,
         relations,
+        dynamic_imports,
     }
 }
 
@@ -949,6 +1203,39 @@ fn emit_scope_vars(
 ) -> Vec<VarFact> {
     let mut out = Vec::new();
     for &index in &arena.scopes[scope].vars {
+        out.push(emit_var(arena, render, extras, index));
+    }
+    if let Some(owner) = arena.scopes[scope].owner {
+        // JS adds state variables while traversing the member that creates them,
+        // so those sit in source order among the other class members (and their
+        // position participates in the parent hash). Members discovered only
+        // from the `State` type are appended by the resolve pass instead.
+        let traversal = extras.state_traversal_counts[owner];
+        for (index, state) in extras.state_vars[owner].iter().enumerate() {
+            if index >= traversal {
+                out.push(state.clone());
+                continue;
+            }
+            let position = out
+                .iter()
+                .position(|existing| {
+                    (existing.loc.line, existing.loc.column)
+                        > (state.loc.line, state.loc.column)
+                })
+                .unwrap_or(out.len());
+            out.insert(position, state.clone());
+        }
+    }
+    out
+}
+
+fn emit_var(
+    arena: &VarArena,
+    render: &crate::render::RenderData,
+    extras: &Extras,
+    index: usize,
+) -> VarFact {
+    {
         let candidate = &arena.candidates[index];
         let var = match arena.var_scope[index] {
             Some(child) => emit_scope_vars(arena, render, extras, child),
@@ -982,7 +1269,19 @@ fn emit_scope_vars(
         } else {
             None
         };
-        out.push(VarFact {
+        let mut dependencies = extras.dependencies[index].clone();
+        if candidate.type_ == "jsx" {
+            let loc_by_id: std::collections::HashMap<&str, (u32, u32)> = arena
+                .ids
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (id.as_str(), (arena.candidates[index].loc.line, arena.candidates[index].loc.column)))
+                .collect();
+            if dependencies.iter().all(|dependency| loc_by_id.contains_key(dependency.id.as_str())) {
+                dependencies.sort_by_key(|dependency| loc_by_id[dependency.id.as_str()]);
+            }
+        }
+        VarFact {
             id: arena.ids[index].clone(),
             kind: candidate.kind.to_string(),
             name_type: candidate.name_type.to_string(),
@@ -990,11 +1289,10 @@ fn emit_scope_vars(
             type_: candidate.type_.to_string(),
             loc: candidate.loc,
             child_count: candidate.child_count,
+            parent_id: arena.enum_parents[index].clone(),
+            name_json: arena.name_json[index].clone(),
             declaration_kind: candidate.declaration_kind.map(str::to_string),
-            dependencies_json: deps_json(
-                &extras.dependencies[index],
-                &extras.dependency_paths[index],
-            ),
+            dependencies_json: deps_json(&dependencies, &extras.dependency_paths[index]),
             states: react_fn.then(|| extras.states[index].clone()),
             refs: react_fn.then(|| extras.refs[index].clone()),
             hooks: react_fn.then(|| extras.hooks[index].clone()),
@@ -1043,6 +1341,7 @@ fn emit_scope_vars(
             state_type_json: extras.state_type[index]
                 .as_ref()
                 .map(serde_json::Value::to_string),
+            setter: (candidate.kind == "state" && candidate.name == "state").then(|| "setState".to_string()),
             super_class_json: extras.super_class[index]
                 .as_ref()
                 .map(serde_json::Value::to_string),
@@ -1056,6 +1355,8 @@ fn emit_scope_vars(
                 }
             }),
             contexts: is_component.then(Vec::new),
+            forward_ref: (is_component && arena.component_flags[index].0).then_some(true),
+            memo: (is_component && arena.component_flags[index].1).then_some(true),
             src_id: render
                 .jsx_src(index)
                 .map(|src| resolve_state_src(arena, &extras, index, src)),
@@ -1073,12 +1374,8 @@ fn emit_scope_vars(
                 Vec::new()
             },
             var,
-        });
+        }
     }
-    if let Some(owner) = arena.scopes[scope].owner {
-        out.extend(extras.state_vars[owner].iter().cloned());
-    }
-    out
 }
 
 fn name_id_json(dependency: &NameId) -> serde_json::Value {
@@ -1109,6 +1406,7 @@ fn build_scopes(
     Vec<BlockedVarFact>,
     Vec<ScopeNode>,
     Vec<Option<usize>>,
+    Vec<usize>,
     Vec<usize>,
 ) {
     let mut scopes = vec![ScopeNode {
@@ -1199,8 +1497,7 @@ fn build_scopes(
         }
     }
 
-    let mut block_scopes = Vec::new();
-    let mut blocked_vars = Vec::new();
+    let mut block_entries: Vec<(usize, BlockScopeFact, Vec<BlockedVarFact>)> = Vec::new();
     for index in 0..scopes.len() {
         let Some(span) = scopes[index].block else {
             continue;
@@ -1231,16 +1528,11 @@ fn build_scopes(
             None
         };
 
-        block_scopes.push(BlockScopeFact {
-            start: span.start,
-            end: span.end,
-            parent,
-        });
-
+        let mut scoped_blocked = Vec::new();
         for &var in &scopes[index].vars {
             let candidate = &candidates[var];
             let child_count = var_scopes[var].map_or(0, |scope| scopes[scope].vars.len() as u32);
-            blocked_vars.push(BlockedVarFact {
+            scoped_blocked.push(BlockedVarFact {
                 block_start: span.start,
                 block_end: span.end,
                 kind: candidate.kind.to_string(),
@@ -1250,11 +1542,69 @@ fn build_scopes(
                 line: candidate.loc.line,
                 column: candidate.loc.column,
                 child_count,
+                variable: None,
             });
+        }
+        block_entries.push((
+            index,
+            BlockScopeFact {
+                start: span.start,
+                end: span.end,
+                parent,
+            },
+            scoped_blocked,
+        ));
+    }
+
+    // `Scope.getBlockScopes` walks the variable map first (recursing into
+    // function/class scopes) and then the sorted child block scopes, which is
+    // not the source order `build_scopes` created them in.
+    fn collect_block_scopes(
+        scope: usize,
+        scopes: &[ScopeNode],
+        var_scopes: &[Option<usize>],
+        order: &mut Vec<usize>,
+    ) {
+        for &var in &scopes[scope].vars {
+            if let Some(child) = var_scopes[var] {
+                collect_block_scopes(child, scopes, var_scopes, order);
+            }
+        }
+        let mut children = scopes[scope].block_children.clone();
+        children.sort_by_key(|child| {
+            let block = scopes[*child].block.expect("block child has a span");
+            (block.start.line, block.start.column)
+        });
+        for child in children {
+            order.push(child);
+            collect_block_scopes(child, scopes, var_scopes, order);
+        }
+    }
+    let mut block_order = Vec::new();
+    collect_block_scopes(0, &scopes, &var_scopes, &mut block_order);
+
+    let mut entries: std::collections::HashMap<usize, (BlockScopeFact, Vec<BlockedVarFact>)> =
+        block_entries
+            .into_iter()
+            .map(|(index, fact, blocked)| (index, (fact, blocked)))
+            .collect();
+    let mut block_scopes = Vec::with_capacity(block_order.len());
+    let mut blocked_vars = Vec::new();
+    for index in &block_order {
+        if let Some((fact, mut blocked)) = entries.remove(index) {
+            block_scopes.push(fact);
+            blocked_vars.append(&mut blocked);
         }
     }
 
-    (block_scopes, blocked_vars, scopes, var_scopes, placement_of)
+    (
+        block_scopes,
+        blocked_vars,
+        scopes,
+        var_scopes,
+        placement_of,
+        block_order,
+    )
 }
 
 fn is_react_scope_owner(candidate: &Candidate) -> bool {
@@ -2561,6 +2911,31 @@ fn react_hook_info_split(
     }
 }
 
+fn is_react_memo_call(imports: &HashMap<String, ImportInfo>, call: &CallExpression<'_>) -> bool {
+    match strip_parens(&call.callee) {
+        Expression::Identifier(identifier) => imports
+            .get(identifier.name.as_str())
+            .is_some_and(|import| {
+                import.source == "react"
+                    && import.type_ == "named"
+                    && import.imported_name.as_deref() == Some("memo")
+            }),
+        Expression::StaticMemberExpression(member) => {
+            if member.property.name != "memo" {
+                return false;
+            }
+            let Expression::Identifier(object) = &member.object else {
+                return false;
+            };
+            imports.get(object.name.as_str()).is_some_and(|import| {
+                import.source == "react"
+                    && (import.type_ == "default" || import.type_ == "namespace")
+            })
+        }
+        _ => false,
+    }
+}
+
 fn is_forward_ref_call(imports: &HashMap<String, ImportInfo>, call: &CallExpression<'_>) -> bool {
     match strip_parens(&call.callee) {
         Expression::Identifier(identifier) => {
@@ -2780,6 +3155,109 @@ fn key_name(key: &PropertyKey<'_>) -> Option<String> {
         PropertyKey::PrivateIdentifier(identifier) => Some(identifier.name.to_string()),
         PropertyKey::StringLiteral(literal) => Some(literal.value.display().to_string()),
         _ => None,
+    }
+}
+
+/// Reproduce the analyser's `getPattern` `VariableName` tree, ids included.
+/// `parent_path` is the id path the pattern is nested under (`None` at the
+/// declaration root).
+fn variable_name_json(
+    ctx: &Ctx<'_, '_, '_>,
+    pattern: &BindingPattern<'_>,
+    parent_path: Option<&str>,
+) -> serde_json::Value {
+    let loc_json = |loc: LocFact| serde_json::json!({"line": loc.line, "column": loc.column});
+    let path_of = |suffix: &str| match parent_path {
+        Some(parent) => format!("{parent}-{suffix}"),
+        None => suffix.to_string(),
+    };
+    match pattern {
+        BindingPattern::BindingIdentifier(identifier) => {
+            let path = path_of(identifier.name.as_str());
+            serde_json::json!({
+                "type": "identifier",
+                "name": identifier.name.as_str(),
+                "loc": loc_json(ctx.loc(identifier.span.start)),
+                "id": crate::hash::id(&[&path]),
+            })
+        }
+        BindingPattern::ObjectPattern(object) => {
+            let pattern_id = path_of("obj");
+            let raw = pattern_display(ctx.source, ctx.lines, ctx.nodes, pattern)
+                .map(|(_, raw)| raw)
+                .unwrap_or_default();
+            let mut properties = Vec::new();
+            for property in &object.properties {
+                let key = if property.computed {
+                    "computed".to_string()
+                } else {
+                    key_name(&property.key).unwrap_or_else(|| "computed".to_string())
+                };
+                let child_path = format!("{pattern_id}-{key}");
+                properties.push(serde_json::json!({
+                    "key": key,
+                    "value": variable_name_json(ctx, &property.value, Some(&child_path)),
+                    "loc": loc_json(ctx.loc(property.key.span().start)),
+                }));
+            }
+            if let Some(rest) = &object.rest {
+                let rest_path = format!("{pattern_id}-rest");
+                properties.push(serde_json::json!({
+                    "key": "rest",
+                    "value": {
+                        "type": "rest",
+                        "argument": variable_name_json(ctx, &rest.argument, Some(&rest_path)),
+                        "loc": loc_json(ctx.loc(rest.argument.span().start)),
+                        "id": crate::hash::id(&[&rest_path]),
+                    },
+                    "loc": loc_json(ctx.loc(rest.span.start)),
+                }));
+            }
+            serde_json::json!({
+                "type": "object",
+                "properties": properties,
+                "raw": raw,
+                "loc": loc_json(ctx.loc(object.span.start)),
+                "id": crate::hash::id(&[&pattern_id]),
+            })
+        }
+        BindingPattern::ArrayPattern(array) => {
+            let pattern_id = path_of("arr");
+            let raw = pattern_display(ctx.source, ctx.lines, ctx.nodes, pattern)
+                .map(|(_, raw)| raw)
+                .unwrap_or_default();
+            let mut elements = Vec::new();
+            for (index, element) in array.elements.iter().enumerate() {
+                let child_path = format!("{pattern_id}-{index}");
+                let Some(element) = element else {
+                    elements.push(serde_json::Value::Null);
+                    continue;
+                };
+                elements.push(serde_json::json!({
+                    "type": "element",
+                    "value": variable_name_json(ctx, element, Some(&child_path)),
+                    "loc": loc_json(ctx.loc(element.span().start)),
+                }));
+            }
+            if let Some(rest) = &array.rest {
+                let child_path = format!("{pattern_id}-{}", array.elements.len());
+                elements.push(serde_json::json!({
+                    "type": "rest",
+                    "value": variable_name_json(ctx, &rest.argument, Some(&child_path)),
+                    "loc": loc_json(ctx.loc(rest.span.start)),
+                }));
+            }
+            serde_json::json!({
+                "type": "array",
+                "elements": elements,
+                "raw": raw,
+                "loc": loc_json(ctx.loc(array.span.start)),
+                "id": crate::hash::id(&[&pattern_id]),
+            })
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            variable_name_json(ctx, &assignment.left, parent_path)
+        }
     }
 }
 
@@ -3728,7 +4206,14 @@ fn resolve_react_dep(arena: &VarArena, extras: &Extras, owner: usize, name: &str
         }
     }
     for prop in &prop_candidates {
-        if extras.prop_names[owner].iter().any(|item| item == prop) {
+        // `prop_names` only covers destructured parameters and same-file type
+        // annotations. Props discovered from `props.foo` are in the props
+        // list, which is exact; `ReactFunctionVariable.resolveReactDependencies`
+        // checks it before falling back to scope name lookup (the fallback
+        // would otherwise pick a same-named state).
+        if prop_exists(&extras.props[owner], prop)
+            || extras.prop_names[owner].iter().any(|item| item == prop)
+        {
             return format!("{}:prop:{}", arena.ids[owner], prop);
         }
     }
@@ -3832,6 +4317,16 @@ fn nested_argument_function<'ast, 'node>(
     None
 }
 
+/// Local name bound by a pattern, e.g. `hasPreviewImage` in
+/// `{has_preview_image: hasPreviewImage}`.
+fn binding_leaf_name(pattern: &BindingPattern<'_>) -> Option<String> {
+    match pattern {
+        BindingPattern::BindingIdentifier(identifier) => Some(identifier.name.to_string()),
+        BindingPattern::AssignmentPattern(assignment) => binding_leaf_name(&assignment.left),
+        _ => None,
+    }
+}
+
 fn pattern_prop_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) {
     match pattern {
         BindingPattern::BindingIdentifier(identifier) => {
@@ -3842,7 +4337,12 @@ fn pattern_prop_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) {
                 if property.computed {
                     continue;
                 }
-                if let Some(name) = key_name(&property.key) {
+                // The analyser's prop name is the local binding, not the
+                // source key: `{has_preview_image: hasPreviewImage}` creates a
+                // prop named `hasPreviewImage`.
+                if let Some(name) = binding_leaf_name(&property.value)
+                    .or_else(|| key_name(&property.key))
+                {
                     out.push(name);
                 }
             }
@@ -5022,6 +5522,7 @@ fn push_state_var(
     name: &str,
     loc: LocFact,
     state_type: Option<&serde_json::Value>,
+    setter: &str,
 ) {
     let id = crate::hash::id(&[path, component_id, "state", name]);
     if extras.states[owner].iter().any(|existing| existing == &id) {
@@ -5036,6 +5537,14 @@ fn push_state_var(
         type_: "data".to_string(),
         loc,
         child_count: 0,
+        parent_id: None,
+        name_json: serde_json::json!({
+            "type": "identifier",
+            "name": name,
+            "loc": {"line": loc.line, "column": loc.column},
+            "id": crate::hash::id(&[path, component_id, "state-name", name]),
+        })
+        .to_string(),
         declaration_kind: None,
         dependencies_json: "{}".to_string(),
         states: None,
@@ -5053,11 +5562,14 @@ fn push_state_var(
         props_json: None,
         prop_type_json: None,
         state_type_json: state_type.map(serde_json::Value::to_string),
+        setter: Some(setter.to_string()),
         super_class_json: None,
         is_static: None,
         member_kind: None,
         component_type: None,
         contexts: None,
+        forward_ref: None,
+        memo: None,
         src_id: None,
         render: None,
         children: Vec::new(),
@@ -5101,6 +5613,7 @@ fn compute_extras<'a>(
         is_static: vec![None; count],
         member_kind: vec![None; count],
         state_vars: (0..count).map(|_| Vec::new()).collect(),
+        state_traversal_counts: vec![0; count],
         async_: vec![None; count],
         call_ids: vec![None; count],
     };
@@ -5224,7 +5737,7 @@ fn compute_extras<'a>(
     // Class state variables: `this.state = {...}` assignments and `state = {...}`
     // class fields, in AST (enter) order, followed by `stateType` members.
     for (_, node) in nodes.iter_enumerated() {
-        let (value, loc, owner) = match node.kind() {
+        let (value, loc, owner, setter) = match node.kind() {
             AstKind::AssignmentExpression(assignment) => {
                 let AssignmentTarget::StaticMemberExpression(member) = &assignment.left else {
                     continue;
@@ -5244,6 +5757,7 @@ fn compute_extras<'a>(
                     Some(&assignment.right),
                     ctx.loc(member.property.span.start),
                     owner,
+                    "this.setState",
                 )
             }
             AstKind::CallExpression(call) => {
@@ -5268,7 +5782,12 @@ fn compute_extras<'a>(
                     owner = owner.and_then(|index| arena.parent[index]);
                 }
                 let Some(owner) = owner else { continue };
-                (Some(argument), ctx.loc(member.property.span.start), owner)
+                (
+                    Some(argument),
+                    ctx.loc(member.property.span.start),
+                    owner,
+                    "this.setState",
+                )
             }
             AstKind::PropertyDefinition(property) => {
                 if !matches!(&property.key, PropertyKey::StaticIdentifier(identifier) if identifier.name == "state")
@@ -5282,7 +5801,7 @@ fn compute_extras<'a>(
                 let Some(value) = property.value.as_ref() else {
                     continue;
                 };
-                (Some(value), loc, owner)
+                (Some(value), loc, owner, "this.setState")
             }
             _ => continue,
         };
@@ -5314,12 +5833,16 @@ fn compute_extras<'a>(
                 &name,
                 loc,
                 state_type.as_ref(),
+                setter,
             );
         }
     }
 
     // `stateType` members are added for every class component with a state type,
     // after the initializer states (resolveComClassStateTsTypeID).
+    for owner in 0..count {
+        extras.state_traversal_counts[owner] = extras.state_vars[owner].len();
+    }
     for index in 0..count {
         if arena.candidates[index].kind != "component"
             || arena.candidates[index].type_ != "class"
@@ -5356,6 +5879,7 @@ fn compute_extras<'a>(
                 &name,
                 member_loc,
                 member_type.as_ref(),
+                "this.setState",
             );
         }
     }

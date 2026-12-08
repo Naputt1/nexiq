@@ -37,6 +37,15 @@ import type {
   WorkerSessionConfig,
 } from "./types.ts";
 import { resolvePath } from "./utils/path.ts";
+import {
+  assertNativeReady,
+  buildNativeFile,
+  nativeAnalyserEnabled,
+} from "./native/componentFile.ts";
+import {
+  buildNativeWorkspace,
+  type NativeWorkspace,
+} from "./native/workspace.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -284,6 +293,7 @@ export class PackageMaster {
   private readonly tsConfigBaseUrl: string | undefined;
   private readonly knownFilePaths: ReadonlySet<string>;
   private readonly componentDB: ComponentDB;
+  private nativeWorkspace: NativeWorkspace | undefined;
   private readonly packageRow: PackageRow | undefined;
   private readonly runId: string;
   private readonly startedAt: string;
@@ -505,9 +515,68 @@ export class PackageMaster {
     }
   }
 
+  /**
+   * Export/import signatures for every file in this package. Native extraction
+   * resolves imported component tags, hooks and prop types during traversal,
+   * where the JS analyser resolves them after all files are loaded; the maps
+   * hand the crate the same ids up front.
+   */
+  private getNativeWorkspace(): NativeWorkspace {
+    if (!this.nativeWorkspace) {
+      const paths = this.files.map((file) => `/${file}`);
+      this.nativeWorkspace = buildNativeWorkspace(
+        paths,
+        (filePath) =>
+          fs.readFileSync(resolvePath(this.srcDir, filePath), "utf-8"),
+        (filePath, source) =>
+          this.componentDB.getImportFileName(source, filePath),
+        (filePath, source) =>
+          this.componentDB.isDependency(source, filePath),
+      );
+    }
+    return this.nativeWorkspace;
+  }
+
   private runSingleThreadedAnalysis(fileName: string): AnalyserFile {
     this.componentDB.clearStack();
     const code = fs.readFileSync(resolvePath(this.srcDir, fileName), "utf-8");
+    if (nativeAnalyserEnabled()) {
+      assertNativeReady();
+      const existing = this.componentDB.getFile(fileName);
+      const workspace = this.getNativeWorkspace();
+      let built;
+      try {
+        built = buildNativeFile({
+          source: code,
+          filePath: fileName,
+          hash: existing.hash,
+          fingerPrint: existing.fingerPrint,
+          packageId:
+            this.packageJson.getPackageIdForFile(
+              resolvePath(this.srcDir, fileName),
+            ) || undefined,
+          resolveImport: (source) =>
+            this.componentDB.getImportFileName(source, fileName),
+          resolveDynamicImport: (source) =>
+            this.componentDB.resolveDynamicImportTarget(source, fileName),
+          workspaceImports: workspace.importsByFile.get(fileName),
+          workspaceExports: workspace.exportsByFile.get(fileName),
+        });
+      } catch (error) {
+        console.error(
+          `[native-analyser] extraction failed for ${fileName}; file will be recorded as failed`,
+          error,
+        );
+        throw error;
+      }
+      this.componentDB.replaceFile(fileName, built.fileData);
+      this.componentDB.loadBlockedVars(fileName, built.blockedVars);
+      this.componentDB.resolveLoadedTsTypes(fileName);
+      // The JS path resolves type declarations when adding them; native facts
+      // carry the unresolved declaration, so replay that step here and queue
+      // the same cross-file tasks.
+      return this.componentDB.getFile(fileName);
+    }
     const ast: File = parseCode(code);
     const kind = classifyFile(code);
 
@@ -800,6 +869,9 @@ export class PackageMaster {
       if (this.shouldUseWorkerPool(filesToAnalyze.length)) {
         const workerScript = resolveWorkerScript();
         const workerCount = this.getWorkerCount(filesToAnalyze.length);
+        const nativeWorkspace = nativeAnalyserEnabled()
+          ? this.getNativeWorkspace()
+          : undefined;
         const sessionConfig: WorkerSessionConfig = {
           srcDir: this.srcDir,
           viteAliases: this.viteAliases,
@@ -808,6 +880,12 @@ export class PackageMaster {
           tsConfigMap: this.tsConfigManager.toJSON(),
           tsConfigBaseUrl: this.tsConfigBaseUrl,
           knownFilePaths: [...this.knownFilePaths],
+          nativeWorkspaceImports: nativeWorkspace
+            ? Object.fromEntries(nativeWorkspace.importsByFile)
+            : undefined,
+          nativeWorkspaceExports: nativeWorkspace
+            ? Object.fromEntries(nativeWorkspace.exportsByFile)
+            : undefined,
         };
         let reusedPool = false;
         if (this.workerPoolProvider) {

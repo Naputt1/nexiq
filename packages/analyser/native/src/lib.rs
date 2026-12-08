@@ -115,6 +115,13 @@ pub struct RelationFact {
 }
 
 #[napi(object)]
+pub struct DynamicImportFact {
+    pub source: String,
+    pub owner: String,
+    pub loc: LocFact,
+}
+
+#[napi(object)]
 pub struct FileFacts {
     pub path: String,
     pub imports: Vec<ImportFact>,
@@ -127,6 +134,8 @@ pub struct FileFacts {
     pub block_scopes: Vec<BlockScopeFact>,
     pub blocked_vars: Vec<BlockedVarFact>,
     pub relations: Vec<RelationFact>,
+    /// Literal `import("...")` calls: raw source, owning variable and loc.
+    pub dynamic_imports: Vec<DynamicImportFact>,
     /// `TypeDataDeclare` records without the analyser-derived `id`/`name.id`,
     /// serialized as JSON.
     pub ts_types_json: String,
@@ -821,6 +830,7 @@ fn extract_with(
         block_scopes: variables.block_scopes,
         blocked_vars: variables.blocked_vars,
         relations: variables.relations,
+        dynamic_imports: variables.dynamic_imports,
         ts_types_json,
         entry_point_json,
     })

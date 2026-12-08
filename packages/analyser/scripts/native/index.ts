@@ -15,10 +15,17 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-export const DEFAULT_ADDON_PATH = path.resolve(
-  here,
-  "../../native/nexiq-analyser-native.node",
-);
+const ADDON_CANDIDATES = [
+  path.resolve(here, "../../native/nexiq-analyser-native.node"),
+  path.resolve(here, "../native/nexiq-analyser-native.node"),
+  path.resolve(here, "native/nexiq-analyser-native.node"),
+  path.resolve(process.cwd(), "native/nexiq-analyser-native.node"),
+  path.resolve(process.cwd(), "packages/analyser/native/nexiq-analyser-native.node"),
+];
+
+export const DEFAULT_ADDON_PATH =
+  ADDON_CANDIDATES.find((candidate) => fs.existsSync(candidate)) ??
+  ADDON_CANDIDATES[0]!;
 
 export type NativeLoc = {
   /** 1-based line. */
@@ -117,6 +124,8 @@ export type NativeEffect = {
 export type NativeVar = {
   /** Deterministic analyser id (`getDeterministicId(path, nameKey, ...)`). */
   id: string;
+  /** Full `VariableName` (`getPattern` shape, ids included). */
+  nameObject: unknown;
   /** `normal` | `component` | `hook` | `class`. */
   kind: string;
   /** `identifier` | `object` | `array`. */
@@ -128,6 +137,7 @@ export type NativeVar = {
   loc: NativeLoc;
   /** Direct children the native walk can derive (M3b/M4 may add more). */
   childCount: number;
+  parentId?: string | null;
   declarationKind: string | null;
   /** `ComponentFileVarDependency` map, keyed by id. */
   dependencies: Record<string, { id: string; name: string }>;
@@ -158,6 +168,7 @@ export type NativeVar = {
   /** `ComponentVariable.propType` / `ClassComponentVariable.stateType`. */
   propType?: unknown | undefined;
   stateType?: unknown | undefined;
+  setter?: string | null | undefined;
   /** `BaseFunctionVariable.superClass`. */
   superClass?: { name: string } | undefined;
   /** `Variable.isStatic` / `memberKind` for class members. */
@@ -166,6 +177,8 @@ export type NativeVar = {
   /** `ComponentVariable.componentType` / `contexts`. */
   componentType?: string | undefined;
   contexts?: string[] | undefined;
+  forwardRef?: boolean | undefined;
+  memo?: boolean | undefined;
   /** `JSXVariable.srcId`. */
   srcId?: string | undefined;
   /** Root render tree (`ComponentFileVarJSX.render`). */
@@ -216,6 +229,16 @@ export type NativeBlockedVar = {
   line: number;
   column: number;
   childCount: number;
+  /** The variable's full serialized tree (`File.getBlockedVars` value). */
+  variable?: NativeVar | null;
+};
+
+export type NativeDynamicImport = {
+  /** Raw module specifier as written, not resolved. */
+  source: string;
+  /** Id of the variable deepest at the call, or `scope:module:<path>`. */
+  owner: string;
+  loc: NativeLoc;
 };
 
 /** A type declaration name, before the analyser derives its id. */
@@ -278,6 +301,7 @@ export type FileFacts = {
   tsTypes: NativeTsType[];
   entryPoint: NativeEntryPoint | null;
   relations: NativeRelation[];
+  dynamicImports: NativeDynamicImport[];
 };
 
 /** Wire shape: JSON payloads are parsed by `extractFileFacts`. */
@@ -303,6 +327,7 @@ type RawVar = Omit<
   | "stateType"
   | "superClass"
 > & {
+  nameJson: string;
   dependenciesJson: string;
   effectsJson?: string;
   returnJson?: string;
@@ -312,20 +337,26 @@ type RawVar = Omit<
   propsJson?: string;
   propTypeJson?: string;
   stateTypeJson?: string;
+  setter?: string | null;
   superClassJson?: string;
   render: RawRender | null | undefined;
   children: RawRender[];
   var: RawVar[];
 };
 
+type RawBlockedVar = Omit<NativeBlockedVar, "variable"> & {
+  variable?: RawVar | null;
+};
+
 type RawFileFacts = Omit<
   FileFacts,
-  "tsTypes" | "entryPoint" | "vars" | "relations"
+  "tsTypes" | "entryPoint" | "vars" | "relations" | "blockedVars"
 > & {
   tsTypesJson: string;
   entryPointJson: string | null | undefined;
   vars: RawVar[];
   relations: RawRelation[];
+  blockedVars: RawBlockedVar[];
 };
 
 type Addon = {
@@ -340,7 +371,12 @@ type Addon = {
 let addon: Addon | null | undefined;
 
 function addonPath(): string {
-  return process.env.NEXIQ_NATIVE_ADDON || DEFAULT_ADDON_PATH;
+  const override = process.env.NEXIQ_NATIVE_ADDON;
+  if (override) return override;
+  return (
+    ADDON_CANDIDATES.find((candidate) => fs.existsSync(candidate)) ??
+    DEFAULT_ADDON_PATH
+  );
 }
 
 /** True when the addon binary exists; cheap, does not load it. */
@@ -392,6 +428,10 @@ export function extractFileFacts(
   const facts: FileFacts = {
     ...raw,
     vars: raw.vars.map(toNativeVar),
+    blockedVars: raw.blockedVars.map((blocked) => ({
+      ...blocked,
+      variable: blocked.variable ? toNativeVar(blocked.variable) : null,
+    })),
     relations: raw.relations.map((relation) => ({
       from_id: relation.fromId,
       to_id: relation.toId,
@@ -462,6 +502,7 @@ function toNativeVar(raw: RawVar): NativeVar {
   } = raw;
   const variable: NativeVar = {
     ...rest,
+    nameObject: JSON.parse(raw.nameJson) as unknown,
     declarationKind: raw.declarationKind ?? null,
     dependencies: JSON.parse(dependenciesJson || "{}") as NativeVar["dependencies"],
     effects: effectsJson ? (JSON.parse(effectsJson) as NativeVar["effects"]) : undefined,
@@ -476,6 +517,7 @@ function toNativeVar(raw: RawVar): NativeVar {
     props: propsJson ? (JSON.parse(propsJson) as NativeVar["props"]) : undefined,
     propType: propTypeJson ? (JSON.parse(propTypeJson) as unknown) : undefined,
     stateType: stateTypeJson ? (JSON.parse(stateTypeJson) as unknown) : undefined,
+    setter: raw.setter ?? undefined,
     superClass: superClassJson
       ? (JSON.parse(superClassJson) as NativeVar["superClass"])
       : undefined,
@@ -483,9 +525,6 @@ function toNativeVar(raw: RawVar): NativeVar {
     children: raw.children.map(toNativeRender),
     var: raw.var.map(toNativeVar),
   };
-  if (variable.effects && Object.keys(variable.effects).length === 0) {
-    delete variable.effects;
-  }
   if (variable.srcId === "") delete variable.srcId;
   return variable;
 }

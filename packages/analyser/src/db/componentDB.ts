@@ -1125,6 +1125,23 @@ export class ComponentDB {
     }
   }
 
+  /**
+   * Resolve type declarations that were loaded through `replaceFile` instead
+   * of `fileAddTsTypes` (native extraction). Mirrors the ids and resolve tasks
+   * `fileAddTsTypes` produces.
+   */
+  public resolveLoadedTsTypes(fileName: string) {
+    const file = this.files.get(fileName);
+    const declarations = [...file.tsTypes.values()].sort(
+      (a, b) => a.loc.line - b.loc.line || a.loc.column - b.loc.column,
+    );
+    file.clearTsTypes();
+    for (const declaration of declarations) {
+      const { id: _id, ...rest } = declaration;
+      this.fileAddTsTypes(fileName, rest as never);
+    }
+  }
+
   private _getValues<T>(collection: Map<string, T> | Record<string, T>) {
     if (collection instanceof Map) {
       return collection.values();

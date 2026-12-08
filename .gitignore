@@ -180,3 +180,4 @@ test-*.sqlite
 .opencode/
 report
 extensions
+.probe/

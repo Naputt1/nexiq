@@ -1281,6 +1281,12 @@ export class File {
     this.tsTypesID.set(nameKey, type);
   }
 
+  /** Re-add loaded native declarations in source order (M6a). */
+  public clearTsTypes() {
+    this.tsTypes.clear();
+    this.tsTypesID.clear();
+  }
+
   public addStateVariable(
     componentId: string,
     stateName: string,

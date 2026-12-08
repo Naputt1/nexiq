@@ -29,7 +29,7 @@ use oxc_syntax::precedence::GetPrecedence;
 use serde_json::{json, Value};
 
 use crate::hash;
-use crate::vars::VarArena;
+use crate::vars::{base_function_at, VarArena};
 use crate::{Lines, LocFact};
 
 /// Rendered dependency (`ComponentInfoRenderDependency`). Serialized into
@@ -78,6 +78,9 @@ pub(crate) struct RenderNode {
     render_index: u32,
     kind: String,
     child_ids: Vec<String>,
+    /// Variable whose usage relations fill `dependencies[].valueId`
+    /// (`File.addRender`'s `getDependenciesIds(variable.id, ...)`).
+    owner_id: Option<String>,
 }
 
 /// A render node serialized on a variable (`render` / `children`).
@@ -135,11 +138,7 @@ impl RenderData {
 
     pub(crate) fn children(&self, candidate: usize) -> Vec<RenderFact> {
         match self.children.get(&candidate) {
-            Some(children) => children
-                .iter()
-                .filter(|&&index| self.nodes[index].kind != "hook")
-                .map(|&index| self.fact(index))
-                .collect(),
+            Some(children) => children.iter().map(|&index| self.fact(index)).collect(),
             None => Vec::new(),
         }
     }
@@ -165,6 +164,136 @@ impl RenderData {
         }
     }
 
+    /// Reproduce `File.addRender`'s `getDependenciesIds`: each render
+    /// dependency gets the `valueId` of the usage relation that targets the
+    /// owning variable, then falls back to the owning scope chain.
+    pub(crate) fn fill_usage_value_ids(
+        &mut self,
+        arena: &VarArena,
+        relations: &[crate::RelationFact],
+    ) {
+        let mut labels_by_owner: HashMap<&str, HashMap<String, &str>> = HashMap::new();
+        for relation in relations {
+            if !relation.kind.starts_with("usage-") {
+                continue;
+            }
+            let Ok(data) = serde_json::from_str::<Value>(&relation.data_json) else {
+                continue;
+            };
+            let mut labels: Vec<String> = Vec::new();
+            if let Some(display) = data.get("displayLabel").and_then(Value::as_str) {
+                labels.push(display.to_string());
+                if let Some(base) = display.split(['.', '[', '?']).next() {
+                    labels.push(base.to_string());
+                }
+            }
+            if let Some(path) = data.get("accessPath").and_then(Value::as_array) {
+                let parts: Vec<&str> = path.iter().filter_map(Value::as_str).collect();
+                if !parts.is_empty() {
+                    labels.push(parts.join("."));
+                    labels.push(parts[parts.len() - 1].to_string());
+                }
+            }
+            let map = labels_by_owner
+                .entry(relation.to_id.as_str())
+                .or_default();
+            for label in labels {
+                map.entry(label).or_insert(relation.from_id.as_str());
+            }
+        }
+
+        let candidate_by_id: HashMap<&str, usize> = arena
+            .ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (id.as_str(), index))
+            .collect();
+        let scope_lookup = |owner: &str, name: &str| -> Option<String> {
+            let mut current = candidate_by_id.get(owner).copied();
+            while let Some(index) = current {
+                if matches!(arena.candidates[index].type_, "function" | "class") {
+                    if let Some(scope) = arena.var_scope[index] {
+                        if let Some(id) = arena.name_maps[scope].get(name) {
+                            return Some(id.clone());
+                        }
+                        if let Some(&candidate) = arena.var_maps[scope].get(name) {
+                            return Some(arena.ids[candidate].clone());
+                        }
+                    }
+                }
+                current = arena.parent[index];
+            }
+            arena
+                .name_maps
+                .first()
+                .and_then(|map| map.get(name))
+                .cloned()
+                .or_else(|| {
+                    arena
+                        .var_maps
+                        .first()
+                        .and_then(|map| map.get(name))
+                        .map(|&candidate| arena.ids[candidate].clone())
+                })
+        };
+
+        for node in &mut self.nodes {
+            let Some(owner) = node.owner_id.as_deref() else {
+                continue;
+            };
+            let labels = labels_by_owner.get(owner);
+            for dependency in &mut node.dependencies {
+                let Some(name) = dependency_lookup_name(dependency) else {
+                    continue;
+                };
+                if let Some(map) = labels {
+                    if let Some(id) = map.get(name) {
+                        let keep_existing = dependency
+                            .value_id
+                            .as_deref()
+                            .is_some_and(|existing| {
+                                existing.contains(":prop:")
+                                    || (existing.contains(":state:")
+                                        && id.contains(":state:"))
+                            });
+                        if !keep_existing {
+                            dependency.value_id = Some((*id).to_string());
+                        }
+                        continue;
+                    }
+                }
+                if dependency.value_id.is_some() {
+                    continue;
+                }
+                // `File.getDependenciesIds` only reaches the scope fallback
+                // when the owner is present in the root variable tree; block
+                // hidden JSX variables have no `parent` and stop there.
+                let named = dependency.value.get("refType").and_then(Value::as_str) == Some("named");
+                let visible = named
+                    && candidate_by_id
+                        .get(owner)
+                        .is_some_and(|&index| !crate::vars::hidden_from_variable_tree(arena, index));
+                if visible {
+                    if let Some(id) = scope_lookup(owner, &name) {
+                        dependency.value_id = Some(id);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Root render nodes that have no owning variable candidate. The analyser
+    /// materializes one `JSXVariable` per such root (`jsx@line:column`), which
+    /// is serialized only when it lives inside a block scope.
+    pub(crate) fn anonymous_roots(&self) -> Vec<(LocFact, String, RenderFact)> {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.parent_id.is_none())
+            .map(|(index, node)| (node.loc, node.instance_id.clone(), self.fact(index)))
+            .collect()
+    }
+
     fn fact(&self, index: usize) -> RenderFact {
         let node = &self.nodes[index];
         let dependencies: Vec<Value> = node.dependencies.iter().map(Dep::to_json).collect();
@@ -183,7 +312,6 @@ impl RenderData {
                 .child_ids
                 .iter()
                 .filter_map(|id| self.index.get(id))
-                .filter(|&&child| self.nodes[child].kind != "hook")
                 .map(|&child| self.fact(child))
                 .collect(),
         }
@@ -1274,6 +1402,28 @@ impl<'a> Sim<'a> {
             }
             None => 0,
         };
+        // `File.addRender` uses the JSX variable found at the render's own
+        // location; only when there is none does it fall back to the parent
+        // render's variable. That matters for dependency value ids because
+        // usage relations target the innermost JSX variable.
+        let parent_owner = parent
+            .as_ref()
+            .and_then(|parent| self.index.get(parent))
+            .and_then(|&parent_index| self.nodes_out[parent_index].owner_id.clone());
+        let owner_id = self
+            .jsx_candidate(loc)
+            .or_else(|| base_function_at(self.arena, loc))
+            .map(|candidate| self.arena.ids[candidate].clone())
+            .or_else(|| {
+                // `File.addRender` only fills dependency value ids when a
+                // variable owns the render; root renders with no variable are
+                // stored as blocked anonymous JSX vars without value ids.
+                if parent.is_some() {
+                    parent_owner
+                } else {
+                    None
+                }
+            });
         let index = self.nodes_out.len();
         self.nodes_out.push(RenderNode {
             id: instance_id.clone(),
@@ -1287,6 +1437,7 @@ impl<'a> Sim<'a> {
             render_index,
             kind: effective_kind,
             child_ids: Vec::new(),
+            owner_id,
         });
         self.index.insert(instance_id.clone(), index);
         if parent.is_none() {
@@ -1581,6 +1732,25 @@ impl<'a> Sim<'a> {
                 return;
             }
         }
+        if let Expression::CallExpression(call) = expression {
+            if let Some((base, segments)) = self.member_chain(&call.callee) {
+                if base == "this" && segments.len() >= 2 && segments[0] == "props" {
+                    let prop = &segments[1];
+                    out.push(Dep {
+                        id: hash::id(&[prop]),
+                        name: prop.to_string(),
+                        value: json!({
+                            "type": "ref",
+                            "refType": "named",
+                            "name": prop,
+                        }),
+                        value_id: None,
+                        value_path: Some(vec![prop.clone()]),
+                    });
+                    return;
+                }
+            }
+        }
         if let Some(value) = self.expression_data(expression) {
             out.push(Dep {
                 id: hash::id(&[name]),
@@ -1609,7 +1779,8 @@ impl<'a> Sim<'a> {
                 name: name.to_string(),
                 value: json!({
                     "type": "literal-type",
-                    "literal": {"type": "string", "value": self.print_expression(expression, 0)}
+                    "literal": {"type": "string", "value": self.print_expression(expression, 0)},
+                    "__source": self.source.get(expression.span().start as usize..expression.span().end as usize).unwrap_or("")
                 }),
                 value_id: None,
                 value_path: None,
@@ -2535,22 +2706,27 @@ impl<'a> Sim<'a> {
             }
             Statement::SwitchStatement(statement) => {
                 let discriminant = self.print_expression(&statement.discriminant, indent);
-                let mut cases = Vec::new();
+                let mut out = format!("switch ({discriminant}) {{");
                 for case in &statement.cases {
-                    let mut out = String::new();
+                    out.push('\n');
+                    out.push_str(&" ".repeat(indent + 2));
                     match &case.test {
-                        Some(test) => {
-                            out.push_str(&format!("case {}:", self.print_expression(test, indent)));
-                        }
+                        Some(test) => out.push_str(&format!(
+                            "case {}:",
+                            self.print_expression(test, indent + 2)
+                        )),
                         None => out.push_str("default:"),
                     }
                     for statement in &case.consequent {
-                        out.push(' ');
-                        out.push_str(&self.print_statement(statement, indent + 2));
+                        out.push('\n');
+                        out.push_str(&" ".repeat(indent + 4));
+                        out.push_str(&self.print_statement(statement, indent + 4));
                     }
-                    cases.push(out);
                 }
-                format!("switch ({discriminant}) {{ {} }}", cases.join(" "))
+                out.push('\n');
+                out.push_str(&" ".repeat(indent));
+                out.push('}');
+                out
             }
             Statement::TryStatement(statement) => {
                 let mut out = format!("try {}", self.print_block(&statement.block, indent));
@@ -2596,8 +2772,21 @@ impl<'a> Sim<'a> {
     fn print_statements(&self, statements: &[Statement<'_>], span: Span, indent: usize) -> String {
         let mut inner = Vec::new();
         let mut cursor = span.start + 1;
+        // Babel's generator drops blank lines between plain statements but
+        // keeps one before a leading comment; reproduce that so generated
+        // literals hash identically.
+        let mut last_line = self.loc(span.start).line;
         for statement in statements {
-            for comment in self.comments_between(cursor, statement.span().start) {
+            let comments = self.comments_with_positions(cursor, statement.span().start);
+            let first_line = comments
+                .first()
+                .map_or_else(|| self.loc(statement.span().start).line, |(offset, _)| {
+                    self.loc(*offset).line
+                });
+            if !comments.is_empty() && first_line > last_line + 1 {
+                inner.push(String::new());
+            }
+            for (_, comment) in comments {
                 inner.push(format!("{}{}", " ".repeat(indent + 2), comment));
             }
             inner.push(format!(
@@ -2606,6 +2795,7 @@ impl<'a> Sim<'a> {
                 self.print_statement(statement, indent + 2)
             ));
             cursor = statement.span().end;
+            last_line = self.loc(statement.span().end).line;
         }
         for comment in self.comments_between(cursor, span.end.saturating_sub(1)) {
             inner.push(format!("{}{}", " ".repeat(indent + 2), comment));
@@ -2900,10 +3090,16 @@ impl<'a> Sim<'a> {
         let name = self.slice(element.opening_element.name.span());
         let mut attributes = String::new();
         let mut cursor = element.opening_element.name.span().end;
+        let pad = " ".repeat(indent);
+        let mut at_line_start = false;
         for attribute in &element.opening_element.attributes {
-            for comment in self.comments_between(cursor, attribute.span().start) {
-                attributes.push(' ');
-                attributes.push_str(&comment);
+            let comments = self.comments_between(cursor, attribute.span().start);
+            if !comments.is_empty() {
+                for comment in comments {
+                    attributes.push_str(&format!("\n\n{pad}{comment}"));
+                }
+                attributes.push_str(&format!("\n{pad}"));
+                at_line_start = true;
             }
             cursor = attribute.span().end;
             match attribute {
@@ -2911,7 +3107,10 @@ impl<'a> Sim<'a> {
                     let JSXAttributeName::Identifier(identifier) = &attribute.name else {
                         continue;
                     };
-                    attributes.push(' ');
+                    if !at_line_start {
+                        attributes.push(' ');
+                    }
+                    at_line_start = false;
                     attributes.push_str(identifier.name.as_str());
                     match &attribute.value {
                         Some(JSXAttributeValue::StringLiteral(literal)) => {
@@ -2922,7 +3121,16 @@ impl<'a> Sim<'a> {
                             if let Some(expression) = container.expression.as_expression() {
                                 attributes.push_str(&format!(
                                     "={{{}}}",
-                                    self.print_expression(expression, indent)
+                                    self.print_expression(
+                                        expression,
+                                        if indent > 0
+                                            && matches!(expression, Expression::ObjectExpression(_))
+                                        {
+                                            indent + 2
+                                        } else {
+                                            indent
+                                        },
+                                    )
                                 ));
                             }
                         }
@@ -2930,8 +3138,12 @@ impl<'a> Sim<'a> {
                     }
                 }
                 JSXAttributeItem::SpreadAttribute(spread) => {
+                    if !at_line_start {
+                        attributes.push(' ');
+                    }
+                    at_line_start = false;
                     attributes.push_str(&format!(
-                        " {{...{}}}",
+                        "{{...{}}}",
                         self.print_expression(&spread.argument, indent)
                     ));
                 }
@@ -2978,7 +3190,11 @@ impl<'a> Sim<'a> {
     fn literal_string(&self, expression: &Expression<'_>) -> Value {
         json!({
             "type": "literal-type",
-            "literal": {"type": "string", "value": self.print_expression(expression, 0)}
+            "literal": {"type": "string", "value": self.print_expression(expression, 0)},
+            "__source": self
+                .source
+                .get(expression.span().start as usize..expression.span().end as usize)
+                .unwrap_or("")
         })
     }
 
@@ -3186,6 +3402,16 @@ impl<'a> Sim<'a> {
                     });
                 }
             }
+            if let Some((prop, mut access_path)) = self.initializer_props_access(&base) {
+                access_path.extend(segments);
+                return Some(Dep {
+                    id: hash::id(&[&prop]),
+                    name: prop.clone(),
+                    value: json!({"type": "ref", "refType": "named", "name": prop}),
+                    value_id: Some(format!("{}:prop:{}", self.arena.ids[component], prop)),
+                    value_path: Some(access_path),
+                });
+            }
             if let Some(id) = self.get_variable_id(&base) {
                 return Some(Dep {
                     id: hash::id(&[&base]),
@@ -3203,11 +3429,108 @@ impl<'a> Sim<'a> {
         None
     }
 
+    fn this_member_chain(expression: &Expression<'_>) -> Option<Vec<String>> {
+        fn walk(expression: &Expression<'_>, segments: &mut Vec<String>) -> bool {
+            match expression {
+                Expression::ThisExpression(_) => true,
+                Expression::StaticMemberExpression(member) => {
+                    if !walk(&member.object, segments) {
+                        return false;
+                    }
+                    segments.push(member.property.name.to_string());
+                    true
+                }
+                Expression::ParenthesizedExpression(inner) => walk(&inner.expression, segments),
+                Expression::TSNonNullExpression(inner) => walk(&inner.expression, segments),
+                _ => false,
+            }
+        }
+        let mut segments = Vec::new();
+        walk(expression, &mut segments).then_some(segments)
+    }
+
+    /// A local `const teams = this.state.teams || this.props.teams || []`
+    /// then `teams.map(...)`: `JSXElement.resolveOrigin` follows the local
+    /// initializer to the props member. Find that declaration for `base`.
+    fn initializer_props_access(&self, base: &str) -> Option<(String, Vec<String>)> {
+        fn find(expression: &Expression<'_>) -> Option<(String, Vec<String>)> {
+            match expression {
+                Expression::LogicalExpression(logical) => {
+                    find(&logical.left).or_else(|| find(&logical.right))
+                }
+                Expression::ConditionalExpression(inner) => {
+                    find(&inner.consequent).or_else(|| find(&inner.alternate))
+                }
+                Expression::ParenthesizedExpression(inner) => find(&inner.expression),
+                Expression::TSNonNullExpression(inner) => find(&inner.expression),
+                Expression::TSSatisfiesExpression(inner) => find(&inner.expression),
+                Expression::TSAsExpression(inner) => find(&inner.expression),
+                _ => {
+                    let segments = Sim::this_member_chain(expression)?;
+                    if segments.first().map(String::as_str) == Some("props") {
+                        let prop = segments.get(1)?.clone();
+                        return Some((prop, segments[1..].to_vec()));
+                    }
+                    None
+                }
+            }
+        }
+        for node in self.nodes.iter() {
+            let AstKind::VariableDeclarator(declarator) = self.nodes.kind(node.id()) else {
+                continue;
+            };
+            let Some(init) = &declarator.init else {
+                continue;
+            };
+            if let BindingPattern::BindingIdentifier(binding) = &declarator.id {
+                if binding.name.as_str() == base {
+                    if let Some(found) = find(init) {
+                        return Some(found);
+                    }
+                }
+                continue;
+            }
+            let BindingPattern::ObjectPattern(pattern) = &declarator.id else {
+                continue;
+            };
+            let this_props = Sim::this_member_chain(init)
+                .is_some_and(|segments| segments == ["props".to_string()]);
+            if !this_props {
+                continue;
+            }
+            for property in &pattern.properties {
+                let key = match &property.key {
+                    PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str(),
+                    _ => continue,
+                };
+                let value = match &property.value {
+                    BindingPattern::BindingIdentifier(binding) => binding.name.as_str(),
+                    BindingPattern::AssignmentPattern(assignment) => {
+                        match &assignment.left {
+                            BindingPattern::BindingIdentifier(binding) => binding.name.as_str(),
+                            _ => continue,
+                        }
+                    }
+                    _ => continue,
+                };
+                if value == base {
+                    return Some((key.to_string(), vec![key.to_string()]));
+                }
+            }
+        }
+        None
+    }
+
     fn props_access(
         &self,
         expression: &Expression<'_>,
         prop_name: &str,
     ) -> Option<(String, Vec<String>)> {
+        if let Some(segments) = Self::this_member_chain(expression) {
+            if segments.first().map(String::as_str) == Some("props") {
+                return Some((segments.get(1)?.clone(), segments[1..].to_vec()));
+            }
+        }
         let (base, segments) = self.member_chain(expression)?;
         if base == "this" && segments.first().map(String::as_str) == Some("props") {
             return Some((segments.get(1)?.clone(), segments[1..].to_vec()));
