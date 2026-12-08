@@ -1138,8 +1138,10 @@ export class ComponentDB {
     file.clearTsTypes();
     for (const declaration of declarations) {
       const { id: _id, ...rest } = declaration;
+      file.typeResolutionCutoff = declaration.loc;
       this.fileAddTsTypes(fileName, rest as never);
     }
+    delete file.typeResolutionCutoff;
   }
 
   private _getValues<T>(collection: Map<string, T> | Record<string, T>) {

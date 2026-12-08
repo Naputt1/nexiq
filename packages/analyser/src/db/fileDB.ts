@@ -1242,6 +1242,10 @@ export class File {
     }
   }
 
+  /** While replaying native tsTypes, hide declarations that the traversal had
+   * not reached yet (M6a). */
+  public typeResolutionCutoff?: VariableLoc;
+
   public getVariableID(name: string): string | null {
     if (name.includes(".")) {
       const parts = name.split(".");
@@ -1254,20 +1258,35 @@ export class File {
           current = undefined;
         }
       }
-      if (current) return current.id;
+      if (current) return this.visibleTypeId(current.id, current.name.loc);
     }
 
     const v = this.var.getByName(name);
-    if (v) return v.id;
+    if (v) return this.visibleTypeId(v.id, v.name.loc);
 
     const t = this.tsTypesID.get(name);
-    if (t) return t.id;
+    if (t) return this.visibleTypeId(t.id, t.loc);
 
     return null;
   }
 
   public getTypeFromName(name: string) {
-    return this.tsTypesID.get(name);
+    const type = this.tsTypesID.get(name);
+    if (type && this.typeResolutionCutoff && !this.locBefore(type.loc, this.typeResolutionCutoff)) {
+      return undefined;
+    }
+    return type;
+  }
+
+  private locBefore(a: VariableLoc, b: VariableLoc): boolean {
+    return a.line < b.line || (a.line === b.line && a.column <= b.column);
+  }
+
+  private visibleTypeId(id: string, loc: VariableLoc): string | null {
+    if (this.typeResolutionCutoff && !this.locBefore(loc, this.typeResolutionCutoff)) {
+      return null;
+    }
+    return id;
   }
 
   public getTypeByID(id: string) {

@@ -81,6 +81,10 @@ pub(crate) struct RenderNode {
     /// Variable whose usage relations fill `dependencies[].valueId`
     /// (`File.addRender`'s `getDependenciesIds(variable.id, ...)`).
     owner_id: Option<String>,
+    /// True when the analyser first mounted this render during `resolve()`,
+    /// after usage relations were flushed. Renders that mount during the
+    /// traversal itself never see those relations and keep `valueId` unset.
+    deferred: bool,
 }
 
 /// A render node serialized on a variable (`render` / `children`).
@@ -238,6 +242,9 @@ impl RenderData {
         };
 
         for node in &mut self.nodes {
+            if !node.deferred {
+                continue;
+            }
             let Some(owner) = node.owner_id.as_deref() else {
                 continue;
             };
@@ -895,10 +902,38 @@ impl<'a> Sim<'a> {
     }
 
     fn lookup_name_id(&self, name: &str, loc: LocFact, visible: bool) -> Option<String> {
-        let mut scope = self
+        let scope = self
             .deepest_variable(loc)
             .and_then(|candidate| self.arena.var_scope[candidate])
             .unwrap_or(0);
+        self.lookup_name_id_in_scope(name, scope, visible)
+    }
+
+    fn lookup_name_id_for(
+        &self,
+        name: &str,
+        loc: LocFact,
+        owner: Option<usize>,
+        visible: bool,
+    ) -> Option<String> {
+        let mut current = owner;
+        while let Some(index) = current {
+            if let Some(scope) = self.arena.var_scope[index] {
+                if let Some(id) = self.lookup_name_id_in_scope(name, scope, visible) {
+                    return Some(id);
+                }
+            }
+            current = self.arena.parent[index];
+        }
+        self.lookup_name_id(name, loc, visible)
+    }
+
+    fn lookup_name_id_in_scope(
+        &self,
+        name: &str,
+        mut scope: usize,
+        visible: bool,
+    ) -> Option<String> {
         loop {
             if let Some(id) = self.arena.name_maps[scope].get(name) {
                 if !visible {
@@ -931,12 +966,35 @@ impl<'a> Sim<'a> {
                     row.push(None);
                     continue;
                 };
-                let resolved_id = self.lookup_name_id(lookup_name, loc, true).filter(|id| {
-                    self.arena.candidates.iter().enumerate().any(|(index, _)| {
+                let owner_index = node
+                    .owner_id
+                    .as_deref()
+                    .and_then(|owner| {
+                        self.arena
+                            .ids
+                            .iter()
+                            .position(|id| id == owner)
+                    });
+                let resolved_id = self.lookup_name_id_for(
+                    lookup_name,
+                    loc,
+                    owner_index,
+                    true,
+                );
+                let resolved_id = resolved_id.filter(|id| {
+                    self.arena.candidates.iter().enumerate().any(|(index, candidate)| {
                         // Pattern bindings register `id:path` names for the
                         // owning variable, so accept its derived ids too.
-                        self.arena.ids[index] == *id
-                            || id.starts_with(&format!("{}:", self.arena.ids[index]))
+                        let matches = self.arena.ids[index] == *id
+                            || id.starts_with(&format!("{}:", self.arena.ids[index]));
+                        // A render mounted during traversal cannot see a
+                        // variable declared later in the file. Deferred
+                        // renders are mounted from `resolve()`, after the
+                        // whole file exists, so they can.
+                        matches
+                            && (node.deferred
+                                || (candidate.loc.line, candidate.loc.column)
+                                    <= (node.loc.line, node.loc.column))
                     })
                 });
                 row.push(resolved_id);
@@ -1406,10 +1464,16 @@ impl<'a> Sim<'a> {
         // location; only when there is none does it fall back to the parent
         // render's variable. That matters for dependency value ids because
         // usage relations target the innermost JSX variable.
-        let parent_owner = parent
+        let parent_node = parent
             .as_ref()
             .and_then(|parent| self.index.get(parent))
-            .and_then(|&parent_index| self.nodes_out[parent_index].owner_id.clone());
+            .map(|&parent_index| parent_index);
+        let parent_owner = parent_node.and_then(|parent_index| {
+            self.nodes_out[parent_index].owner_id.clone()
+        });
+        let own_deferred = self.is_deferred_render(tag, kind, is_dependency);
+        let deferred = own_deferred
+            || parent_node.is_some_and(|parent_index| self.nodes_out[parent_index].deferred);
         let owner_id = self
             .jsx_candidate(loc)
             .or_else(|| base_function_at(self.arena, loc))
@@ -1438,6 +1502,7 @@ impl<'a> Sim<'a> {
             kind: effective_kind,
             child_ids: Vec::new(),
             owner_id,
+            deferred,
         });
         self.index.insert(instance_id.clone(), index);
         if parent.is_none() {
@@ -1462,6 +1527,36 @@ impl<'a> Sim<'a> {
             }
         }
         instance_id
+    }
+
+    /// Whether `comAddRender` found the target during traversal. Component
+    /// tags that only resolve during `resolve()` (workspace imports and
+    /// unresolved project imports), or that sit under such a parent, are
+    /// mounted only after usage relations have been flushed.
+    fn is_deferred_render(&self, tag: &str, kind: &str, is_dependency: bool) -> bool {
+        if kind == "hook" {
+            return false;
+        }
+        if tag == "Fragment" || kind == "loop" {
+            return false;
+        }
+        let first = tag.chars().next().unwrap_or('a');
+        if first.is_lowercase() || tag.contains('.') {
+            return false;
+        }
+        if is_dependency {
+            return false;
+        }
+        if self.get_variable_id(tag).is_some() {
+            return false;
+        }
+        match self.imports.get(tag) {
+            Some(entry) => match &self.workspace_imports {
+                Some(workspace) => workspace.contains(tag),
+                None => !is_dependency_source(&entry.source),
+            },
+            None => true,
+        }
     }
 
     fn resolve_src(
