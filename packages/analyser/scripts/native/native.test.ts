@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { classifyFile } from "../../src/analyzer/fileKind.ts";
-import { extractFileFacts, isNativeAvailable } from "./index.ts";
+import { getDeterministicId } from "../../src/utils/hash.ts";
+import {
+  extractFileFacts,
+  extractFileFactsBatch,
+  extractFileSignaturesBatch,
+  isNativeAvailable,
+} from "./index.ts";
 
 const available = isNativeAvailable();
 
@@ -768,6 +774,130 @@ describe.skipIf(!available)("native analyser render tree", () => {
       srcId: "unresolved:Wrapped",
       isDependency: false,
     });
+  });
+});
+
+describe.skipIf(!available)("native analyser batch", () => {
+  const files = [
+    {
+      path: "/proj/src/app.tsx",
+      source: `
+        import { Widget } from "./widget";
+        import { helper } from "./helper";
+        export const App = () => <Widget label={helper()} />;
+        export default App;
+        export { value as renamed } from "./values";
+        export * from "./barrel";
+        export type Props = { x: string };
+      `,
+      workspaceImports: ["Widget"],
+      workspaceExports: { Widget: "widget-export-id" } as Record<string, string>,
+    },
+    {
+      path: "/proj/src/widget.tsx",
+      source: `
+        export function Widget({ label }: { label: string }) {
+          return <span>{label}</span>;
+        }
+      `,
+    },
+    {
+      path: "/proj/src/parse-error.tsx",
+      source: `
+        export const App = () => <div />;
+        const broken = ;
+      `,
+    },
+  ];
+
+  const inputs = files.map((file) => ({
+    path: file.path,
+    source: file.source,
+    workspaceImports: file.workspaceImports,
+    workspaceExportsJson: file.workspaceExports
+      ? JSON.stringify(file.workspaceExports)
+      : undefined,
+  }));
+
+  it("returns the same facts as the single-file entry, in input order", () => {
+    const batch = extractFileFactsBatch(inputs, 4);
+    expect(batch.map((entry) => entry.index)).toEqual([0, 1, 2]);
+    for (const [index, file] of files.entries()) {
+      const entry = batch[index]!;
+      expect(entry.error).toBeNull();
+      expect(entry.facts).toEqual(
+        extractFileFacts(
+          file.source,
+          file.path,
+          file.workspaceImports,
+          file.workspaceExports,
+        ),
+      );
+    }
+  });
+
+  it("accumulates identically for every thread count", () => {
+    const serial = JSON.stringify(extractFileFactsBatch(inputs, 1));
+    for (const threads of [2, 4, 8]) {
+      expect(JSON.stringify(extractFileFactsBatch(inputs, threads))).toBe(
+        serial,
+      );
+    }
+  });
+
+  it("produces export signatures matching the extracted facts", () => {
+    const signatures = extractFileSignaturesBatch(inputs, 4);
+    const batch = extractFileFactsBatch(inputs, 4);
+    for (const [index, file] of files.entries()) {
+      const signature = signatures[index]!;
+      const facts = batch[index]!.facts;
+      expect(signature.error).toBeNull();
+      expect(signature.signature).not.toBeNull();
+      if (!facts || !signature.signature) continue;
+      const variableIds = new Map<string, string>();
+      const visit = (vars: typeof facts.vars) => {
+        for (const variable of vars) {
+          variableIds.set(variable.name, variable.id);
+          visit(variable.var);
+        }
+      };
+      visit(facts.vars);
+      const typeIds = new Map(
+        facts.tsTypes
+          .filter((type) => type.name?.name)
+          .map((type) => [
+            type.name.name,
+            getDeterministicId(file.path, type.name.name),
+          ]),
+      );
+      let defaultName: string | null = null;
+      const expected = facts.exports.map((exported) => {
+        if (exported.type === "default") defaultName = exported.name;
+        return {
+          name: exported.name,
+          localId:
+            variableIds.get(exported.name) ??
+            typeIds.get(exported.name) ??
+            null,
+          fallbackId: getDeterministicId(file.path, exported.name),
+        };
+      });
+      expect(signature.signature.exports).toEqual(expected);
+      expect(signature.signature.defaultName).toBe(defaultName);
+      expect(signature.signature.stars).toEqual(
+        facts.starExports.map((star) => star.source),
+      );
+      expect(signature.signature.imports).toEqual(
+        facts.imports.flatMap((declaration) =>
+          declaration.specifiers.map((specifier) => ({
+            localName: specifier.localName,
+            source: declaration.source,
+            importedName: specifier.importedName,
+            type: specifier.type,
+          })),
+        ),
+      );
+    }
   });
 });
 

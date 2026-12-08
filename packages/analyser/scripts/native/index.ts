@@ -304,6 +304,52 @@ export type FileFacts = {
   dynamicImports: NativeDynamicImport[];
 };
 
+/** One source file for the batch extraction/signature entries. */
+export type NativeBatchFile = {
+  path: string;
+  source: string;
+  workspaceImports?: string[] | undefined;
+  workspaceExportsJson?: string | undefined;
+};
+
+/**
+ * An export as the workspace merge needs it: the id of the local declaration
+ * (when the export names one) and the deterministic placeholder otherwise.
+ */
+export type NativeSignatureExport = {
+  name: string;
+  localId: string | null;
+  fallbackId: string;
+};
+
+export type NativeSignatureImport = {
+  localName: string;
+  source: string;
+  importedName: string | null;
+  type: "default" | "named" | "namespace";
+};
+
+/** Export/import signature extracted alongside the file facts. */
+export type NativeFileSignature = {
+  path: string;
+  exports: NativeSignatureExport[];
+  defaultName: string | null;
+  imports: NativeSignatureImport[];
+  stars: string[];
+};
+
+export type NativeFactsBatchEntry = {
+  index: number;
+  facts: FileFacts | null;
+  error: string | null;
+};
+
+export type NativeSignatureBatchEntry = {
+  index: number;
+  signature: NativeFileSignature | null;
+  error: string | null;
+};
+
 /** Wire shape: JSON payloads are parsed by `extractFileFacts`. */
 /** Wire render node: dependencies arrive as a JSON string. */
 type RawRender = Omit<NativeRender, "dependencies" | "children"> & {
@@ -359,6 +405,39 @@ type RawFileFacts = Omit<
   blockedVars: RawBlockedVar[];
 };
 
+type RawFactsBatchEntry = {
+  index: number;
+  facts?: RawFileFacts | null;
+  error?: string | null;
+};
+
+type RawSignatureExport = {
+  name: string;
+  localId?: string | null;
+  fallbackId: string;
+};
+
+type RawSignatureImport = {
+  localName: string;
+  source: string;
+  importedName?: string | null;
+  type: string;
+};
+
+type RawSignature = {
+  path: string;
+  exports: RawSignatureExport[];
+  defaultName?: string | null;
+  imports: RawSignatureImport[];
+  stars: string[];
+};
+
+type RawSignatureBatchEntry = {
+  index: number;
+  signature?: RawSignature | null;
+  error?: string | null;
+};
+
 type Addon = {
   extractFileFacts(
     source: string,
@@ -366,6 +445,19 @@ type Addon = {
     workspaceImports?: string[],
     workspaceExportsJson?: string,
   ): RawFileFacts;
+  extractFileFactsBatch(
+    files: Array<{
+      path: string;
+      source: string;
+      workspaceImports?: string[] | undefined;
+      workspaceExportsJson?: string | undefined;
+    }>,
+    threads?: number,
+  ): RawFactsBatchEntry[];
+  extractFileSignaturesBatch(
+    files: Array<{ path: string; source: string }>,
+    threads?: number,
+  ): RawSignatureBatchEntry[];
 };
 
 let addon: Addon | null | undefined;
@@ -412,6 +504,17 @@ export function loadNative(): Addon {
   return addon;
 }
 
+/** Threads for the native batch entries: `NEXIQ_NATIVE_THREADS` overrides the
+ * caller's budget; `undefined` lets Rayon use every available core. */
+export function nativeThreadCount(fallback: number | undefined): number | undefined {
+  const raw = process.env.NEXIQ_NATIVE_THREADS;
+  if (raw !== undefined && raw !== "") {
+    const value = Number(raw);
+    if (Number.isFinite(value) && value >= 1) return Math.floor(value);
+  }
+  return fallback !== undefined && fallback >= 1 ? Math.floor(fallback) : undefined;
+}
+
 /** Extract facts for one file. The addon is loaded on first use. */
 export function extractFileFacts(
   source: string,
@@ -419,20 +522,79 @@ export function extractFileFacts(
   workspaceImports?: string[],
   workspaceExports?: Record<string, string>,
 ): FileFacts {
-  const { tsTypesJson, entryPointJson, ...raw } = loadNative().extractFileFacts(
-    source,
-    filePath,
-    workspaceImports,
-    workspaceExports ? JSON.stringify(workspaceExports) : undefined,
+  return toFileFacts(
+    loadNative().extractFileFacts(
+      source,
+      filePath,
+      workspaceImports,
+      workspaceExports ? JSON.stringify(workspaceExports) : undefined,
+    ),
   );
+}
+
+/**
+ * Extract facts for a batch of files in parallel inside the addon. Results are
+ * in input order; a per-file error is reported on that entry so the caller can
+ * record it without failing the batch.
+ */
+export function extractFileFactsBatch(
+  files: NativeBatchFile[],
+  threads?: number,
+): NativeFactsBatchEntry[] {
+  return loadNative()
+    .extractFileFactsBatch(files, threads)
+    .map((entry) => ({
+      index: entry.index,
+      facts: entry.facts ? toFileFacts(entry.facts) : null,
+      error: entry.error ?? null,
+    }));
+}
+
+/**
+ * Extract the export/import signatures the workspace merge needs, in parallel.
+ * Internally this is the same extraction pass; only the small signature
+ * crosses the addon boundary.
+ */
+export function extractFileSignaturesBatch(
+  files: Array<{ path: string; source: string }>,
+  threads?: number,
+): NativeSignatureBatchEntry[] {
+  return loadNative()
+    .extractFileSignaturesBatch(files, threads)
+    .map((entry) => ({
+      index: entry.index,
+      signature: entry.signature
+        ? {
+            path: entry.signature.path,
+            exports: entry.signature.exports.map((exported) => ({
+              name: exported.name,
+              localId: exported.localId ?? null,
+              fallbackId: exported.fallbackId,
+            })),
+            defaultName: entry.signature.defaultName ?? null,
+            imports: entry.signature.imports.map((imported) => ({
+              localName: imported.localName,
+              source: imported.source,
+              importedName: imported.importedName ?? null,
+              type: imported.type as NativeSignatureImport["type"],
+            })),
+            stars: entry.signature.stars,
+          }
+        : null,
+      error: entry.error ?? null,
+    }));
+}
+
+function toFileFacts(raw: RawFileFacts): FileFacts {
+  const { tsTypesJson, entryPointJson, ...rest } = raw;
   const facts: FileFacts = {
-    ...raw,
-    vars: raw.vars.map(toNativeVar),
-    blockedVars: raw.blockedVars.map((blocked) => ({
+    ...rest,
+    vars: rest.vars.map(toNativeVar),
+    blockedVars: rest.blockedVars.map((blocked) => ({
       ...blocked,
       variable: blocked.variable ? toNativeVar(blocked.variable) : null,
     })),
-    relations: raw.relations.map((relation) => ({
+    relations: rest.relations.map((relation) => ({
       from_id: relation.fromId,
       to_id: relation.toId,
       kind: relation.kind,

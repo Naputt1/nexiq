@@ -13,6 +13,9 @@ mod types;
 mod usage;
 mod vars;
 
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use oxc_allocator::Allocator;
@@ -21,6 +24,7 @@ use oxc_ast::AstKind;
 use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{SourceType, Span};
+use rayon::prelude::*;
 
 pub use vars::{
     BlockScopeFact, BlockedVarFact, ScopeOwnerFact, ScopeParentFact, ScopeSpanFact, VarFact,
@@ -142,6 +146,73 @@ pub struct FileFacts {
     /// `EntryPoint` as JSON when the file calls `createRoot(...).render` or
     /// `hydrateRoot(...)`.
     pub entry_point_json: Option<String>,
+}
+
+/// One file handed to the parallel batch extraction entry.
+#[napi(object)]
+pub struct FileBatchInput {
+    pub path: String,
+    pub source: String,
+    /// Local import names whose source is another file in this workspace.
+    pub workspace_imports: Option<Vec<String>>,
+    /// Local import name -> resolved export id in the workspace, JSON.
+    pub workspace_exports_json: Option<String>,
+}
+
+/// One file handed to the parallel signature batch entry.
+#[napi(object)]
+pub struct FileSourceBatchInput {
+    pub path: String,
+    pub source: String,
+}
+
+/// Result of extracting one file in a batch. `index` is the input position, so
+/// callers accumulate results in input order regardless of completion order.
+#[napi(object)]
+pub struct FileFactsBatchResult {
+    pub index: u32,
+    pub facts: Option<FileFacts>,
+    /// Panic or serialization error isolated to this file (`None` on success).
+    pub error: Option<String>,
+}
+
+/// An export as the workspace merge needs it: the id of the local declaration
+/// (when the export names one) and the deterministic placeholder used when it
+/// does not. Mirrors `collectExportTable` in `src/native/workspace.ts`.
+#[napi(object)]
+pub struct SignatureExportFact {
+    pub name: String,
+    pub local_id: Option<String>,
+    pub fallback_id: String,
+}
+
+#[napi(object)]
+pub struct SignatureImportFact {
+    pub local_name: String,
+    pub source: String,
+    pub imported_name: Option<String>,
+    /// `default` | `named` | `namespace`.
+    #[napi(js_name = "type")]
+    pub type_: String,
+}
+
+/// The export/import signature of one file, produced by the same pass that
+/// extracts facts so the workspace merge never parses a file a second time.
+#[napi(object)]
+pub struct FileSignatureFacts {
+    pub path: String,
+    pub exports: Vec<SignatureExportFact>,
+    pub default_name: Option<String>,
+    pub imports: Vec<SignatureImportFact>,
+    /// Raw `export * from` specifiers, source order, duplicates preserved.
+    pub stars: Vec<String>,
+}
+
+#[napi(object)]
+pub struct FileSignatureBatchResult {
+    pub index: u32,
+    pub signature: Option<FileSignatureFacts>,
+    pub error: Option<String>,
 }
 
 /// Map byte offsets to Babel-style locations (1-based line, 0-based UTF-16
@@ -692,14 +763,9 @@ impl<'a> Extractor<'a> {
     }
 }
 
-/// Extract analyser facts for one file.
-///
-/// Babel enables both the `typescript` and `jsx` plugins for every file, so a
-/// `.ts` file may contain JSX (`packages/sample-project/gaps/src/types.ts`
-/// does) while an angle-bracket type assertion is still valid TS. Oxc has a
-/// single source variant, so prefer plain TypeScript and retry as TSX when
-/// that parse fails: a genuine `.ts` JSX file errors without JSX, while a
-/// `.ts` file with `<T>value` assertions parses cleanly and never retries.
+/// Extract analyser facts for one file (synchronous single-file entry used by
+/// the gate scripts and tests). The analyser pipeline itself uses the batch
+/// entries below so extraction runs in parallel.
 #[napi]
 pub fn extract_file_facts(
     source: String,
@@ -707,7 +773,95 @@ pub fn extract_file_facts(
     workspace_imports: Option<Vec<String>>,
     workspace_exports_json: Option<String>,
 ) -> Result<FileFacts> {
-    let base = match SourceType::from_path(&path) {
+    Ok(extract_file(
+        &source,
+        &path,
+        workspace_imports,
+        workspace_exports_json,
+    )?
+    .facts)
+}
+
+/// Extract facts for a batch of files in parallel.
+///
+/// Each file is parsed and traversed in its own thread with no shared mutable
+/// state; results are returned in input order. A panic inside one file is
+/// contained and reported through that file's `error` so the rest of the batch
+/// still completes.
+#[napi]
+pub fn extract_file_facts_batch(
+    files: Vec<FileBatchInput>,
+    threads: Option<u32>,
+) -> Vec<FileFactsBatchResult> {
+    run_batch(&files, threads, |file, index| {
+        let extracted = guarded(|| {
+            extract_file(
+                &file.source,
+                &file.path,
+                file.workspace_imports.clone(),
+                file.workspace_exports_json.clone(),
+            )
+        });
+        match extracted {
+            Ok(extracted) => FileFactsBatchResult {
+                index: index as u32,
+                facts: Some(extracted.facts),
+                error: None,
+            },
+            Err(error) => FileFactsBatchResult {
+                index: index as u32,
+                facts: None,
+                error: Some(error),
+            },
+        }
+    })
+}
+
+/// Produce the per-file export/import signatures the workspace merge needs.
+///
+/// This is a full extraction internally (variable ids depend on the same
+/// candidate walk the facts use), but it crosses the addon boundary as a small
+/// signature object, and it runs in parallel like the facts batch.
+#[napi]
+pub fn extract_file_signatures_batch(
+    files: Vec<FileSourceBatchInput>,
+    threads: Option<u32>,
+) -> Vec<FileSignatureBatchResult> {
+    run_batch(&files, threads, |file, index| {
+        let extracted = guarded(|| extract_file(&file.source, &file.path, None, None));
+        match extracted {
+            Ok(extracted) => FileSignatureBatchResult {
+                index: index as u32,
+                signature: Some(extracted.signature),
+                error: None,
+            },
+            Err(error) => FileSignatureBatchResult {
+                index: index as u32,
+                signature: None,
+                error: Some(error),
+            },
+        }
+    })
+}
+
+struct Extracted {
+    facts: FileFacts,
+    signature: FileSignatureFacts,
+}
+
+/// Babel enables both the `typescript` and `jsx` plugins for every file, so a
+/// `.ts` file may contain JSX (`packages/sample-project/gaps/src/types.ts`
+/// does) while an angle-bracket type assertion is still valid TS. Oxc has a
+/// single source variant, so prefer plain TypeScript and retry as TSX when
+/// that parse fails: a genuine `.ts` JSX file errors without JSX, while a
+/// `.ts` file with `<T>value` assertions parses cleanly and never retries.
+fn extract_file(
+    source: &str,
+    path: &str,
+    workspace_imports: Option<Vec<String>>,
+    workspace_exports_json: Option<String>,
+) -> Result<Extracted> {
+    let base = match SourceType::from_path(path) {
         Ok(source_type) => source_type,
         Err(_) => SourceType::tsx(),
     };
@@ -717,25 +871,152 @@ pub fn extract_file_facts(
         base.with_jsx(true)
     };
     let first = extract_with(
-        &source,
-        &path,
+        source,
+        path,
         base,
         workspace_imports.clone(),
         workspace_exports_json.clone(),
     )?;
-    if base.is_typescript() && !base.is_jsx() && !first.diagnostics.is_empty() {
+    if base.is_typescript() && !base.is_jsx() && !first.facts.diagnostics.is_empty() {
         let retry = extract_with(
-            &source,
-            &path,
+            source,
+            path,
             base.with_jsx(true),
             workspace_imports,
             workspace_exports_json,
         )?;
-        if retry.diagnostics.len() < first.diagnostics.len() {
+        if retry.facts.diagnostics.len() < first.facts.diagnostics.len() {
             return Ok(retry);
         }
     }
     Ok(first)
+}
+
+/// Run one job per input on a dedicated Rayon pool. `num_threads` comes from
+/// the caller (`NEXIQ_NATIVE_THREADS` / the package's worker budget); 0 or
+/// absent uses every available core. `collect` from an indexed parallel
+/// iterator preserves input order, so output is independent of thread count.
+fn run_batch<T, R>(
+    inputs: &[T],
+    threads: Option<u32>,
+    job: impl Fn(&T, usize) -> R + Sync + Send,
+) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+{
+    let count = threads
+        .filter(|value| *value > 0)
+        .map(|value| value as usize)
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|value| value.get())
+                .unwrap_or(1)
+        });
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(count).build();
+    match pool {
+        Ok(pool) => pool.install(|| {
+            inputs
+                .par_iter()
+                .enumerate()
+                .map(|(index, input)| job(input, index))
+                .collect()
+        }),
+        Err(_) => inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| job(input, index))
+            .collect(),
+    }
+}
+
+/// Contain a panic (or napi error) inside one file's job.
+fn guarded<T>(job: impl FnOnce() -> Result<T>) -> std::result::Result<T, String> {
+    match catch_unwind(AssertUnwindSafe(job)) {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(payload) => {
+            let message = payload
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            Err(format!("native extraction panicked: {message}"))
+        }
+    }
+}
+
+/// Export/import signature matching `collectExportTable` in
+/// `src/native/workspace.ts`: local ids come from variables (including nested
+/// ones) and type declarations; every export also gets its deterministic
+/// placeholder id.
+fn build_signature(
+    path: &str,
+    exports: &[ExportFact],
+    imports: &[ImportFact],
+    star_exports: &[StarExportFact],
+    vars: &[VarFact],
+    type_declarations: &[serde_json::Value],
+) -> FileSignatureFacts {
+    fn collect_variable_ids<'a>(vars: &'a [VarFact], map: &mut HashMap<&'a str, &'a str>) {
+        for variable in vars {
+            map.insert(variable.name.as_str(), variable.id.as_str());
+            collect_variable_ids(&variable.var, map);
+        }
+    }
+    let mut variable_ids: HashMap<&str, &str> = HashMap::new();
+    collect_variable_ids(vars, &mut variable_ids);
+
+    let mut type_ids: HashMap<&str, String> = HashMap::new();
+    for declaration in type_declarations {
+        if let Some(name) = declaration
+            .get("name")
+            .and_then(|name| name.get("name"))
+            .and_then(|name| name.as_str())
+        {
+            type_ids.insert(name, crate::hash::id(&[path, name]));
+        }
+    }
+
+    let mut default_name = None;
+    let mut signature_exports = Vec::with_capacity(exports.len());
+    for exported in exports {
+        if exported.type_ == "default" {
+            default_name = Some(exported.name.clone());
+        }
+        let local_id = variable_ids
+            .get(exported.name.as_str())
+            .map(|id| (*id).to_string())
+            .or_else(|| type_ids.get(exported.name.as_str()).cloned());
+        signature_exports.push(SignatureExportFact {
+            name: exported.name.clone(),
+            local_id,
+            fallback_id: crate::hash::id(&[path, &exported.name]),
+        });
+    }
+
+    let mut signature_imports = Vec::new();
+    for import in imports {
+        for specifier in &import.specifiers {
+            signature_imports.push(SignatureImportFact {
+                local_name: specifier.local_name.clone(),
+                source: import.source.clone(),
+                imported_name: specifier.imported_name.clone(),
+                type_: specifier.type_.clone(),
+            });
+        }
+    }
+
+    FileSignatureFacts {
+        path: path.to_string(),
+        exports: signature_exports,
+        default_name,
+        imports: signature_imports,
+        stars: star_exports
+            .iter()
+            .map(|star| star.source.clone())
+            .collect(),
+    }
 }
 
 fn extract_with(
@@ -744,7 +1025,7 @@ fn extract_with(
     source_type: SourceType,
     workspace_imports: Option<Vec<String>>,
     workspace_exports_json: Option<String>,
-) -> Result<FileFacts> {
+) -> Result<Extracted> {
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, source, source_type)
         .with_options(ParseOptions {
@@ -754,8 +1035,8 @@ fn extract_with(
             ..ParseOptions::default()
         })
         .parse();
-    let lines = Lines::new(&source);
-    let flags = classify(&source);
+    let lines = Lines::new(source);
+    let flags = classify(source);
 
     let diagnostics = ret
         .diagnostics
@@ -810,6 +1091,14 @@ fn extract_with(
         workspace_exports_json,
     );
     let types = types::extract_type_model(semantic.nodes(), &lines, &extractor.imports);
+    let signature = build_signature(
+        path,
+        &extractor.exports,
+        &extractor.imports,
+        &extractor.star_exports,
+        &variables.vars,
+        &types.declarations,
+    );
     let ts_types_json = serde_json::to_string(&types.declarations)
         .map_err(|error| Error::from_reason(error.to_string()))?;
     let entry_point_json = types
@@ -818,20 +1107,51 @@ fn extract_with(
         .transpose()
         .map_err(|error| Error::from_reason(error.to_string()))?;
 
-    Ok(FileFacts {
-        path: path.to_string(),
-        imports: extractor.imports,
-        exports: extractor.exports,
-        star_exports: extractor.star_exports,
-        declarations: extractor.declarations,
-        flags,
-        diagnostics,
-        vars: variables.vars,
-        block_scopes: variables.block_scopes,
-        blocked_vars: variables.blocked_vars,
-        relations: variables.relations,
-        dynamic_imports: variables.dynamic_imports,
-        ts_types_json,
-        entry_point_json,
+    Ok(Extracted {
+        facts: FileFacts {
+            path: path.to_string(),
+            imports: extractor.imports,
+            exports: extractor.exports,
+            star_exports: extractor.star_exports,
+            declarations: extractor.declarations,
+            flags,
+            diagnostics,
+            vars: variables.vars,
+            block_scopes: variables.block_scopes,
+            blocked_vars: variables.blocked_vars,
+            relations: variables.relations,
+            dynamic_imports: variables.dynamic_imports,
+            ts_types_json,
+            entry_point_json,
+        },
+        signature,
     })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_batch_preserves_input_order() {
+        let inputs: Vec<u32> = (0..64).collect();
+        let doubled = run_batch(&inputs, Some(4), |&value, _index| value * 2);
+        assert_eq!(doubled, (0..64).map(|value| value * 2).collect::<Vec<_>>());
+        let serial = run_batch(&inputs, Some(1), |&value, _index| value * 2);
+        assert_eq!(serial, doubled);
+        let automatic = run_batch(&inputs, None, |&value, _index| value * 2);
+        assert_eq!(automatic, doubled);
+    }
+
+    #[test]
+    fn guarded_reports_a_per_file_failure() {
+        let error = guarded(|| -> Result<()> {
+            let values: Vec<u8> = Vec::new();
+            let _ = values[3];
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.contains("panicked"));
+    }
 }
