@@ -533,6 +533,15 @@ pub(crate) fn extract_variable_model(
         .iter()
         .map(|candidate| match patterns.get(&(candidate.loc.line, candidate.loc.column)) {
             Some(pattern) => variable_name_json(&ctx, pattern, None).to_string(),
+            None if candidate.name == "anonymous" && candidate.type_ == "class" => {
+                serde_json::json!({
+                    "type": "identifier",
+                    "name": "anonymous",
+                    "loc": {"line": 0, "column": 0},
+                    "id": "anonymous",
+                })
+                .to_string()
+            }
             None => serde_json::json!({
                 "type": "identifier",
                 "name": candidate.name,
