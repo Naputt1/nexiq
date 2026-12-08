@@ -6138,8 +6138,22 @@ fn compute_extras<'a>(
             }
         }
         if let Some(parent) = parent {
-            push_name_id(
-                &mut extras.dependencies[parent],
+            let loc_by_id: std::collections::HashMap<&str, (u32, u32)> = arena
+                .ids
+                .iter()
+                .enumerate()
+                .map(|(index, id)| (id.as_str(), (arena.candidates[index].loc.line, arena.candidates[index].loc.column)))
+                .collect();
+            let position = extras.dependencies[parent]
+                .iter()
+                .position(|dependency| {
+                    loc_by_id
+                        .get(dependency.id.as_str())
+                        .is_some_and(|loc| *loc > (candidate.loc.line, candidate.loc.column))
+                })
+                .unwrap_or(extras.dependencies[parent].len());
+            extras.dependencies[parent].insert(
+                position,
                 NameId {
                     id: arena.ids[index].clone(),
                     name: candidate.name.clone(),
