@@ -243,6 +243,39 @@ impl RenderData {
 
         for node in &mut self.nodes {
             if !node.deferred {
+                // Renders mounted during traversal still see relations emitted
+                // before their loc. `getDependenciesIds` prefers the direct
+                // label, but must not jump to a class state that is shadowed
+                // by a nearer block binding.
+                let Some(owner) = node.owner_id.as_deref() else {
+                    continue;
+                };
+                let Some(labels) = labels_by_owner.get(owner) else {
+                    continue;
+                };
+                for dependency in &mut node.dependencies {
+                    if dependency.value_id.is_some() {
+                        continue;
+                    }
+                    let Some(name) = dependency_lookup_name(dependency) else {
+                        continue;
+                    };
+                    let Some(id) = labels.get(name) else {
+                        continue;
+                    };
+                    let target = arena.ids.iter().enumerate().find(|(_, candidate_id)| {
+                        *id == candidate_id.as_str()
+                            || id.starts_with(&format!("{}:", candidate_id))
+                    });
+                    if let Some((index, _)) = target {
+                        if arena.candidates[index].kind == "state"
+                            || arena.candidates[index].loc.line > node.loc.line
+                        {
+                            continue;
+                        }
+                        dependency.value_id = Some((*id).to_string());
+                    }
+                }
                 continue;
             }
             let Some(owner) = node.owner_id.as_deref() else {
@@ -1591,9 +1624,23 @@ impl<'a> Sim<'a> {
             src_id = format!("{}:{}:{}:{}", self.path, tag, loc.line, loc.column);
         } else {
             if let Some(variable) = self.deepest_variable(loc) {
-                if let Some(scope) = self.arena.var_scope[variable] {
-                    if let Some(id) = self.lookup_id(scope, tag) {
-                        src_id = id;
+                // `File.addRender` only searches a local scope when the
+                // deepest variable at the loc is a base function or class;
+                // a JSX/arrow-local binding is not resolved for the tag.
+                let node = &self.arena.candidates[variable];
+                if node.type_ == "function" || node.type_ == "class" {
+                    if let Some(mut scope) = self.arena.var_scope[variable] {
+                        // `Variable.var` is the function/class scope; block
+                        // scopes nested in the body are not searched here.
+                        while self.arena.scopes[scope].block.is_some() {
+                            let Some(parent) = self.arena.scopes[scope].parent else {
+                                break;
+                            };
+                            scope = parent;
+                        }
+                        if let Some(id) = self.lookup_id(scope, tag) {
+                            src_id = id;
+                        }
                     }
                 }
             }
@@ -1746,7 +1793,7 @@ impl<'a> Sim<'a> {
         let mut current = Some(scope);
         while let Some(index) = current {
             if let Some(&candidate) = self.arena.var_maps[index].get(name) {
-                if self.visible(candidate) {
+                if self.visible(candidate) && !crate::vars::hidden_from_variable_tree(self.arena, candidate) {
                     return self.arena.name_maps[index].get(name).cloned();
                 }
             }

@@ -289,6 +289,47 @@ export function buildFromFacts(
 
   const file = new File();
   file.load(componentFile, true);
+  // Anonymous class expressions are named `anonymous` at 0:0 by the analyser,
+  // but their variable hash is computed before that normalisation. Mutate the
+  // reconstructed name so the hash keeps the construction-time value.
+  const normaliseAnonymousClasses = (scope: {
+    values: () => Iterable<{ name?: unknown; kind?: string; type?: string; var?: unknown }>;
+  }) => {
+    for (const variable of scope.values()) {
+      const variableName =
+        typeof variable.name === "object" && variable.name !== null
+          ? ((variable.name as { name?: string }).name ?? "")
+          : "";
+      const anonymousClass =
+        (variable.kind === "class" || variable.type === "class") &&
+        variableName === "anonymous";
+      const computedMethod =
+        variable.kind === "method" && variableName === "unknown";
+      if (anonymousClass) {
+        variable.name = {
+          type: "identifier",
+          name: "anonymous",
+          loc: { line: 0, column: 0 },
+          id: "anonymous",
+        };
+      } else if (computedMethod) {
+        (variable.name as { loc?: unknown }).loc = { line: 0, column: 0 };
+      }
+      if (variable.var && typeof variable.var === "object") {
+        normaliseAnonymousClasses(
+          variable.var as {
+            values: () => Iterable<{
+              name?: unknown;
+              kind?: string;
+              type?: string;
+              var?: unknown;
+            }>;
+          },
+        );
+      }
+    }
+  };
+  normaliseAnonymousClasses(file.var);
   file.loadBlockedVars(blockedVars);
   return { fileData: file.getData(), blockedVars: file.getBlockedVars() };
 }

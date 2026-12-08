@@ -533,15 +533,6 @@ pub(crate) fn extract_variable_model(
         .iter()
         .map(|candidate| match patterns.get(&(candidate.loc.line, candidate.loc.column)) {
             Some(pattern) => variable_name_json(&ctx, pattern, None).to_string(),
-            None if candidate.name == "anonymous" && candidate.type_ == "class" => {
-                serde_json::json!({
-                    "type": "identifier",
-                    "name": "anonymous",
-                    "loc": {"line": 0, "column": 0},
-                    "id": "anonymous",
-                })
-                .to_string()
-            }
             None => {
                 let id = if candidate.kind == "normal"
                     && candidate.type_ == "function"
@@ -1178,6 +1169,21 @@ fn state_dependency_id(
     let mut scope = deepest_variable_at(arena, loc)
         .and_then(|candidate| arena.var_scope[candidate])
         .unwrap_or(0);
+    // A binding with this name exists closer than the class state (for
+    // example inside a block scope) but the analyser's parent walk cannot
+    // reach it. It leaves the value unresolved rather than jumping to state.
+    if arena.candidates.iter().enumerate().any(|(index, candidate)| {
+        candidate.name == name && hidden_from_variable_tree(arena, index)
+    }) {
+        return None;
+    }
+    let mut guard = Some(scope);
+    while let Some(current) = guard {
+        if arena.name_maps[current].contains_key(name) {
+            return None;
+        }
+        guard = arena.scopes[current].parent;
+    }
     loop {
         if let Some(owner) = arena.scopes[scope].owner {
             if let Some(state) = extras.state_vars[owner]
