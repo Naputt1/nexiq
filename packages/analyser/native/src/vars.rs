@@ -1289,12 +1289,12 @@ fn emit_var(
                     serde_json::json!({
                         "id": effect.id,
                         "name": effect.name,
+                        "loc": {"line": effect.loc.line, "column": effect.loc.column},
+                        "reactDeps": effect.react_deps.iter().map(name_id_json).collect::<Vec<_>>(),
                         "scope": {
                             "start": {"line": effect.scope.start.line, "column": effect.scope.start.column},
                             "end": {"line": effect.scope.end.line, "column": effect.scope.end.column},
                         },
-                        "loc": {"line": effect.loc.line, "column": effect.loc.column},
-                        "reactDeps": effect.react_deps.iter().map(name_id_json).collect::<Vec<_>>(),
                     }),
                 );
             }
