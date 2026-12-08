@@ -44,7 +44,11 @@ export type NativeFileInput = {
   workspaceImports?: string[] | undefined;
   /** Local import name -> resolved export id in the workspace. */
   workspaceExports?: Record<string, string> | undefined;
+  /** Facts from the workspace signature pass; skips a second native parse. */
+  facts?: FileFacts | undefined;
 };
+
+export type { FileFacts } from "../../scripts/native/index.ts";
 
 export type NativeFileOutput = {
   fileData: ComponentFile;

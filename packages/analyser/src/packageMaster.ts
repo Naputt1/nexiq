@@ -561,6 +561,7 @@ export class PackageMaster {
             this.componentDB.resolveDynamicImportTarget(source, fileName),
           workspaceImports: workspace.importsByFile.get(fileName),
           workspaceExports: workspace.exportsByFile.get(fileName),
+          facts: workspace.factsByFile.get(fileName),
         });
       } catch (error) {
         console.error(
@@ -914,9 +915,20 @@ export class PackageMaster {
           }
           try {
             const ipcStart = performance.now();
+            const nativeFacts = nativeAnalyserEnabled()
+              ? Object.fromEntries(
+                  batch
+                    .map((filePath) => [
+                      filePath,
+                      this.getNativeWorkspace().factsByFile.get(filePath),
+                    ])
+                    .filter((entry) => entry[1] !== undefined),
+                )
+              : undefined;
             const response = await workerPool!.runTask({
               type: "analyze_files",
               filePaths: batch,
+              nativeFacts,
             });
             ipcWaitMs += performance.now() - ipcStart;
             workerCpuTotalMs += response.workerCpuMs || 0;

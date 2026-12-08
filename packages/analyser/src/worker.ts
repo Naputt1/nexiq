@@ -34,6 +34,7 @@ import { classifyFile } from "./analyzer/fileKind.ts";
 import {
   assertNativeReady,
   buildNativeFile,
+  type FileFacts,
   nativeAnalyserEnabled,
 } from "./native/componentFile.ts";
 
@@ -62,6 +63,7 @@ function analyzeFileInBatch(
   packageJson: PackageJson,
   filePath: string,
   srcDir: string,
+  facts?: FileFacts | undefined,
 ): {
   fileData: ComponentFile;
   blockedVars: Record<string, Record<string, ComponentFileVar>>;
@@ -97,6 +99,7 @@ function analyzeFileInBatch(
           componentDB.resolveDynamicImportTarget(source, filePath),
         workspaceImports: sessionConfig.nativeWorkspaceImports?.[filePath],
         workspaceExports: sessionConfig.nativeWorkspaceExports?.[filePath],
+        facts,
       });
     } catch (error) {
       console.error(
@@ -258,7 +261,13 @@ if (parentPort) {
           usageMs,
           extractMs,
           serializeMs,
-        } = analyzeFileInBatch(componentDB, packageJson, filePath, srcDir);
+        } = analyzeFileInBatch(
+          componentDB,
+          packageJson,
+          filePath,
+          srcDir,
+          request.nativeFacts?.[filePath],
+        );
         const resolveTasks = componentDB.getResolveTasks();
         workerCpuMs += readMs + parseMs + extractMs;
         workerReadMs += readMs;

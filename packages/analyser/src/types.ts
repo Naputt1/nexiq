@@ -209,9 +209,13 @@ export interface WorkerSessionConfig {
   nativeWorkspaceExports?: Record<string, Record<string, string>> | undefined;
 }
 
+import type { FileFacts } from "../scripts/native/index.ts";
+
 export interface FileBatchTask {
   type: "analyze_files";
   filePaths: string[];
+  /** Per-file facts from the native workspace signature pass. */
+  nativeFacts?: Record<string, FileFacts>;
 }
 
 /**

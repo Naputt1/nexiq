@@ -22,6 +22,8 @@ type ExportTable = {
 export type NativeWorkspace = {
   importsByFile: Map<string, string[]>;
   exportsByFile: Map<string, Record<string, string>>;
+  /** Facts from the signature pass, reused by extraction to avoid a second parse. */
+  factsByFile: Map<string, FileFacts>;
 };
 
 function collectExportTable(
@@ -152,8 +154,10 @@ export function buildNativeWorkspace(
   isDependency: (filePath: string, source: string) => boolean = () => false,
 ): NativeWorkspace {
   const tables = new Map<string, ExportTable>();
+  const factsByFile = new Map<string, FileFacts>();
   for (const filePath of filePaths) {
     const facts = extractFileFacts(readFile(filePath), filePath);
+    factsByFile.set(filePath, facts);
     tables.set(filePath, collectExportTable(facts, filePath));
   }
 
@@ -188,5 +192,5 @@ export function buildNativeWorkspace(
     importsByFile.set(filePath, imports);
     exportsByFile.set(filePath, exports);
   }
-  return { importsByFile, exportsByFile };
+  return { importsByFile, exportsByFile, factsByFile };
 }
