@@ -119,6 +119,9 @@ pub(crate) struct RenderData {
     /// `ComponentFileVarDependency` entries a JSX variable accumulates from
     /// `addJSXVariable` child linking and `JSXExpressionContainer` refs.
     jsx_deps: HashMap<usize, Vec<(String, String, Option<Vec<String>>)>>,
+    /// Names bound by `.map`/loop callback parameters. Their `key={...}`
+    /// values still resolve to class state, unlike a method parameter.
+    map_param_names: HashSet<String>,
 }
 
 impl RenderData {
@@ -158,6 +161,15 @@ impl RenderData {
             for dependency in &mut node.dependencies {
                 if dependency.value_id.is_some() {
                     continue;
+                }
+                // `key={...}` attribute values are serialized without a
+                // resolved id even when the expression names class state.
+                if dependency.name == "key" && !node.deferred {
+                    let map_param = dependency_lookup_name(dependency)
+                        .is_some_and(|name| self.map_param_names.contains(name));
+                    if !map_param {
+                        continue;
+                    }
                 }
                 if let Some(name) = dependency_lookup_name(dependency) {
                     if let Some(id) = resolve(name, loc) {
@@ -399,6 +411,7 @@ struct Sim<'a> {
     jsx_stack: Vec<usize>,
     render_stack: Vec<String>,
     param_scopes: Vec<HashMap<String, Dep>>,
+    map_param_names: HashSet<String>,
     nodes_out: Vec<RenderNode>,
     index: HashMap<String, usize>,
     roots: HashMap<usize, usize>,
@@ -519,6 +532,7 @@ pub(crate) fn extract_render_model(
         jsx_stack: Vec::new(),
         render_stack: Vec::new(),
         param_scopes: Vec::new(),
+        map_param_names: HashSet::new(),
         nodes_out: Vec::new(),
         index: HashMap::new(),
         roots: HashMap::new(),
@@ -529,6 +543,24 @@ pub(crate) fn extract_render_model(
         jsx_src_usage: HashMap::new(),
         jsx_deps: HashMap::new(),
     };
+    for node in nodes.iter() {
+        let AstKind::CallExpression(call) = node.kind() else {
+            continue;
+        };
+        let Some(argument) = call.arguments.first() else {
+            continue;
+        };
+        let params = match argument {
+            Argument::ArrowFunctionExpression(callback) => Some(&callback.params),
+            Argument::FunctionExpression(callback) => Some(&callback.params),
+            _ => None,
+        };
+        if let Some(params) = params {
+            if let Some(param) = params.items.first() {
+                binding_names(&param.pattern, &mut sim.map_param_names);
+            }
+        }
+    }
 
     let mut enters: Vec<Event> = Vec::new();
     let mut exits: Vec<Event> = Vec::new();
@@ -633,6 +665,7 @@ pub(crate) fn extract_render_model(
         jsx_src: sim.jsx_src,
         jsx_src_usage: sim.jsx_src_usage,
         jsx_deps: sim.jsx_deps,
+        map_param_names: sim.map_param_names,
     }
 }
 
@@ -673,6 +706,7 @@ fn scratch_sim<'a>(
         jsx_stack: Vec::new(),
         render_stack: Vec::new(),
         param_scopes: Vec::new(),
+        map_param_names: HashSet::new(),
         nodes_out: Vec::new(),
         index: HashMap::new(),
         roots: HashMap::new(),
@@ -1133,6 +1167,7 @@ impl<'a> Sim<'a> {
                         );
                     }
                 }
+                self.map_param_names.extend(scope.keys().cloned());
                 self.param_scopes.push(scope);
             }
             Action::MapExit => {
@@ -3896,6 +3931,33 @@ impl<'a> Sim<'a> {
             BindingPattern::AssignmentPattern(assignment) => {
                 self.bind_map_pattern(&assignment.left, origin, path, out);
             }
+        }
+    }
+}
+
+fn binding_names(pattern: &BindingPattern<'_>, out: &mut HashSet<String>) {
+    match pattern {
+        BindingPattern::BindingIdentifier(identifier) => {
+            out.insert(identifier.name.to_string());
+        }
+        BindingPattern::ObjectPattern(object) => {
+            for property in &object.properties {
+                binding_names(&property.value, out);
+            }
+            if let Some(rest) = &object.rest {
+                binding_names(&rest.argument, out);
+            }
+        }
+        BindingPattern::ArrayPattern(array) => {
+            for element in array.elements.iter().flatten() {
+                binding_names(element, out);
+            }
+            if let Some(rest) = &array.rest {
+                binding_names(&rest.argument, out);
+            }
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            binding_names(&assignment.left, out);
         }
     }
 }
