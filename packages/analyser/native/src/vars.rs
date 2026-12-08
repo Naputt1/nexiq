@@ -542,13 +542,31 @@ pub(crate) fn extract_variable_model(
                 })
                 .to_string()
             }
-            None => serde_json::json!({
-                "type": "identifier",
-                "name": candidate.name,
-                "loc": {"line": candidate.loc.line, "column": candidate.loc.column},
-                "id": crate::hash::id(&[&candidate.name]),
-            })
-            .to_string(),
+            None => {
+                let id = if candidate.kind == "normal"
+                    && candidate.type_ == "function"
+                    && candidate.name.ends_with("Updater")
+                {
+                    // State updater callbacks use
+                    // `getDeterministicId(fileName, `${name}@line:column`)`.
+                    crate::hash::id(&[
+                        path,
+                        &format!(
+                            "{}@{}:{}",
+                            candidate.name, candidate.loc.line, candidate.loc.column
+                        ),
+                    ])
+                } else {
+                    crate::hash::id(&[&candidate.name])
+                };
+                serde_json::json!({
+                    "type": "identifier",
+                    "name": candidate.name,
+                    "loc": {"line": candidate.loc.line, "column": candidate.loc.column},
+                    "id": id,
+                })
+                .to_string()
+            }
         })
         .collect();
 
