@@ -556,6 +556,9 @@ export class PackageMaster {
     filesToAnalyze: string[],
     succeededFiles: string[],
   ): number {
+    if (filesToAnalyze.length === 0) {
+      return 0;
+    }
     assertNativeReady();
     const workspace = this.getNativeWorkspace();
     let failed = 0;
