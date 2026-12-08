@@ -487,12 +487,25 @@ function buildBlockScopes(
         });
       } else if (scope.parent.owner) {
         const owner = scope.parent.owner;
-        const id = findVariableId(
-          facts.vars,
-          owner.name,
-          owner.line,
-          owner.column,
-        );
+        const id =
+          findVariableId(
+            facts.vars,
+            owner.name,
+            owner.line,
+            owner.column,
+          ) ??
+          facts.blockedVars
+            .map((blocked) => blocked.variable)
+            .filter((variable): variable is NativeVar => Boolean(variable))
+            .map((variable) =>
+              findVariableId(
+                [variable],
+                owner.name,
+                owner.line,
+                owner.column,
+              ),
+            )
+            .find(Boolean);
         parentId = `scope:block:${
           id ??
           variableIdByName.get(owner.name) ??
