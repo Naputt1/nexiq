@@ -3574,6 +3574,11 @@ impl<'a> Sim<'a> {
             let AstKind::VariableDeclarator(declarator) = self.nodes.kind(node.id()) else {
                 continue;
             };
+            // Only bindings the traversal had reached can feed a render. A
+            // same-named destructuring in a later class method is unrelated.
+            if self.loc(declarator.span.start) > self.traversal_loc {
+                continue;
+            }
             let Some(init) = &declarator.init else {
                 continue;
             };

@@ -4820,11 +4820,32 @@ fn loc_json(loc: LocFact) -> serde_json::Value {
     serde_json::json!({ "line": loc.line, "column": loc.column })
 }
 
+fn strip_internal_source(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            map.remove("__source");
+            for child in map.values_mut() {
+                strip_internal_source(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for child in items {
+                strip_internal_source(child);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn prop_hash(prop: &PropUse) -> String {
     let mut input = format!("{}:{}:{}", prop.name, prop.type_, prop.kind);
     if let Some(default) = &prop.default_value {
+        // The hash is taken from the analyser's `defaultValue` object, which
+        // never contains the walker's internal source span.
+        let mut default = default.clone();
+        strip_internal_source(&mut default);
         input.push(':');
-        input.push_str(&serde_json::to_string(default).unwrap_or_default());
+        input.push_str(&serde_json::to_string(&default).unwrap_or_default());
     }
     if !prop.props.is_empty() {
         input.push('[');
