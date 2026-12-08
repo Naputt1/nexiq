@@ -55,12 +55,23 @@ Cold, 3 alternating pairs:
 
 ON is ~7.4% slower than OFF in-process. Target (ON ≤ OFF) was not met.
 
-Warm (SQLite cache reused, 4 reps once caches were filled):
+Warm, two protocols. The real cache-hit path (`graphOutput: "sqlite"`, one
+cache dir, cold then consecutive warm runs, load 2.9–3.3):
 
-| mode | runs ms | median |
-| --- | --- | --- |
-| OFF | 3,485 / 3,408 / 4,723 | **3,485** |
-| ON | 3,466 / 3,471 / 4,563 | **3,471** |
+| mode | cold ms | warm 1 ms | warm 2 ms | warm median ms |
+| --- | --- | --- | --- | --- |
+| OFF | 15,538 | 814 | 636 | **725** |
+| ON | 17,469 | 952 | 629 | **790** |
+
+Warm phases both modes: `packageDigest` 268–277 ms, `workspaceArtifacts`
+38–247 ms, `analyze` 0, `sqliteWrite` 0.
+
+The benchmark harness (`case.js`, memory output) reports OFF 3,485 / 3,408 /
+4,723 ms and ON 3,466 / 3,471 / 4,563 ms. That is not the skip path: `case.ts`
+omits `graphOutput`, so warm reps rehydrate every cached file (`discover`
+~2.5 s) and rebuild the memory graph (`getData` ~0.84 s). It reproduces on
+main 2b8ea09 (warm 4,985/3,297 ms, `discover` 2,837/1,370 ms), so it is the
+harness, not the native stack — see #191.
 
 Extraction only, same 3,931 files (load 2.5–3.7), `extractFileFactsBatch`
 including napi→JS conversion and `toFileFacts`:
@@ -72,12 +83,44 @@ including napi→JS conversion and `toFileFacts`:
 | 4 | 3,090 | 1,272 |
 | 8 | 2,977 | 1,321 |
 
-Serial single-file entry: 4,753 ms (827 files/s). Rust-side extraction without
-the napi object boundary: 3,862 / 2,475 / 1,638 / 1,791 ms at 1/2/4/8, i.e.
-napi conversion + `toFileFacts` is ~1.0–1.5 s of the batch wall time and is
-serial. M6a serial extraction was ~3.96 s under comparable conditions.
+Raw facts batch (Rust + napi object conversion, no JS mapping), load 2.8:
+4,707 / 3,434 / 2,387 / 2,640 ms at 1/2/4/8. Serial single-file entry:
+4,753 ms (827 files/s). Rust-side extraction without the napi object boundary:
+3,862 / 2,475 / 1,638 / 1,791 ms at 1/2/4/8. M6a serial extraction was
+~3.96 s under comparable conditions.
 
 Addon: 2,307,264 bytes (2.20 MiB).
+
+## Shaping cost breakdown
+
+Per-package emulation of the native path, 3,931 files over 4 packages, threads
+4, load 2.3–2.8 (see #190):
+
+| stage | ms | note |
+| --- | --- | --- |
+| workspace signature pass | 2,102 | parses every file again |
+| facts batch (mapped) | 3,063 | Rust ~1,638 + napi objects ~750 + `toFileFacts` ~676 |
+| `buildFromFacts` | 1,847 | JS assembly |
+| replace/blocked/tsTypes bookkeeping | 291 | |
+| `componentDB.getData()` | 836 | memory output |
+| JSON.stringify all files | 259 | |
+| persist | 5,772 | ~1.7 s JS prep + ~4.0 s SQLite inserts/blob writes |
+| discovery/resolve/edges/cross-package/read | ~2.4 s | remainder of the 16.8 s cold total |
+
+M6c (Rust returns final `data_json` + blockedVars JSON per file, JS persists):
+
+- Removes: `toFileFacts` 0.68 s, JS assembly 2.14 s, napi object conversion
+  0.75 s (strings instead, ~0.2 s), and persist's second `getData` + blob
+  stringify ~1.1 s.
+- Adds: Rust assembly + serde in parallel ~0.5–0.9 s, JSON.parse of the payload
+  for the relational rows ~0.4 s.
+- Net saving ≈ 3.2–3.6 s → cold ON ≈ **13.3–13.7 s** vs OFF 15.7 s, i.e. beats
+  flag-off by ~13–15%. If the same call also computes signatures and reuses the
+  parse (single-parse variant), another ~1.9 s comes off → ≈ **11.4–11.8 s**
+  (~25–28% faster than OFF). A sqlite-output dump also drops the 0.84 s
+  `getData`.
+- Persist stays ~5 s and is SQLite-bound; M6c should not be expected to fix it.
+
 
 ## Why ON is still slower in-process
 
