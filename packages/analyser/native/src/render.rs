@@ -268,9 +268,7 @@ impl RenderData {
                             || id.starts_with(&format!("{}:", candidate_id))
                     });
                     if let Some((index, _)) = target {
-                        if arena.candidates[index].kind == "state"
-                            || arena.candidates[index].loc.line > node.loc.line
-                        {
+                        if arena.candidates[index].kind == "state" {
                             continue;
                         }
                         dependency.value_id = Some((*id).to_string());
@@ -830,7 +828,7 @@ impl<'a> Sim<'a> {
                 deps: Vec::new(),
                 loc,
                 kind: "hook".to_string(),
-                parent: self.current_render(),
+                parent: None,
                 src_override: None,
             });
         }
@@ -1499,10 +1497,13 @@ impl<'a> Sim<'a> {
         let own_deferred = self.is_deferred_render(tag, kind, is_dependency);
         let deferred = own_deferred
             || parent_node.is_some_and(|parent_index| self.nodes_out[parent_index].deferred);
-        let owner_id = self
-            .jsx_candidate(loc)
-            .or_else(|| base_function_at(self.arena, loc))
-            .map(|candidate| self.arena.ids[candidate].clone())
+        let owner_id = if kind == "hook" {
+            base_function_at(self.arena, loc)
+        } else {
+            self.jsx_candidate(loc)
+                .or_else(|| base_function_at(self.arena, loc))
+        }
+        .map(|candidate| self.arena.ids[candidate].clone())
             .or_else(|| {
                 // `File.addRender` only fills dependency value ids when a
                 // variable owns the render; root renders with no variable are
