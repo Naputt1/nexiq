@@ -1347,7 +1347,6 @@ fn build_signature(
             if let Ok(pattern) = serde_json::from_str::<serde_json::Value>(&variable.name_json) {
                 collect_pattern(&pattern, &variable.id, map);
             }
-            collect_variable_ids(&variable.var, map);
         }
     }
     let mut variable_ids: HashMap<String, String> = HashMap::new();
