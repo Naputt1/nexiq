@@ -212,6 +212,7 @@ pub struct ScopeSpanFact {
 /// Identity of the variable whose scope owns a block, for `parentId`
 /// derivation (`scope:block:<varId>`).
 #[napi(object)]
+#[derive(Clone)]
 pub struct ScopeOwnerFact {
     pub kind: String,
     #[napi(js_name = "type")]
@@ -222,6 +223,7 @@ pub struct ScopeOwnerFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct ScopeParentFact {
     /// `block` when the parent is another block scope, `variable` when it is
     /// the var scope owned by a function/class variable.
@@ -232,6 +234,7 @@ pub struct ScopeParentFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct BlockScopeFact {
     pub start: LocFact,
     pub end: LocFact,
@@ -242,6 +245,7 @@ pub struct BlockScopeFact {
 /// A variable attached to a block scope (serialized under
 /// `fileData.blockedVars[blockId]`).
 #[napi(object)]
+#[derive(Clone)]
 pub struct BlockedVarFact {
     pub block_start: LocFact,
     pub block_end: LocFact,

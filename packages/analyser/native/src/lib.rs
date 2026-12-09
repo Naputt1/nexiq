@@ -43,6 +43,7 @@ pub struct LocFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct ImportSpecifierFact {
     pub local_name: String,
     pub imported_name: Option<String>,
@@ -55,6 +56,7 @@ pub struct ImportSpecifierFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct ImportFact {
     /// Raw module specifier, unresolved.
     pub source: String,
@@ -67,6 +69,7 @@ pub struct ImportFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct ExportFact {
     pub name: String,
     /// `named` | `default` | `type` (persisted `ComponentFileExport.type`).
@@ -78,6 +81,7 @@ pub struct ExportFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct StarExportFact {
     /// Raw module specifier, unresolved.
     pub source: String,
@@ -85,6 +89,7 @@ pub struct StarExportFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct DeclarationFact {
     pub name: String,
     /// `const` | `let` | `var` | `function` | `class`.
@@ -113,6 +118,7 @@ pub struct DiagnosticFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct RelationFact {
     pub from_id: String,
     pub to_id: String,
@@ -124,6 +130,7 @@ pub struct RelationFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct DynamicImportFact {
     pub source: String,
     pub owner: String,
@@ -131,6 +138,7 @@ pub struct DynamicImportFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct FileFacts {
     pub path: String,
     pub imports: Vec<ImportFact>,
@@ -955,8 +963,13 @@ pub fn extract_file_payloads_batch(
             let import_resolutions = parse_resolution_map(file.import_resolutions_json.as_deref());
             let dynamic_resolutions =
                 parse_resolution_map(file.dynamic_resolutions_json.as_deref());
+            let Extracted {
+                mut facts,
+                signature,
+            } = extracted;
+            payload::strip_non_candidate_sources(&mut facts);
             let output = payload::build_payload(
-                &extracted.facts,
+                &facts,
                 &payload::PayloadInput {
                     path: &file.path,
                     hash: &file.hash,
@@ -966,7 +979,7 @@ pub fn extract_file_payloads_batch(
                     dynamic_resolutions: &dynamic_resolutions,
                 },
             );
-            Ok((extracted.signature, output))
+            Ok((signature, output))
         });
         match built {
             Ok((signature, output)) => FilePayloadResult {

@@ -974,3 +974,108 @@ pub(crate) fn build_payload(
         has_literal_source,
     }
 }
+
+/// True when Babel's generator may format this literal differently from the
+/// native printer. All observed divergences are multi-line JSX, block-bodied
+/// arrows, or comments; everything else is byte-identical.
+fn literal_candidate(source: &str) -> bool {
+    source.contains('\n')
+        && (source.contains('<') || source.contains("=>") || source.contains("//"))
+}
+
+fn strip_value(value: &mut Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            let mut changed = false;
+            if map.get("type").and_then(Value::as_str) == Some("literal-type") {
+                if let Some(Value::String(source)) = map.get("__source") {
+                    if !literal_candidate(source) {
+                        map.remove("__source");
+                        changed = true;
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                changed |= strip_value(child);
+            }
+            changed
+        }
+        Value::Array(items) => {
+            let mut changed = false;
+            for child in items {
+                changed |= strip_value(child);
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+fn strip_json(raw: &str) -> String {
+    if !raw.contains("__source") {
+        return raw.to_string();
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(raw) else {
+        return raw.to_string();
+    };
+    if !strip_value(&mut value) {
+        return raw.to_string();
+    }
+    serde_json::to_string(&value).unwrap_or_else(|_| raw.to_string())
+}
+
+fn strip_render(render: &mut RenderFact) {
+    render.dependencies_json = strip_json(&render.dependencies_json);
+    for child in &mut render.children {
+        strip_render(child);
+    }
+}
+
+fn strip_var(variable: &mut VarFact) {
+    variable.name_json = strip_json(&variable.name_json);
+    variable.dependencies_json = strip_json(&variable.dependencies_json);
+    for field in [
+        &mut variable.effects_json,
+        &mut variable.react_deps_json,
+        &mut variable.call_json,
+        &mut variable.default_data_json,
+        &mut variable.return_json,
+        &mut variable.props_json,
+        &mut variable.prop_type_json,
+        &mut variable.state_type_json,
+        &mut variable.super_class_json,
+    ] {
+        if let Some(raw) = field {
+            *raw = strip_json(raw);
+        }
+    }
+    if let Some(render) = &mut variable.render {
+        strip_render(render);
+    }
+    for render in &mut variable.children {
+        strip_render(render);
+    }
+    for child in &mut variable.var {
+        strip_var(child);
+    }
+}
+
+/// Remove `__source` from every literal the native printer already matches.
+/// Candidate literals keep it so the JS pass can regenerate them with Babel.
+pub(crate) fn strip_non_candidate_sources(facts: &mut FileFacts) {
+    facts.ts_types_json = strip_json(&facts.ts_types_json);
+    if let Some(raw) = &mut facts.entry_point_json {
+        *raw = strip_json(raw);
+    }
+    for relation in &mut facts.relations {
+        relation.data_json = strip_json(&relation.data_json);
+    }
+    for variable in &mut facts.vars {
+        strip_var(variable);
+    }
+    for blocked in &mut facts.blocked_vars {
+        if let Some(variable) = &mut blocked.variable {
+            strip_var(variable);
+        }
+    }
+}

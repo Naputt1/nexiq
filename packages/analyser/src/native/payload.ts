@@ -63,6 +63,17 @@ function regenerateGeneratedLiterals(value: unknown): void {
     delete record.__source;
     const literal = record.literal as JsonRecord;
     if (literal.type !== "string") return;
+    // Babel only diverges from the native printer for multi-line JSX,
+    // block-bodied arrows and trailing comments. Keeping the native value for
+    // the other 10k+ literals avoids paying a Babel parse per literal.
+    if (
+      !source.includes("\n") ||
+      (!source.includes("<") &&
+        !source.includes("=>") &&
+        !source.includes("//"))
+    ) {
+      return;
+    }
     try {
       const ast = parse(`(${source})`, {
         sourceType: "module",
