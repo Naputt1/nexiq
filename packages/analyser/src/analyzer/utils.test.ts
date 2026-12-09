@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   MAX_SOURCE_FILE_BYTES,
   discoverFiles,
+  discoverTsconfigFiles,
   getFiles,
 } from "./utils.ts";
 
@@ -57,6 +58,35 @@ describe("discoverFiles build-output ignores", () => {
     const discovery = discoverFiles(dir, ["**/Ignored.ts"]);
 
     expect(discovery.files).toEqual(["src/App.tsx"]);
+  });
+});
+
+describe("discoverFiles default file ignores", () => {
+  it("excludes vite configs, declaration files and hidden directories", () => {
+    const dir = createProject();
+    fs.writeFileSync(path.join(dir, "vite.config.ts"), "export default {};");
+    fs.writeFileSync(path.join(dir, "src/types.d.ts"), "export type T = 1;");
+    fs.mkdirSync(path.join(dir, ".hidden"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".hidden/secret.ts"), "export const s = 1;");
+
+    const discovery = discoverFiles(dir);
+
+    expect(discovery.files).toEqual(["src/App.tsx"]);
+  });
+});
+
+describe("discoverTsconfigFiles", () => {
+  it("finds nested tsconfigs but not ones in node_modules", () => {
+    const dir = createProject();
+    fs.writeFileSync(path.join(dir, "tsconfig.json"), "{}");
+    fs.writeFileSync(path.join(dir, "src/tsconfig.build.json"), "{}");
+    fs.mkdirSync(path.join(dir, "node_modules/pkg"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "node_modules/pkg/tsconfig.json"), "{}");
+
+    expect(discoverTsconfigFiles(dir).sort()).toEqual([
+      "src/tsconfig.build.json",
+      "tsconfig.json",
+    ]);
   });
 });
 

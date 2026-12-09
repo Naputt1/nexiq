@@ -13,8 +13,11 @@ import type {
   WorkspacePackageRow,
 } from "@nexiq/shared";
 import { discoverWorkspacePackages } from "./workspace.ts";
-import { discoverFiles, getViteConfig } from "./analyzer/utils.ts";
-import { glob } from "glob";
+import {
+  discoverFiles,
+  discoverTsconfigFiles,
+  getViteConfig,
+} from "./analyzer/utils.ts";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
 import type { CrossPackageImportRelation } from "./db/sqlite.ts";
@@ -192,10 +195,7 @@ function computePackageDigest(
   if (viteConfigPath) {
     configPaths.add(viteConfigPath);
   }
-  for (const config of glob.sync("**/tsconfig*.json", {
-    cwd: pkgPath,
-    ignore: ["**/node_modules/**"],
-  })) {
+  for (const config of discoverTsconfigFiles(pkgPath)) {
     configPaths.add(path.join(pkgPath, config));
   }
   for (const configPath of Array.from(configPaths).sort()) {
