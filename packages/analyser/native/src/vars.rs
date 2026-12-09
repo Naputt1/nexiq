@@ -684,23 +684,58 @@ pub(crate) fn extract_variable_model(
         .collect();
     let mut component_flags = vec![(false, false); candidates.len()];
     for node in nodes.iter() {
-        let AstKind::VariableDeclarator(declarator) = node.kind() else {
-            continue;
-        };
-        let Some(init) = &declarator.init else {
-            continue;
-        };
-        let Expression::CallExpression(call) = strip_parens(init) else {
-            continue;
-        };
-        let Some(&index) = component_by_span.get(&(declarator.span.start, declarator.span.end))
-        else {
-            continue;
-        };
-        component_flags[index] = (
-            is_forward_ref_call(&import_map, call),
-            is_react_memo_call(&import_map, call),
-        );
+        match node.kind() {
+            AstKind::VariableDeclarator(declarator) => {
+                let Some(init) = &declarator.init else {
+                    continue;
+                };
+                let Some(&index) =
+                    component_by_span.get(&(declarator.span.start, declarator.span.end))
+                else {
+                    continue;
+                };
+                match strip_parens(init) {
+                    Expression::CallExpression(call) => {
+                        // `forwardRef(inner)`: the flag is whether the inner
+                        // function reads its second (ref) parameter.
+                        let forward_ref = is_forward_ref_call(&import_map, call)
+                            && first_argument_function(call)
+                                .is_some_and(|inner| forward_ref_param_used(scoping, &inner));
+                        component_flags[index] = (
+                            forward_ref,
+                            is_react_memo_call(&import_map, call),
+                        );
+                    }
+                    Expression::ArrowFunctionExpression(arrow) => {
+                        let inner = FnNode::Arrow(arrow);
+                        component_flags[index].0 =
+                            ref_used(scoping, nodes, &inner, arrow.span);
+                    }
+                    Expression::FunctionExpression(function) => {
+                        let inner = FnNode::Function(function);
+                        component_flags[index].0 =
+                            ref_used(scoping, nodes, &inner, function.span);
+                    }
+                    _ => {}
+                }
+            }
+            AstKind::Function(function)
+                if function.r#type == FunctionType::FunctionDeclaration =>
+            {
+                let Some(&index) =
+                    component_by_span.get(&(function.span.start, function.span.end))
+                else {
+                    continue;
+                };
+                component_flags[index].0 = ref_used(
+                    scoping,
+                    nodes,
+                    &FnNode::Function(function),
+                    function.span,
+                );
+            }
+            _ => {}
+        }
     }
 
     let mut enum_parents: Vec<Option<String>> = vec![None; candidates.len()];
@@ -3019,6 +3054,71 @@ fn is_forward_ref_call(imports: &HashMap<String, ImportInfo>, call: &CallExpress
                 }
             }
             object_name == "React"
+        }
+        _ => false,
+    }
+}
+
+/// `Binding.referenced`: at least one read of the bound symbol. Babel sets it
+/// for references, not for writes.
+fn binding_read(scoping: &oxc_semantic::Scoping, pattern: &BindingPattern<'_>) -> bool {
+    let BindingPattern::BindingIdentifier(identifier) = pattern else {
+        return false;
+    };
+    identifier.symbol_id.get().is_some_and(|symbol| {
+        scoping
+            .get_resolved_reference_ids(symbol)
+            .iter()
+            .any(|reference| scoping.get_reference(*reference).is_read())
+    })
+}
+
+fn fn_params<'a, 'ast, 'node>(
+    function: &'a FnNode<'ast, 'node>,
+) -> &'a FormalParameters<'ast> {
+    match function {
+        FnNode::Arrow(arrow) => arrow.params.as_ref(),
+        FnNode::Function(function) => function.params.as_ref(),
+    }
+}
+
+/// `isForwardRefRefUsed`: wrapper `forwardRef(inner)` uses the second
+/// parameter's binding.
+fn forward_ref_param_used(scoping: &oxc_semantic::Scoping, function: &FnNode<'_, '_>) -> bool {
+    fn_params(function)
+        .items
+        .get(1)
+        .is_some_and(|parameter| binding_read(scoping, &parameter.pattern))
+}
+
+/// `isRefUsed`: a destructured first-parameter `ref` binding that is read, or
+/// a first-parameter props identifier accessed as `props.ref` anywhere in the
+/// function (`traverseFast` has no binding resolution).
+fn ref_used(
+    scoping: &oxc_semantic::Scoping,
+    nodes: &AstNodes<'_>,
+    function: &FnNode<'_, '_>,
+    span: Span,
+) -> bool {
+    let Some(first) = fn_params(function).items.first() else {
+        return false;
+    };
+    match &first.pattern {
+        BindingPattern::ObjectPattern(object) => object.properties.iter().any(|property| {
+            matches!(&property.key, PropertyKey::StaticIdentifier(key) if key.name == "ref")
+                && binding_read(scoping, &property.value)
+        }),
+        BindingPattern::BindingIdentifier(identifier) => {
+            let name = identifier.name.as_str();
+            nodes.iter().any(|node| {
+                let AstKind::StaticMemberExpression(member) = node.kind() else {
+                    return false;
+                };
+                member.span.start >= span.start
+                    && member.span.end <= span.end
+                    && member.property.name == "ref"
+                    && matches!(&member.object, Expression::Identifier(object) if object.name == name)
+            })
         }
         _ => false,
     }
