@@ -318,6 +318,7 @@ impl<'a> Collector<'a> {
                 Some(crate::vars::SpecialKind::CallHook)
                     | Some(crate::vars::SpecialKind::Memo)
                     | Some(crate::vars::SpecialKind::Callback)
+                    | Some(crate::vars::SpecialKind::Context)
             ) {
                 let candidate = &self.arena.candidates[index];
                 if candidate.loc.line == loc.line && candidate.loc.column == loc.column {

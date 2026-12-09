@@ -1875,7 +1875,10 @@ impl<'a> Sim<'a> {
                 // (even though `kind` is `component`).
                 let is_container = matches!(node.type_, "function" | "class");
                 if !is_container {
-                    return id;
+                    // `File.getVariableID` gives up on a dotted name whose
+                    // base is not a function/class (e.g. `UserContext.Provider`),
+                    // then `comAddRender` falls back to `hash(tag)`.
+                    return None;
                 }
                 scope = self.arena.var_scope[candidate]?;
             }
