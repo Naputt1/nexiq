@@ -912,6 +912,9 @@ impl<'a> Collector<'a> {
         for node_id in node_ids {
             match self.nodes.kind(node_id) {
                 AstKind::IdentifierReference(_) => self.handle_identifier(node_id),
+                AstKind::BindingIdentifier(_) if self.is_parameter_property(node_id) => {
+                    self.handle_parameter_property(node_id);
+                }
                 AstKind::BindingIdentifier(binding) if self.type_binding_position(node_id) => {
                     self.handle_type_qualified(node_id, binding.name.as_str(), binding.span);
                 }
@@ -1136,13 +1139,46 @@ impl<'a> Collector<'a> {
         let AstKind::IdentifierReference(identifier) = self.nodes.kind(node_id) else {
             return;
         };
-        let name = identifier.name.as_str();
-        let span = identifier.span;
         let flags = identifier
             .reference_id
             .get()
             .map(|reference_id| self.scoping.get_reference(reference_id).flags());
-        if flags.map(|flags| flags.is_write()).unwrap_or(false) {
+        self.handle_identifier_like(
+            node_id,
+            identifier.name.as_str(),
+            identifier.span,
+            flags.map(|flags| flags.is_write()).unwrap_or(false),
+            flags.map(|flags| flags.is_type()).unwrap_or(false),
+        );
+    }
+
+    /// Babel's `isReferencedIdentifier` accepts the bound name inside a
+    /// TypeScript parameter property (`constructor(public label: string)`), so
+    /// the analyser records a usage of the property variable from its
+    /// constructor. oxc models it as a binding, not a reference.
+    fn handle_parameter_property(&mut self, node_id: oxc_syntax::node::NodeId) {
+        let AstKind::BindingIdentifier(binding) = self.nodes.kind(node_id) else {
+            return;
+        };
+        let AstKind::FormalParameter(parameter) = self.nodes.kind(self.nodes.parent_id(node_id))
+        else {
+            return;
+        };
+        if parameter.accessibility.is_none() && !parameter.readonly && !parameter.r#override {
+            return;
+        }
+        self.handle_identifier_like(node_id, binding.name.as_str(), binding.span, false, false);
+    }
+
+    fn handle_identifier_like(
+        &mut self,
+        node_id: oxc_syntax::node::NodeId,
+        name: &str,
+        span: Span,
+        is_write: bool,
+        is_type: bool,
+    ) {
+        if is_write {
             return;
         }
         let skip = self.skip_identifier(node_id);
@@ -1151,7 +1187,7 @@ impl<'a> Collector<'a> {
         }
         let loc = self.loc(span.start);
         let mut owner = self.get_owner(node_id, span);
-        if flags.map(|flags| flags.is_type()).unwrap_or(false) && matches!(name, "Props" | "State")
+        if is_type && matches!(name, "Props" | "State")
         {
             if let Some(current) = owner.as_ref() {
                 if let Some(index) = self.candidate_index(&current.id) {
@@ -1233,6 +1269,14 @@ impl<'a> Collector<'a> {
             &effective,
             &extras,
         );
+    }
+
+    fn is_parameter_property(&self, node_id: oxc_syntax::node::NodeId) -> bool {
+        let AstKind::FormalParameter(parameter) = self.nodes.kind(self.nodes.parent_id(node_id))
+        else {
+            return false;
+        };
+        parameter.accessibility.is_some() || parameter.readonly || parameter.r#override
     }
 
     fn skip_identifier(&self, node_id: oxc_syntax::node::NodeId) -> bool {

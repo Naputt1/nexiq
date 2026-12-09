@@ -437,9 +437,44 @@ pub(crate) fn extract_variable_model(
                 if let Some(candidate) = ctx.method(method) {
                     candidates.push(candidate);
                 }
+                // `analyzer/classMethod.ts` registers each TypeScript parameter
+                // property of a non-private constructor as a sibling property
+                // variable when the class method is visited.
+                if method.kind == MethodDefinitionKind::Constructor
+                    && !matches!(method.key, PropertyKey::PrivateIdentifier(_))
+                {
+                    for parameter in &method.value.params.items {
+                        if parameter.accessibility.is_none()
+                            && !parameter.readonly
+                            && !parameter.r#override
+                        {
+                            continue;
+                        }
+                        let BindingPattern::BindingIdentifier(identifier) = &parameter.pattern
+                        else {
+                            continue;
+                        };
+                        candidates.push(Candidate {
+                            kind: "property",
+                            name_type: "identifier",
+                            name: identifier.name.to_string(),
+                            type_: "data",
+                            declaration_kind: Some("const"),
+                            loc: ctx.loc(identifier.span.start),
+                            scope: None,
+                            span: parameter.span,
+                            child_count: 0,
+                        });
+                    }
+                }
             }
             AstKind::PropertyDefinition(property) => {
                 if let Some(candidate) = ctx.property(property) {
+                    candidates.push(candidate);
+                }
+            }
+            AstKind::AccessorProperty(property) => {
+                if let Some(candidate) = ctx.accessor_property(property) {
                     candidates.push(candidate);
                 }
             }
@@ -2617,6 +2652,21 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
             loc,
             scope: Some(scope),
             span: method.span,
+            child_count: 0,
+        })
+    }
+
+    fn accessor_property(&self, property: &AccessorProperty<'_>) -> Option<Candidate> {
+        let name = key_name(&property.key).unwrap_or_else(|| "unknown".to_string());
+        Some(Candidate {
+            kind: "property",
+            name_type: "identifier",
+            name,
+            type_: "data",
+            declaration_kind: Some("const"),
+            loc: self.loc(property.key.span().start),
+            scope: None,
+            span: property.span,
             child_count: 0,
         })
     }
@@ -5994,8 +6044,54 @@ fn compute_extras<'a>(
                         }
                         .to_string()
                     });
+                if method.kind == MethodDefinitionKind::Constructor
+                    && !matches!(method.key, PropertyKey::PrivateIdentifier(_))
+                {
+                    for parameter in &method.value.params.items {
+                        if parameter.accessibility.is_none()
+                            && !parameter.readonly
+                            && !parameter.r#override
+                        {
+                            continue;
+                        }
+                        let Some(property_index) = arena
+                            .candidates
+                            .iter()
+                            .position(|candidate| candidate.span.start == parameter.span.start)
+                        else {
+                            continue;
+                        };
+                        extras.member_kind[property_index] =
+                            Some(match parameter.accessibility {
+                                Some(TSAccessibility::Public) => "public-property",
+                                Some(TSAccessibility::Private) => "private-property",
+                                Some(TSAccessibility::Protected) => "protected-property",
+                                None => "property",
+                            }
+                            .to_string());
+                    }
+                }
             }
             AstKind::PropertyDefinition(property) => {
+                let Some(index) = arena
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate.span.start == property.span.start)
+                else {
+                    continue;
+                };
+                let private = matches!(property.key, PropertyKey::PrivateIdentifier(_));
+                extras.is_static[index] = Some(!private && property.r#static);
+                extras.member_kind[index] = Some(
+                    if private {
+                        "private-property"
+                    } else {
+                        "property"
+                    }
+                    .to_string(),
+                );
+            }
+            AstKind::AccessorProperty(property) => {
                 let Some(index) = arena
                     .candidates
                     .iter()
