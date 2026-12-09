@@ -16,6 +16,8 @@ mod vars;
 
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
@@ -91,6 +93,7 @@ pub struct DeclarationFact {
 }
 
 #[napi(object)]
+#[derive(Clone, Copy)]
 pub struct FlagsFact {
     #[napi(js_name = "hasJSX")]
     pub has_jsx: bool,
@@ -103,6 +106,7 @@ pub struct FlagsFact {
 }
 
 #[napi(object)]
+#[derive(Clone)]
 pub struct DiagnosticFact {
     pub message: String,
     pub loc: LocFact,
@@ -884,6 +888,39 @@ pub fn extract_file_signatures_batch(
     })
 }
 
+#[napi]
+pub fn prepare_file_signatures_batch(
+    files: Vec<FileSourceBatchInput>,
+    threads: Option<u32>,
+) -> Vec<FileSignatureBatchResult> {
+    if let Ok(mut cache) = parsed_cache().lock() {
+        cache.clear();
+    }
+    run_batch(&files, threads, |file, index| {
+        let prepared = guarded(|| -> Result<FileSignatureFacts> {
+            let unit = parse_unit(&file.source, &file.path)?;
+            let extracted = extract_from_unit(&unit, &file.path, None, None)?;
+            let signature = extracted.signature;
+            if let Ok(mut cache) = parsed_cache().lock() {
+                cache.insert(cache_key(&file.path, &file.source), unit);
+            }
+            Ok(signature)
+        });
+        match prepared {
+            Ok(signature) => FileSignatureBatchResult {
+                index: index as u32,
+                signature: Some(signature),
+                error: None,
+            },
+            Err(error) => FileSignatureBatchResult {
+                index: index as u32,
+                signature: None,
+                error: Some(error),
+            },
+        }
+    })
+}
+
 /// Extract each file exactly once and return the final persisted payloads.
 ///
 /// This is the M6c entry: the same pass that produces facts and the workspace
@@ -896,12 +933,25 @@ pub fn extract_file_payloads_batch(
 ) -> Vec<FilePayloadResult> {
     run_batch(&files, threads, |file, index| {
         let built = guarded(|| -> Result<(FileSignatureFacts, payload::PayloadOutput)> {
-            let extracted = extract_file(
-                &file.source,
-                &file.path,
-                file.workspace_imports.clone(),
-                file.workspace_exports_json.clone(),
-            )?;
+            let key = cache_key(&file.path, &file.source);
+            let cached = parsed_cache()
+                .lock()
+                .ok()
+                .and_then(|mut cache| cache.remove(&key));
+            let extracted = match cached {
+                Some(unit) => extract_from_unit(
+                    &unit,
+                    &file.path,
+                    file.workspace_imports.clone(),
+                    file.workspace_exports_json.clone(),
+                )?,
+                None => extract_file(
+                    &file.source,
+                    &file.path,
+                    file.workspace_imports.clone(),
+                    file.workspace_exports_json.clone(),
+                )?,
+            };
             let import_resolutions = parse_resolution_map(file.import_resolutions_json.as_deref());
             let dynamic_resolutions =
                 parse_resolution_map(file.dynamic_resolutions_json.as_deref());
@@ -946,10 +996,212 @@ fn parse_resolution_map(raw: Option<&str>) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+/// Number of parser invocations since the last reset. Used by the M6c gate to
+/// prove the signature and payload passes share one parse per file.
+#[napi]
+pub fn native_parse_count() -> u32 {
+    PARSE_COUNT.load(Ordering::Relaxed) as u32
+}
+
+#[napi]
+pub fn reset_native_parse_count() {
+    PARSE_COUNT.store(0, Ordering::Relaxed);
+}
+
 struct Extracted {
     facts: FileFacts,
     signature: FileSignatureFacts,
 }
+
+/// A parsed file retained between the signature pass and the payload pass.
+///
+/// The program borrows the allocator, so the allocator is boxed; boxing keeps
+/// its address stable while the unit moves through the cache. Parsing happened
+/// before the program was created, so no mutation of the arena can invalidate
+/// the references. The cache is only read after the signature pass has
+/// finished, and a unit is removed before it is used.
+struct ParsedUnit {
+    _allocator: Box<Allocator>,
+    program: Program<'static>,
+    source: String,
+    diagnostics: Vec<DiagnosticFact>,
+    flags: FlagsFact,
+    jsx_spans: Vec<Span>,
+}
+
+// The arena itself is not `Sync`, but extraction only reads the AST and each
+// unit is owned by one Rayon job at a time.
+unsafe impl Send for ParsedUnit {}
+
+static PARSE_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn parsed_cache() -> &'static Mutex<HashMap<String, ParsedUnit>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, ParsedUnit>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_key(path: &str, source: &str) -> String {
+    format!("{path}\u{1f}{}", hash::id(&[source]))
+}
+
+fn source_type_for(path: &str) -> SourceType {
+    let base = match SourceType::from_path(path) {
+        Ok(source_type) => source_type,
+        Err(_) => SourceType::tsx(),
+    };
+    if base.is_typescript() {
+        base
+    } else {
+        base.with_jsx(true)
+    }
+}
+
+fn parse_single_unit(source: &str, _path: &str, source_type: SourceType) -> Result<ParsedUnit> {
+    PARSE_COUNT.fetch_add(1, Ordering::Relaxed);
+    // Keep the exact buffer the parser sees inside the unit: some AST nodes
+    // borrow source slices, and the caller's batch input is dropped after the
+    // signature pass.
+    let source = source.to_string();
+    let allocator = Box::new(Allocator::default());
+    let ret = Parser::new(&allocator, &source, source_type)
+        .with_options(ParseOptions {
+            // Babel's AST has no ParenthesizedExpression node, but it does keep
+            // `TSParenthesizedType`; oxc ties both to this flag.
+            preserve_parens: true,
+            ..ParseOptions::default()
+        })
+        .parse();
+    let lines = Lines::new(&source);
+    let diagnostics: Vec<DiagnosticFact> = ret
+        .diagnostics
+        .iter()
+        .map(|diagnostic| {
+            let offset = diagnostic
+                .labels
+                .first()
+                .map_or(0, |label| label.span().start);
+            DiagnosticFact {
+                message: diagnostic.message.to_string(),
+                loc: lines.loc(offset),
+            }
+        })
+        .collect();
+    let flags = classify(&source);
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&ret.program)
+        .semantic;
+    let mut jsx_spans: Vec<Span> = semantic
+        .nodes()
+        .iter()
+        .filter_map(|node| match node.kind() {
+            AstKind::JSXElement(element) => Some(element.span),
+            _ => None,
+        })
+        .collect();
+    jsx_spans.sort_unstable_by_key(|span| span.start);
+    drop(semantic);
+
+    // SAFETY: `allocator` is boxed and stays at the same address for the life
+    // of the unit; the program only borrows that arena. `source` is moved
+    // alongside it and the AST owns copied strings, not slices into `source`.
+    let program: Program<'static> = unsafe { std::mem::transmute(ret.program) };
+    Ok(ParsedUnit {
+        _allocator: allocator,
+        program,
+        source,
+        diagnostics,
+        flags,
+        jsx_spans,
+    })
+}
+
+fn parse_unit(source: &str, path: &str) -> Result<ParsedUnit> {
+    let base = source_type_for(path);
+    let first = parse_single_unit(source, path, base)?;
+    if base.is_typescript() && !base.is_jsx() && !first.diagnostics.is_empty() {
+        let retry = parse_single_unit(source, path, base.with_jsx(true))?;
+        if retry.diagnostics.len() < first.diagnostics.len() {
+            return Ok(retry);
+        }
+    }
+    Ok(first)
+}
+
+fn extract_from_unit(
+    unit: &ParsedUnit,
+    path: &str,
+    workspace_imports: Option<Vec<String>>,
+    workspace_exports_json: Option<String>,
+) -> Result<Extracted> {
+    let source = unit.source.as_str();
+    let lines = Lines::new(source);
+    let flags = unit.flags;
+    let diagnostics = unit.diagnostics.clone();
+    let semantic = SemanticBuilder::new()
+        .with_build_nodes(true)
+        .build(&unit.program)
+        .semantic;
+    let mut extractor = Extractor {
+        lines: &lines,
+        jsx_spans: unit.jsx_spans.clone(),
+        imports: Vec::new(),
+        exports: Vec::new(),
+        star_exports: Vec::new(),
+        declarations: Vec::new(),
+    };
+    for statement in &unit.program.body {
+        extractor.visit_statement(statement);
+    }
+    let variables = vars::extract_variable_model(
+        path,
+        source,
+        semantic.nodes(),
+        semantic.scoping(),
+        &lines,
+        &extractor.imports,
+        flags.has_jsx || flags.has_jsx_like,
+        workspace_imports,
+        workspace_exports_json,
+    );
+    let types = types::extract_type_model(semantic.nodes(), &lines, &extractor.imports);
+    let signature = build_signature(
+        path,
+        &extractor.exports,
+        &extractor.imports,
+        &extractor.star_exports,
+        &variables.dynamic_imports,
+        &variables.vars,
+        &types.declarations,
+    );
+    let ts_types_json = serde_json::to_string(&types.declarations)
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    let entry_point_json = types
+        .entry_point
+        .map(|entry_point| serde_json::to_string(&entry_point))
+        .transpose()
+        .map_err(|error| Error::from_reason(error.to_string()))?;
+    Ok(Extracted {
+        facts: FileFacts {
+            path: path.to_string(),
+            imports: extractor.imports,
+            exports: extractor.exports,
+            star_exports: extractor.star_exports,
+            declarations: extractor.declarations,
+            flags,
+            diagnostics,
+            vars: variables.vars,
+            block_scopes: variables.block_scopes,
+            blocked_vars: variables.blocked_vars,
+            relations: variables.relations,
+            dynamic_imports: variables.dynamic_imports,
+            ts_types_json,
+            entry_point_json,
+        },
+        signature,
+    })
+}
+
 
 /// Babel enables both the `typescript` and `jsx` plugins for every file, so a
 /// `.ts` file may contain JSX (`packages/sample-project/gaps/src/types.ts`
@@ -963,35 +1215,8 @@ fn extract_file(
     workspace_imports: Option<Vec<String>>,
     workspace_exports_json: Option<String>,
 ) -> Result<Extracted> {
-    let base = match SourceType::from_path(path) {
-        Ok(source_type) => source_type,
-        Err(_) => SourceType::tsx(),
-    };
-    let base = if base.is_typescript() {
-        base
-    } else {
-        base.with_jsx(true)
-    };
-    let first = extract_with(
-        source,
-        path,
-        base,
-        workspace_imports.clone(),
-        workspace_exports_json.clone(),
-    )?;
-    if base.is_typescript() && !base.is_jsx() && !first.facts.diagnostics.is_empty() {
-        let retry = extract_with(
-            source,
-            path,
-            base.with_jsx(true),
-            workspace_imports,
-            workspace_exports_json,
-        )?;
-        if retry.facts.diagnostics.len() < first.facts.diagnostics.len() {
-            return Ok(retry);
-        }
-    }
-    Ok(first)
+    let unit = parse_unit(source, path)?;
+    extract_from_unit(&unit, path, workspace_imports, workspace_exports_json)
 }
 
 /// Run one job per input on a dedicated Rayon pool. `num_threads` comes from
@@ -1138,117 +1363,6 @@ fn build_signature(
             .collect(),
     }
 }
-
-fn extract_with(
-    source: &str,
-    path: &str,
-    source_type: SourceType,
-    workspace_imports: Option<Vec<String>>,
-    workspace_exports_json: Option<String>,
-) -> Result<Extracted> {
-    let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, source, source_type)
-        .with_options(ParseOptions {
-            // Babel's AST has no ParenthesizedExpression node, but it does keep
-            // `TSParenthesizedType`; oxc ties both to this flag.
-            preserve_parens: true,
-            ..ParseOptions::default()
-        })
-        .parse();
-    let lines = Lines::new(source);
-    let flags = classify(source);
-
-    let diagnostics = ret
-        .diagnostics
-        .iter()
-        .map(|diagnostic| {
-            let offset = diagnostic
-                .labels
-                .first()
-                .map_or(0, |label| label.span().start);
-            DiagnosticFact {
-                message: diagnostic.message.to_string(),
-                loc: lines.loc(offset),
-            }
-        })
-        .collect();
-
-    let semantic = SemanticBuilder::new()
-        .with_build_nodes(true)
-        .build(&ret.program)
-        .semantic;
-    let mut jsx_spans: Vec<Span> = semantic
-        .nodes()
-        .iter()
-        .filter_map(|node| match node.kind() {
-            AstKind::JSXElement(element) => Some(element.span),
-            _ => None,
-        })
-        .collect();
-    jsx_spans.sort_unstable_by_key(|span| span.start);
-
-    let mut extractor = Extractor {
-        lines: &lines,
-        jsx_spans,
-        imports: Vec::new(),
-        exports: Vec::new(),
-        star_exports: Vec::new(),
-        declarations: Vec::new(),
-    };
-    for statement in &ret.program.body {
-        extractor.visit_statement(statement);
-    }
-
-    let variables = vars::extract_variable_model(
-        path,
-        source,
-        semantic.nodes(),
-        semantic.scoping(),
-        &lines,
-        &extractor.imports,
-        flags.has_jsx || flags.has_jsx_like,
-        workspace_imports,
-        workspace_exports_json,
-    );
-    let types = types::extract_type_model(semantic.nodes(), &lines, &extractor.imports);
-    let signature = build_signature(
-        path,
-        &extractor.exports,
-        &extractor.imports,
-        &extractor.star_exports,
-        &variables.dynamic_imports,
-        &variables.vars,
-        &types.declarations,
-    );
-    let ts_types_json = serde_json::to_string(&types.declarations)
-        .map_err(|error| Error::from_reason(error.to_string()))?;
-    let entry_point_json = types
-        .entry_point
-        .map(|entry_point| serde_json::to_string(&entry_point))
-        .transpose()
-        .map_err(|error| Error::from_reason(error.to_string()))?;
-
-    Ok(Extracted {
-        facts: FileFacts {
-            path: path.to_string(),
-            imports: extractor.imports,
-            exports: extractor.exports,
-            star_exports: extractor.star_exports,
-            declarations: extractor.declarations,
-            flags,
-            diagnostics,
-            vars: variables.vars,
-            block_scopes: variables.block_scopes,
-            blocked_vars: variables.blocked_vars,
-            relations: variables.relations,
-            dynamic_imports: variables.dynamic_imports,
-            ts_types_json,
-            entry_point_json,
-        },
-        signature,
-    })
-}
-
 
 #[cfg(test)]
 mod tests {

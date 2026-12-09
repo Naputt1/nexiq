@@ -502,6 +502,12 @@ type Addon = {
     files: Array<{ path: string; source: string }>,
     threads?: number,
   ): RawSignatureBatchEntry[];
+  prepareFileSignaturesBatch(
+    files: Array<{ path: string; source: string }>,
+    threads?: number,
+  ): RawSignatureBatchEntry[];
+  nativeParseCount(): number;
+  resetNativeParseCount(): void;
   extractFilePayloadsBatch(
     files: NativePayloadFile[],
     threads?: number,
@@ -635,6 +641,32 @@ export function extractFileSignaturesBatch(
       signature: entry.signature ? toNativeSignature(entry.signature) : null,
       error: entry.error ?? null,
     }));
+}
+
+/**
+ * Signature pass that keeps each parsed AST in the addon until the payload
+ * batch consumes it, so the workspace merge does not force a second parse.
+ */
+export function prepareFileSignaturesBatch(
+  files: Array<{ path: string; source: string }>,
+  threads?: number,
+): NativeSignatureBatchEntry[] {
+  return loadNative()
+    .prepareFileSignaturesBatch(files, threads)
+    .map((entry) => ({
+      index: entry.index,
+      signature: entry.signature ? toNativeSignature(entry.signature) : null,
+      error: entry.error ?? null,
+    }));
+}
+
+/** Parser invocations since the last reset, for the one-parse gate. */
+export function nativeParseCount(): number {
+  return loadNative().nativeParseCount();
+}
+
+export function resetNativeParseCount(): void {
+  loadNative().resetNativeParseCount();
 }
 
 /**

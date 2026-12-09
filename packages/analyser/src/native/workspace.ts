@@ -1,5 +1,5 @@
 import {
-  extractFileSignaturesBatch,
+  prepareFileSignaturesBatch,
   type NativeFileSignature,
 } from "../../scripts/native/index.ts";
 
@@ -130,10 +130,10 @@ function resolveExportId(
  * maps give the crate the same information up front so its serialized render
  * and variable trees already carry the final ids.
  *
- * The signature pass is the crate's parallel batch entry: every file is parsed
- * exactly once here (only its export/import signature crosses the boundary),
- * then the extraction batch parses it once more with the maps applied. Reading
- * the sources and merging the tables stay in JS.
+ * The signature pass is the crate's parallel batch entry: it parses every file
+ * once and retains the parsed ASTs until the payload batch consumes them, so
+ * the workspace merge does not force a second parse. Reading the sources and
+ * merging the tables stay in JS.
  */
 export function buildNativeWorkspace(
   filePaths: string[],
@@ -150,7 +150,7 @@ export function buildNativeWorkspace(
     path: filePath,
     source: readFile(filePath),
   }));
-  const signatures = extractFileSignaturesBatch(sources, threads);
+  const signatures = prepareFileSignaturesBatch(sources, threads);
   const tables = new Map<string, ExportTable>();
   for (const entry of signatures) {
     const filePath = sources[entry.index]?.path;
