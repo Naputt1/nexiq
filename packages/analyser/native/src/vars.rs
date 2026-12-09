@@ -4431,7 +4431,7 @@ fn resolve_react_dep(arena: &VarArena, extras: &Extras, owner: usize, name: &str
         // list, which is exact; `ReactFunctionVariable.resolveReactDependencies`
         // checks it before falling back to scope name lookup (the fallback
         // would otherwise pick a same-named state).
-        if prop_exists(&extras.props[owner], prop)
+        if find_prop_id(&extras.props[owner], prop).is_some()
             || extras.prop_names[owner].iter().any(|item| item == prop)
         {
             return format!("{}:prop:{}", arena.ids[owner], prop);
@@ -4457,6 +4457,31 @@ fn resolve_default_data(
             if map.get("type").and_then(|entry| entry.as_str()) == Some("ref") {
                 let named = map.get("refType").and_then(|entry| entry.as_str()) == Some("named");
                 let resolve = |name: &str| -> Option<String> {
+                    // `resolveReactDefaultData` searches nested props before
+                    // top-level props that have no children of their own.
+                    for prop in &extras.props[owner] {
+                        if let Some(children) =
+                            prop.get("props").and_then(|value| value.as_array())
+                        {
+                            for child in children {
+                                if child.get("name").and_then(|value| value.as_str())
+                                    == Some(name)
+                                {
+                                    if let Some(id) =
+                                        child.get("id").and_then(|value| value.as_str())
+                                    {
+                                        return Some(id.to_string());
+                                    }
+                                }
+                            }
+                        } else if prop.get("name").and_then(|value| value.as_str())
+                            == Some(name)
+                        {
+                            if let Some(id) = prop.get("id").and_then(|value| value.as_str()) {
+                                return Some(id.to_string());
+                            }
+                        }
+                    }
                     if extras.prop_names[owner].iter().any(|item| item == name) {
                         return Some(format!("{}:prop:{}", arena.ids[owner], name));
                     }
@@ -5107,6 +5132,24 @@ fn prop_json_hashed(component_id: &str, prop: &PropUse, hash: String) -> serde_j
 
 fn prop_exists(props: &[serde_json::Value], name: &str) -> bool {
     props.iter().any(|prop| prop["name"].as_str() == Some(name))
+}
+
+/// `ReactFunctionVariable.resolveReactDependencies`' `findProp`: search the
+/// props tree, not only the destructured parameters' top level.
+fn find_prop_id(props: &[serde_json::Value], name: &str) -> Option<String> {
+    for prop in props {
+        if prop.get("name").and_then(|value| value.as_str()) == Some(name) {
+            if let Some(id) = prop.get("id").and_then(|value| value.as_str()) {
+                return Some(id.to_string());
+            }
+        }
+        if let Some(children) = prop.get("props").and_then(|value| value.as_array()) {
+            if let Some(id) = find_prop_id(children, name) {
+                return Some(id);
+            }
+        }
+    }
+    None
 }
 
 fn prop_json(component_id: &str, prop: &PropUse) -> serde_json::Value {
