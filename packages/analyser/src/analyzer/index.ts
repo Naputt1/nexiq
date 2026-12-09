@@ -21,6 +21,7 @@ async function analyzeFiles(
     graphOutput?: GraphOutputMode | undefined;
     outFile?: string | undefined;
     pretty?: boolean | undefined;
+    filesSkippedLarge?: number | undefined;
   },
 ) {
   const master = new PackageMaster({
@@ -35,6 +36,7 @@ async function analyzeFiles(
     graphOutput: output?.graphOutput,
     outFile: output?.outFile,
     pretty: output?.pretty,
+    filesSkippedLarge: output?.filesSkippedLarge,
   });
   const summary: PackageAnalysisSummary = await master.analyzePackage();
   return summary.graph;

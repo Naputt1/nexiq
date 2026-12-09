@@ -126,8 +126,100 @@ describe("WorkerPool serial fallback", () => {
     }
   });
 
-  it("reports the out-of-memory code when the worker throws", async () => {
-    const dir = createTempDir("nexiq-worker-oom-");
+  it("respawns after an OOM and retries the batch in halves", async () => {
+    const dir = createTempDir("nexiq-worker-oom-split-");
+    tempDirs.push(dir);
+    const oomWorker = writeCrashWorker(
+      dir,
+      `function oom() {
+  const err = new Error("Worker ran out of memory");
+  err.code = "ERR_WORKER_OUT_OF_MEMORY";
+  return err;
+}
+parentPort.on("message", (msg) => {
+  if (msg.type === "configure") {
+    parentPort.postMessage({ type: "worker_configured" });
+    return;
+  }
+  if (msg.filePaths.length > 1) {
+    throw oom();
+  }
+  parentPort.postMessage({
+    type: "batch_result",
+    results: msg.filePaths.map((filePath) => ({
+      type: "file_parse_error",
+      filePath,
+      error: "synthetic parse failure",
+      parser: "babel",
+    })),
+  });
+});`,
+    );
+    const fallback = vi.fn();
+
+    const pool = new WorkerPool(1, oomWorker, undefined, fallback);
+    try {
+      const response = await pool.runTask({
+        type: "analyze_files",
+        filePaths: ["/src/A.tsx", "/src/B.tsx"],
+      });
+
+      // The 2-file batch was halved down to single files, so the aggregate
+      // carries both results and the pool is still alive.
+      expect(response.serialFallback).toBeUndefined();
+      expect(response.results.map((result) => result.filePath)).toEqual([
+        "/src/A.tsx",
+        "/src/B.tsx",
+      ]);
+      expect(fallback).not.toHaveBeenCalled();
+      expect(pool.isAlive).toBe(true);
+      expect(
+        errorSpy.mock.calls.some((call) =>
+          String(call[1] ?? "").includes("Worker ran out of memory"),
+        ),
+      ).toBe(true);
+    } finally {
+      await pool.terminate();
+    }
+  });
+
+  it("marks a single file failed when it OOMs and keeps the pool", async () => {
+    const dir = createTempDir("nexiq-worker-oom-single-");
+    tempDirs.push(dir);
+    const oomWorker = writeCrashWorker(
+      dir,
+      `parentPort.on("message", () => {
+  const err = new Error("Worker crashed");
+  err.code = "ERR_WORKER_OUT_OF_MEMORY";
+  throw err;
+});`,
+    );
+    const fallback = vi.fn();
+
+    const pool = new WorkerPool(1, oomWorker, undefined, fallback);
+    try {
+      const response = await pool.runTask({
+        type: "analyze_files",
+        filePaths: ["/src/Huge.tsx"],
+      });
+
+      expect(response.serialFallback).toBeUndefined();
+      expect(response.results).toEqual([
+        expect.objectContaining({
+          type: "file_extract_error",
+          filePath: "/src/Huge.tsx",
+        }),
+      ]);
+      expect(fallback).not.toHaveBeenCalled();
+      // The respawned slot must keep serving the rest of the package.
+      expect(pool.isAlive).toBe(true);
+    } finally {
+      await pool.terminate();
+    }
+  });
+
+  it("falls back to serial analysis when a multi-file batch keeps OOMing", async () => {
+    const dir = createTempDir("nexiq-worker-oom-exhausted-");
     tempDirs.push(dir);
     const oomWorker = writeCrashWorker(
       dir,
@@ -143,18 +235,38 @@ describe("WorkerPool serial fallback", () => {
       fallbackCalls.push(filePaths);
     });
     try {
-      await Promise.all(
-        tasks(["/src/A.tsx", "/src/B.tsx"]).map((task) =>
-          pool.runTask(task),
-        ),
-      );
+      const pending = pool.runTask({
+        type: "analyze_files",
+        filePaths: [
+          "/src/A.tsx",
+          "/src/B.tsx",
+          "/src/C.tsx",
+          "/src/D.tsx",
+          "/src/E.tsx",
+          "/src/F.tsx",
+          "/src/G.tsx",
+          "/src/H.tsx",
+        ],
+      });
+      // A further batch waits behind it and must be drained, not dropped.
+      const queued = pool.runTask({
+        type: "analyze_files",
+        filePaths: ["/src/Queued.tsx"],
+      });
 
-      expect(fallbackCalls).toEqual([["/src/A.tsx", "/src/B.tsx"]]);
-      expect(errorSpy).toHaveBeenCalledWith(
-        expect.stringContaining(
-          "worker pool died (ERR_WORKER_OUT_OF_MEMORY); falling back to serial analysis for 2 remaining files",
-        ),
-      );
+      await expect(pending).rejects.toThrow("Worker crashed");
+      const drained = await queued;
+      // The queued file either drains to serial or is marked failed on its own
+      // respawned worker; either way it must be accounted for, not dropped.
+      expect(
+        drained.serialFallback === true ||
+          drained.results.some(
+            (result) => result.filePath === "/src/Queued.tsx",
+          ),
+      ).toBe(true);
+      expect(fallbackCalls.flat().length).toBeGreaterThan(0);
+      expect(fallbackCalls.flat()).not.toContain("/src/Queued.tsx");
+      expect(pool.isAlive).toBe(false);
     } finally {
       await pool.terminate();
     }

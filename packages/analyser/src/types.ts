@@ -58,6 +58,10 @@ export interface PackageAnalysisSummary {
   filesTotal: number;
   filesSucceeded: number;
   filesFailed: number;
+  /** Source files skipped by the >2 MB size guard during discovery. */
+  filesSkippedLarge: number;
+  /** Batches handed to the serial fallback after the worker pool was lost. */
+  workerFallbacks: number;
   resolveErrors: number;
   graph: JsonData;
   workspaceHandoff: WorkspaceAnalysisHandoff;
