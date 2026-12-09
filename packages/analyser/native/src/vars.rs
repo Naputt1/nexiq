@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 use napi_derive::napi;
 use oxc_ast::ast::*;
 use oxc_ast::AstKind;
-use oxc_semantic::{AstNodes, NodeId};
+use oxc_semantic::{AstNodes, NodeId, Scoping};
 use oxc_span::{GetSpan, Span};
 
 use crate::{callee_name, strip_parens, Lines, LocFact};
@@ -658,9 +658,11 @@ pub(crate) fn extract_variable_model(
         loc_map.insert((loc.line, loc.column), index);
     }
 
-    // `ComponentVariable.forwardRef` / `memo` are set when the component
-    // candidate comes from a wrapper call (`forwardRef(() => ...)`,
-    // `memo(() => ...)`); derive them from the declarator of the candidate.
+    // `ComponentVariable.forwardRef` mirrors `isRefUsed` / `isForwardRefRefUsed`
+    // in the JS analyser: a `forwardRef(...)` component sets it when its second
+    // (ref) parameter is referenced; any other component sets it when its first
+    // parameter exposes a used `ref` (a destructured `ref` or `props.ref`).
+    // `memo` only tracks a `memo(...)` wrapper.
     let mut component_by_span: HashMap<(u32, u32), usize> = HashMap::new();
     for (index, candidate) in candidates.iter().enumerate() {
         if candidate.kind == "component" {
@@ -684,23 +686,42 @@ pub(crate) fn extract_variable_model(
         .collect();
     let mut component_flags = vec![(false, false); candidates.len()];
     for node in nodes.iter() {
-        let AstKind::VariableDeclarator(declarator) = node.kind() else {
-            continue;
-        };
-        let Some(init) = &declarator.init else {
-            continue;
-        };
-        let Expression::CallExpression(call) = strip_parens(init) else {
-            continue;
-        };
-        let Some(&index) = component_by_span.get(&(declarator.span.start, declarator.span.end))
-        else {
-            continue;
-        };
-        component_flags[index] = (
-            is_forward_ref_call(&import_map, call),
-            is_react_memo_call(&import_map, call),
-        );
+        match node.kind() {
+            AstKind::VariableDeclarator(declarator) => {
+                let Some(&index) =
+                    component_by_span.get(&(declarator.span.start, declarator.span.end))
+                else {
+                    continue;
+                };
+                let Some(init) = declarator.init.as_ref().map(strip_parens) else {
+                    continue;
+                };
+                if let Expression::CallExpression(call) = init {
+                    let used = if is_forward_ref_call(&import_map, call) {
+                        first_argument_function(call)
+                            .is_some_and(|function| forward_ref_ref_used(scoping, &function))
+                    } else {
+                        nested_argument_function(call)
+                            .is_some_and(|function| is_ref_used(scoping, nodes, &function))
+                    };
+                    component_flags[index] = (used, is_react_memo_call(&import_map, call));
+                } else if let Some(function) = as_function_like(init) {
+                    component_flags[index].0 = is_ref_used(scoping, nodes, &function);
+                }
+            }
+            AstKind::Function(function)
+                if function.r#type == FunctionType::FunctionDeclaration =>
+            {
+                let Some(&index) =
+                    component_by_span.get(&(function.span.start, function.span.end))
+                else {
+                    continue;
+                };
+                component_flags[index].0 =
+                    is_ref_used(scoping, nodes, &FnNode::Function(function));
+            }
+            _ => {}
+        }
     }
 
     let mut enum_parents: Vec<Option<String>> = vec![None; candidates.len()];
@@ -2980,6 +3001,94 @@ fn is_react_memo_call(imports: &HashMap<String, ImportInfo>, call: &CallExpressi
                 import.source == "react"
                     && (import.type_ == "default" || import.type_ == "namespace")
             })
+        }
+        _ => false,
+    }
+}
+
+fn function_params<'a, 'b>(function: &'b FnNode<'a, 'b>) -> &'b [FormalParameter<'a>] {
+    match function {
+        FnNode::Arrow(arrow) => &arrow.params.items,
+        FnNode::Function(function) => &function.params.items,
+    }
+}
+
+fn function_span(function: &FnNode<'_, '_>) -> Span {
+    match function {
+        FnNode::Arrow(arrow) => arrow.span,
+        FnNode::Function(function) => function.span,
+    }
+}
+
+/// Babel's `binding.referenced`: the symbol has at least one resolved
+/// reference (reads and writes alike).
+fn binding_referenced(scoping: &Scoping, identifier: &BindingIdentifier<'_>) -> bool {
+    identifier.symbol_id.get().is_some_and(|symbol| {
+        !scoping.get_resolved_reference_ids(symbol).is_empty()
+    })
+}
+
+/// `isRefUsed` from `utils.ts`: a component's first parameter exposes `ref`
+/// either through a destructured `{ ref }` whose binding is referenced, or
+/// through a `props.ref` member expression anywhere in the function body.
+fn is_ref_used(
+    scoping: &Scoping,
+    nodes: &AstNodes<'_>,
+    function: &FnNode<'_, '_>,
+) -> bool {
+    let Some(first) = function_params(function).first() else {
+        return false;
+    };
+    match &first.pattern {
+        BindingPattern::ObjectPattern(object) => object.properties.iter().any(|property| {
+            matches!(&property.key, PropertyKey::StaticIdentifier(key) if key.name == "ref")
+                && matches!(
+                    &property.value,
+                    BindingPattern::BindingIdentifier(identifier)
+                        if binding_referenced(scoping, identifier)
+                )
+        }),
+        BindingPattern::BindingIdentifier(identifier) => {
+            let name = identifier.name.as_str();
+            let span = function_span(function);
+            nodes.iter().any(|node| match node.kind() {
+                AstKind::StaticMemberExpression(member) => {
+                    member.span.start >= span.start
+                        && member.span.end <= span.end
+                        && matches!(
+                            &member.object,
+                            Expression::Identifier(object) if object.name == name
+                        )
+                        && member.property.name == "ref"
+                }
+                AstKind::ComputedMemberExpression(member) => {
+                    member.span.start >= span.start
+                        && member.span.end <= span.end
+                        && matches!(
+                            &member.object,
+                            Expression::Identifier(object) if object.name == name
+                        )
+                        && matches!(
+                            &member.expression,
+                            Expression::Identifier(property) if property.name == "ref"
+                        )
+                }
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+/// `isForwardRefRefUsed` from `utils.ts`: the second (ref) parameter exists
+/// and its binding is referenced.
+fn forward_ref_ref_used(scoping: &Scoping, function: &FnNode<'_, '_>) -> bool {
+    let Some(second) = function_params(function).get(1) else {
+        return false;
+    };
+    match &second.pattern {
+        BindingPattern::BindingIdentifier(identifier) => {
+            binding_referenced(scoping, identifier)
         }
         _ => false,
     }
