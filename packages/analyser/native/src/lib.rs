@@ -1333,6 +1333,11 @@ fn build_signature(
     }
 
     fn collect_variable_ids(vars: &[VarFact], map: &mut HashMap<String, String>) {
+        // `File.addExport` resolves a name with `file.var.getByName`, which
+        // only sees module-scope bindings: top-level declarations and every
+        // identifier their destructuring patterns bind. Nested variables live
+        // in child scopes and must not shadow a module-level export name (a
+        // `connect()(props => ...)` destructure can repeat it).
         for variable in vars {
             let id = variable.id.as_str();
             map.insert(variable.name.clone(), id.to_string());
@@ -1340,7 +1345,6 @@ fn build_signature(
             if name.starts_with('{') || name.starts_with('[') {
                 collect_pattern_names(&variable.name_json, id, map);
             }
-            collect_variable_ids(&variable.var, map);
         }
     }
     let mut variable_ids: HashMap<String, String> = HashMap::new();
