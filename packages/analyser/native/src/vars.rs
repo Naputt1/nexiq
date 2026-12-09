@@ -4440,7 +4440,9 @@ fn resolve_default_data(
             if map.get("type").and_then(|entry| entry.as_str()) == Some("ref") {
                 let named = map.get("refType").and_then(|entry| entry.as_str()) == Some("named");
                 let resolve = |name: &str| -> Option<String> {
-                    if extras.prop_names[owner].iter().any(|item| item == name) {
+                    if prop_exists(&extras.props[owner], name)
+                        || extras.prop_names[owner].iter().any(|item| item == name)
+                    {
                         return Some(format!("{}:prop:{}", arena.ids[owner], name));
                     }
                     for id in &extras.states[owner] {
@@ -5089,7 +5091,13 @@ fn prop_json_hashed(component_id: &str, prop: &PropUse, hash: String) -> serde_j
 }
 
 fn prop_exists(props: &[serde_json::Value], name: &str) -> bool {
-    props.iter().any(|prop| prop["name"].as_str() == Some(name))
+    props.iter().any(|prop| {
+        prop["name"].as_str() == Some(name)
+            || prop
+                .get("props")
+                .and_then(|nested| nested.as_array())
+                .is_some_and(|nested| prop_exists(nested, name))
+    })
 }
 
 fn prop_json(component_id: &str, prop: &PropUse) -> serde_json::Value {
