@@ -8,7 +8,7 @@ import type { Database } from "better-sqlite3";
  * cached database from a different version instead of silently reading a
  * partial schema.
  */
-export const ANALYSIS_SCHEMA_VERSION = 15;
+export const ANALYSIS_SCHEMA_VERSION = 16; // v16: composite entities(scope_id, kind) index for the merge backfill.
 
 /** Source tables every graph view consumer must be able to read. */
 export const ANALYSIS_SOURCE_TABLES = [

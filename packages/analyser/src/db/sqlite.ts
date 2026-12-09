@@ -693,6 +693,11 @@ export class SqliteDB extends BaseSqliteDB {
       );
 
       CREATE INDEX IF NOT EXISTS idx_entities_scope ON entities (scope_id);
+      -- loadImportTypeRows filters kind IN ('import','type') while walking a
+      -- file's scopes. Without the composite index it reads every entity of
+      -- every scope and discards most of them (5.7x rows fetched vs kept).
+      -- Measured per big package: 2.3s -> 0.25s; index build 0.46s.
+      CREATE INDEX IF NOT EXISTS idx_entities_scope_kind ON entities (scope_id, kind);
       CREATE INDEX IF NOT EXISTS idx_scopes_file ON scopes (file_id);
       -- loadUsageRelations walks scopes(parent_id) for every rehydrated file.
       -- Without a persistent index SQLite builds an automatic covering index
