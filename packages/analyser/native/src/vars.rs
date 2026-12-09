@@ -4227,7 +4227,11 @@ pub(crate) fn deepest_variable_at(arena: &VarArena, loc: LocFact) -> Option<usiz
 /// `Scope.findDeepestVariable`: the deepest function/class variable whose
 /// scope contains `loc`.
 fn base_function_at_for_return(arena: &VarArena, loc: LocFact, include_hidden: bool) -> Option<usize> {
-    let mut best: Option<(usize, usize)> = None;
+    // `findDeepestVariable` returns the last matching variable in insertion
+    // order. Candidates are stored with normal variables first and hook
+    // specials appended, so index order is not insertion order; use the
+    // declaration location, which follows Babel's enter order, to break ties.
+    let mut best: Option<(usize, (u32, u32), usize)> = None;
     for index in 0..arena.candidates.len() {
         let candidate = &arena.candidates[index];
         if candidate.type_ != "function" && candidate.kind != "class" {
@@ -4243,13 +4247,16 @@ fn base_function_at_for_return(arena: &VarArena, loc: LocFact, include_hidden: b
             continue;
         }
         let depth = parent_depth(arena, index);
-        if best.map_or(true, |(best_depth, best_index)| {
-            depth > best_depth || (depth == best_depth && index > best_index)
+        let order = (candidate.loc.line, candidate.loc.column);
+        if best.map_or(true, |(best_depth, best_order, best_index)| {
+            depth > best_depth
+                || (depth == best_depth
+                    && (order > best_order || (order == best_order && index > best_index)))
         }) {
-            best = Some((depth, index));
+            best = Some((depth, order, index));
         }
     }
-    let index = best?.1;
+    let index = best?.2;
     if !hidden_from_variable_tree(arena, index) {
         return Some(index);
     }
