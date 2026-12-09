@@ -1299,13 +1299,58 @@ fn build_signature(
     vars: &[VarFact],
     type_declarations: &[serde_json::Value],
 ) -> FileSignatureFacts {
-    fn collect_variable_ids<'a>(vars: &'a [VarFact], map: &mut HashMap<&'a str, &'a str>) {
+    fn collect_variable_ids(vars: &[VarFact], map: &mut HashMap<String, String>) {
+        // `Scope.add` registers every pattern identifier against the declaring
+        // variable, so `getVariableID("useUser")` resolves to the root
+        // variable of `const { useUser } = ...`.
+        fn collect_pattern(value: &serde_json::Value, id: &str, map: &mut HashMap<String, String>) {
+            match value.get("type").and_then(|type_| type_.as_str()) {
+                Some("identifier") => {
+                    if let Some(name) = value.get("name").and_then(|name| name.as_str()) {
+                        map.insert(name.to_string(), id.to_string());
+                    }
+                }
+                Some("object") => {
+                    let properties = value
+                        .get("properties")
+                        .and_then(|properties| properties.as_array());
+                    for property in properties.into_iter().flatten() {
+                        if let Some(child) = property.get("value") {
+                            collect_pattern(child, id, map);
+                        }
+                    }
+                }
+                Some("array") => {
+                    let elements = value
+                        .get("elements")
+                        .and_then(|elements| elements.as_array());
+                    for element in elements.into_iter().flatten() {
+                        if element.is_null() {
+                            continue;
+                        }
+                        if let Some(child) = element.get("value") {
+                            collect_pattern(child, id, map);
+                        }
+                    }
+                }
+                Some("rest") => {
+                    if let Some(child) = value.get("argument") {
+                        collect_pattern(child, id, map);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         for variable in vars {
-            map.insert(variable.name.as_str(), variable.id.as_str());
+            map.insert(variable.name.clone(), variable.id.clone());
+            if let Ok(pattern) = serde_json::from_str::<serde_json::Value>(&variable.name_json) {
+                collect_pattern(&pattern, &variable.id, map);
+            }
             collect_variable_ids(&variable.var, map);
         }
     }
-    let mut variable_ids: HashMap<&str, &str> = HashMap::new();
+    let mut variable_ids: HashMap<String, String> = HashMap::new();
     collect_variable_ids(vars, &mut variable_ids);
 
     let mut type_ids: HashMap<&str, String> = HashMap::new();
@@ -1327,7 +1372,7 @@ fn build_signature(
         }
         let local_id = variable_ids
             .get(exported.name.as_str())
-            .map(|id| (*id).to_string())
+            .cloned()
             .or_else(|| type_ids.get(exported.name.as_str()).cloned());
         signature_exports.push(SignatureExportFact {
             name: exported.name.clone(),
