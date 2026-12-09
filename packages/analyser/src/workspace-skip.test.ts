@@ -324,6 +324,94 @@ describe("package-level no-change skip", () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
+  it("re-hashes a touched file but still skips when its content is unchanged", async () => {
+    const root = createWorkspace();
+    const baseline = await analyze(root, "sqlite");
+    const file = path.join(root, "packages", "a", "src", "index.ts");
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(file, past, past);
+
+    const readSpy = vi.spyOn(fs, "readFileSync");
+    const analyzeSpy = vi.spyOn(PackageMaster.prototype, "analyzePackage");
+    const touched = await analyze(root, "sqlite");
+
+    // The stored `size:mtime` stamp no longer matches, so the digest must
+    // recompute that file's content hash instead of trusting the DB row.
+    const sourceReads = readSpy.mock.calls
+      .map((call) => String(call[0]))
+      .filter((readPath) => readPath === file);
+    expect(sourceReads.length).toBeGreaterThan(0);
+    // Content is identical, so the digest is unchanged and the package still
+    // reuses its artifact.
+    expect(analyzeSpy).not.toHaveBeenCalled();
+    expect(normalize(touched)).toEqual(normalize(baseline));
+  });
+
+  it("invalidates a same-size content edit", async () => {
+    const root = createWorkspace();
+    await analyze(root, "sqlite");
+    const baselineDigest = readArtifactRows(root)
+      .filter((row) => row.package_id === "@skip/a@1.0.0")
+      .at(-1)!.digest;
+    // Same byte length as the original: only the digit changes.
+    writeFile(
+      path.join(root, "packages", "a", "src", "index.ts"),
+      "export const alpha = 2;\nexport type Alpha = { value: number };\n",
+    );
+
+    const spy = vi.spyOn(PackageMaster.prototype, "analyzePackage");
+    const changed = await analyze(root, "sqlite");
+    const changedDigest = readArtifactRows(root)
+      .filter((row) => row.package_id === "@skip/a@1.0.0")
+      .at(-1)!.digest;
+    expect(changedDigest).not.toBe(baselineDigest);
+    const analyzedSrcDirs = spy.mock.instances.map((instance) =>
+      path.relative(root, (instance as unknown as { srcDir: string }).srcDir),
+    );
+    expect(analyzedSrcDirs.sort()).toEqual([
+      "packages/a",
+      "packages/b",
+      "packages/c",
+    ]);
+
+    deleteArtifacts(root);
+    const full = await analyze(root, "sqlite");
+    expect(normalize(changed)).toEqual(normalize(full));
+  });
+
+  it("invalidates on a nested tsconfig change and on a new file", async () => {
+    const root = createWorkspace();
+    await analyze(root, "sqlite");
+    writeJson(path.join(root, "packages", "a", "tsconfig.json"), {
+      compilerOptions: { strict: true },
+    });
+
+    const configSpy = vi.spyOn(PackageMaster.prototype, "analyzePackage");
+    await analyze(root, "sqlite");
+    expect(
+      configSpy.mock.instances.map((instance) =>
+        path.relative(root, (instance as unknown as { srcDir: string }).srcDir),
+      ),
+    ).toContain("packages/a");
+    configSpy.mockRestore();
+
+    writeFile(
+      path.join(root, "packages", "c", "src", "extra.ts"),
+      "export const extra = 1;\n",
+    );
+    const newFileSpy = vi.spyOn(PackageMaster.prototype, "analyzePackage");
+    const withNewFile = await analyze(root, "sqlite");
+    expect(
+      newFileSpy.mock.instances.map((instance) =>
+        path.relative(root, (instance as unknown as { srcDir: string }).srcDir),
+      ),
+    ).toContain("packages/c");
+
+    deleteArtifacts(root);
+    const full = await analyze(root, "sqlite");
+    expect(normalize(withNewFile)).toEqual(normalize(full));
+  });
+
   it("invalidates a package when a file is deleted", async () => {
     const root = createWorkspace();
     await analyze(root, "sqlite");
