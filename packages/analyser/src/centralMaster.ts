@@ -458,10 +458,105 @@ type ExportMatchResult =
   | { failure: "unsupportedType" | "noMatch" | "ambiguous" };
 
 /**
- * Pure export lookup for one target package. Split from
- * `resolveImportAgainstExports` so the expensive `matchesSubpath` scan can be
- * memoised per (package, subpath, import type, imported name); the relation
- * itself stays per-import because it carries the importing file's ids.
+ * Per-package lookup tables for export resolution, built once from the
+ * package's handoff exports. Every list keeps the handoff's export order, so
+ * the winner of an ambiguous match is the same export the previous
+ * `filter(matchesSubpath)` scan picked.
+ */
+interface PackageExportIndex {
+  all: WorkspacePackageExport[];
+  byName: Map<string, WorkspacePackageExport[]>;
+  byDefault: WorkspacePackageExport[];
+  bySubpath: Map<string, WorkspacePackageExport[]>;
+  /** Raw subpath -> normalised form (extension and leading slash removed). */
+  normalizedSubpath: Map<string, string>;
+}
+
+const packageExportIndexes = new WeakMap<
+  WorkspacePackageExport[],
+  PackageExportIndex
+>();
+
+/**
+ * Register every normalised subpath `matchesSubpath` would accept for this
+ * file: each segment-aligned suffix of the file path, plus the parent path
+ * when the file is a directory `index`.
+ */
+function addSubpathKeys(
+  bySubpath: Map<string, WorkspacePackageExport[]>,
+  target: WorkspacePackageExport,
+  normalizedFile: string,
+): void {
+  const keys = new Set<string>();
+  const addSuffixes = (value: string) => {
+    let start = 0;
+    while (start < value.length) {
+      keys.add(value.slice(start));
+      const next = value.indexOf("/", start);
+      if (next === -1) {
+        break;
+      }
+      start = next + 1;
+    }
+  };
+
+  addSuffixes(normalizedFile);
+  if (normalizedFile.endsWith("/index")) {
+    addSuffixes(normalizedFile.slice(0, -"/index".length));
+  }
+
+  for (const key of keys) {
+    const list = bySubpath.get(key);
+    if (list) {
+      list.push(target);
+    } else {
+      bySubpath.set(key, [target]);
+    }
+  }
+}
+
+function getPackageExportIndex(
+  targetExports: WorkspacePackageExport[],
+): PackageExportIndex {
+  const cached = packageExportIndexes.get(targetExports);
+  if (cached) {
+    return cached;
+  }
+
+  const index: PackageExportIndex = {
+    all: targetExports,
+    byName: new Map(),
+    byDefault: [],
+    bySubpath: new Map(),
+    normalizedSubpath: new Map(),
+  };
+  for (const target of targetExports) {
+    if (target.isDefault) {
+      index.byDefault.push(target);
+    }
+    const named = index.byName.get(target.exportName);
+    if (named) {
+      named.push(target);
+    } else {
+      index.byName.set(target.exportName, [target]);
+    }
+    addSubpathKeys(
+      index.bySubpath,
+      target,
+      stripExtension(target.filePath.replace(/^\//, "")),
+    );
+  }
+
+  packageExportIndexes.set(targetExports, index);
+  return index;
+}
+
+/**
+ * Pure export lookup for one target package. Both the name and subpath
+ * filters are served from the package index; the smaller candidate list is
+ * filtered by the other predicate, so a bare package import costs one map
+ * lookup instead of a scan of every export. The relation itself stays
+ * per-import because it carries the importing file's ids.
  */
 function matchExport(
   targetExports: WorkspacePackageExport[],
@@ -470,19 +565,49 @@ function matchExport(
   importType: string,
   importedName: string,
 ): ExportMatchResult {
-  const scopedExports = targetExports.filter((candidate) =>
-    matchesSubpath(candidate.filePath, subpath),
-  );
-
-  let candidates = scopedExports;
-  if (importType === "default") {
-    candidates = candidates.filter((candidate) => candidate.isDefault);
-  } else if (importType === "named" || importType === "type") {
-    candidates = candidates.filter(
-      (candidate) => candidate.exportName === importedName,
-    );
-  } else {
+  if (
+    importType !== "default" &&
+    importType !== "named" &&
+    importType !== "type"
+  ) {
     return { failure: "unsupportedType" };
+  }
+
+  const index = getPackageExportIndex(targetExports);
+  const namedCandidates =
+    importType === "default"
+      ? index.byDefault
+      : index.byName.get(importedName);
+  if (!namedCandidates) {
+    return { failure: "noMatch" };
+  }
+
+  let normalizedSubpath: string | undefined;
+  if (subpath) {
+    normalizedSubpath = index.normalizedSubpath.get(subpath);
+    if (normalizedSubpath === undefined) {
+      normalizedSubpath = stripExtension(subpath.replace(/^\//, ""));
+      index.normalizedSubpath.set(subpath, normalizedSubpath);
+    }
+  }
+  const scopedCandidates =
+    normalizedSubpath === undefined
+      ? index.all
+      : (index.bySubpath.get(normalizedSubpath) ?? []);
+
+  let candidates: WorkspacePackageExport[];
+  if (namedCandidates.length <= scopedCandidates.length) {
+    candidates = normalizedSubpath === undefined
+      ? namedCandidates
+      : namedCandidates.filter((candidate) =>
+          matchesSubpath(candidate.filePath, subpath),
+        );
+  } else {
+    candidates = scopedCandidates.filter((candidate) =>
+      importType === "default"
+        ? candidate.isDefault
+        : candidate.exportName === importedName,
+    );
   }
 
   if (candidates.length === 0) {
