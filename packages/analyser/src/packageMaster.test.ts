@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PackageMaster } from "./packageMaster.ts";
+import {
+  MAX_BATCH_BYTES,
+  PackageMaster,
+  buildBatches,
+} from "./packageMaster.ts";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
 import type { SerialFallback, WorkerPool } from "./workerPool.ts";
@@ -76,6 +80,43 @@ function createMaster(
   });
 }
 
+describe("buildBatches", () => {
+  const sizes = (values: Record<string, number>) => (filePath: string) =>
+    values[filePath] ?? 0;
+
+  it("caps a batch by summed bytes as well as file count", () => {
+    const batches = buildBatches(
+      ["a.ts", "b.ts", "c.ts", "d.ts"],
+      32,
+      sizes({ "a.ts": 6, "b.ts": 6, "c.ts": 2, "d.ts": 1 }),
+      10,
+    );
+
+    expect(batches).toEqual([["a.ts"], ["b.ts", "c.ts", "d.ts"]]);
+  });
+
+  it("always keeps a single oversized file in its own batch", () => {
+    const batches = buildBatches(
+      ["huge.ts", "small.ts"],
+      32,
+      sizes({ "huge.ts": MAX_BATCH_BYTES * 2, "small.ts": 1 }),
+    );
+
+    expect(batches).toEqual([["huge.ts"], ["small.ts"]]);
+  });
+
+  it("honours the file-count limit when every file is tiny", () => {
+    const files = ["a.ts", "b.ts", "c.ts", "d.ts", "e.ts"];
+    const batches = buildBatches(files, 2, () => 1);
+
+    expect(batches).toEqual([["a.ts", "b.ts"], ["c.ts", "d.ts"], ["e.ts"]]);
+  });
+
+  it("returns no batches for no files", () => {
+    expect(buildBatches([], 32, () => 1)).toEqual([]);
+  });
+});
+
 describe("PackageMaster worker-pool fallback", () => {
   const tempDirs: string[] = [];
   let previousMinFiles: string | undefined;
@@ -131,6 +172,38 @@ describe("PackageMaster worker-pool fallback", () => {
         "worker pool died (ERR_WORKER_OUT_OF_MEMORY); falling back to serial analysis for",
       ),
     );
+  });
+
+  it("reports skipped files and worker fallbacks in the summary and phases", async () => {
+    const dir = createProject();
+    tempDirs.push(dir);
+    const phases: Array<[string, number]> = [];
+    const provider = fakeProvider({
+      runTask: async () => {
+        throw Object.assign(new Error("worker died"), {
+          code: "ERR_WORKER_OUT_OF_MEMORY",
+        });
+      },
+    });
+    const master = new PackageMaster({
+      srcDir: dir,
+      viteConfigPath: null,
+      files: FILE_NAMES,
+      filesSkippedLarge: 3,
+      packageJson: new PackageJson(dir),
+      cacheData: undefined,
+      sqlite: undefined,
+      threads: 2,
+      onPhase: (phase, ms) => phases.push([phase, ms]),
+      workerPoolProvider: provider,
+    });
+
+    const summary = await master.analyzePackage();
+
+    expect(summary.filesSkippedLarge).toBe(3);
+    expect(summary.workerFallbacks).toBeGreaterThan(0);
+    expect(phases).toContainEqual(["filesSkippedLarge", 3]);
+    expect(phases).toContainEqual(["workerFallback", summary.workerFallbacks]);
   });
 
   it("skips merging batches the pool already analyzed serially", async () => {

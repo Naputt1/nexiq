@@ -242,6 +242,47 @@ function workerFailureReason(error: Error): string {
   return typeof code === "string" && code.length > 0 ? code : error.message;
 }
 
+/**
+ * Cap the summed source size per worker batch. A 32-file batch of large
+ * generated files can exceed the worker heap even when the file count is at
+ * the limit; 8 MB keeps a batch well inside the default 384 MB worker.
+ */
+export const MAX_BATCH_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Split `filePaths` into batches capped by both file count and total bytes.
+ * `sizeOf` is injected so the policy is unit-testable without real files.
+ */
+export function buildBatches(
+  filePaths: string[],
+  batchSize: number,
+  sizeOf: (filePath: string) => number,
+  maxBytes = MAX_BATCH_BYTES,
+): string[][] {
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let batchBytes = 0;
+
+  for (const filePath of filePaths) {
+    const fileBytes = Math.max(0, sizeOf(filePath));
+    if (
+      batch.length > 0 &&
+      (batch.length >= batchSize || batchBytes + fileBytes > maxBytes)
+    ) {
+      batches.push(batch);
+      batch = [];
+      batchBytes = 0;
+    }
+    batch.push(filePath);
+    batchBytes += fileBytes;
+  }
+
+  if (batch.length > 0) {
+    batches.push(batch);
+  }
+  return batches;
+}
+
 export interface PackageMasterOptions {
   srcDir: string;
   viteConfigPath: string | null;
@@ -257,6 +298,11 @@ export interface PackageMasterOptions {
   outFile?: string | undefined;
   /** Pretty-print the streamed document (graphOutput: "file" only). */
   pretty?: boolean | undefined;
+  /**
+   * Source files skipped by the discovery size guard (>2 MB) for this package.
+   * Carried into the summary and phase output instead of disappearing.
+   */
+  filesSkippedLarge?: number | undefined;
   /**
    * Workspace-level pool shared by sequentially analyzed packages. When set,
    * the master reuses these workers instead of spawning (and terminating) its
@@ -279,6 +325,7 @@ export class PackageMaster {
   private readonly outFile: string | undefined;
   private readonly pretty: boolean;
   private readonly workerPoolProvider: WorkspaceWorkerPool | undefined;
+  private readonly filesSkippedLarge: number;
   private mainReconstructMs = 0;
   private sqliteWriteMs = 0;
   // Buffer per-file resolve tasks so they can be flushed in package file order,
@@ -306,6 +353,7 @@ export class PackageMaster {
     this.outFile = options.outFile;
     this.pretty = options.pretty === true;
     this.workerPoolProvider = options.workerPoolProvider;
+    this.filesSkippedLarge = options.filesSkippedLarge ?? 0;
     this.threads =
       options.threads ??
       (process.env.VITEST || process.env.SNAPSHOT
@@ -719,6 +767,12 @@ export class PackageMaster {
     this.mainReconstructMs = 0;
     this.sqliteWriteMs = 0;
 
+    if (this.filesSkippedLarge > 0) {
+      // Discovery deliberately excluded these; report the count rather than
+      // letting large generated bundles vanish from the analysis silently.
+      this.onPhase?.("filesSkippedLarge", this.filesSkippedLarge);
+    }
+
     const filesToAnalyze: string[] = [];
     const succeededFiles: string[] = [];
     let filesFailed = 0;
@@ -801,6 +855,7 @@ export class PackageMaster {
     let workerUsageTotalMs = 0;
     let mainMergeMs = 0;
     let serialFallbackLogged = false;
+    let serialFallbackBatches = 0;
 
     /**
      * Canonical in-process path. Used when no worker pool is wanted and as the
@@ -891,14 +946,13 @@ export class PackageMaster {
           filesToAnalyze.length,
           workerCount,
         );
-        const batches: string[][] = [];
-        for (
-          let index = 0;
-          index < filesToAnalyze.length;
-          index += batchSize
-        ) {
-          batches.push(filesToAnalyze.slice(index, index + batchSize));
-        }
+        const batches = buildBatches(filesToAnalyze, batchSize, (filePath) => {
+          try {
+            return fs.statSync(resolvePath(this.srcDir, filePath)).size;
+          } catch {
+            return 0;
+          }
+        });
 
         const pending = batches.map(async (batch) => {
           for (const filePath of batch) {
@@ -975,6 +1029,7 @@ export class PackageMaster {
           } catch (error) {
             const err =
               error instanceof Error ? error : new Error(String(error));
+            serialFallbackBatches += 1;
             if (!serialFallbackLogged) {
               serialFallbackLogged = true;
               console.error(
@@ -1001,6 +1056,11 @@ export class PackageMaster {
       analyzeSerially(filesToAnalyze);
     }
     });
+
+    if (serialFallbackBatches > 0) {
+      // Counter, not milliseconds: never let a degraded pool pass silently.
+      this.onPhase?.("workerFallback", serialFallbackBatches);
+    }
 
     // Split the "analyze" phase into its overhead components (worker path only).
     if (workerPool) {
@@ -1154,6 +1214,8 @@ export class PackageMaster {
       filesTotal: filesToAnalyze.length,
       filesSucceeded: succeededFiles.length,
       filesFailed,
+      filesSkippedLarge: this.filesSkippedLarge,
+      workerFallbacks: serialFallbackBatches,
       resolveErrors: unresolvedTasks.length,
       graph: { ...graph, resolve: unresolvedTasks },
       workspaceHandoff,

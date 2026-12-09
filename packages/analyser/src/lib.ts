@@ -3,7 +3,7 @@ import path from "node:path";
 import type { NexiqConfig } from "@nexiq/shared";
 import { getWorkspacePatterns } from "./workspace.ts";
 import analyzeFiles from "./analyzer/index.ts";
-import { getFiles, getViteConfig } from "./analyzer/utils.ts";
+import { discoverFiles, getViteConfig } from "./analyzer/utils.ts";
 import { CentralMaster } from "./centralMaster.ts";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
@@ -90,7 +90,8 @@ export async function analyzeProject(
   }
 
   const packageJson = new PackageJson(srcDir);
-  const files = getFiles(srcDir, activeIgnorePatterns || []);
+  const discovery = discoverFiles(srcDir, activeIgnorePatterns || []);
+  const files = discovery.files;
   let sqlite: SqliteDB | undefined;
 
   if (options.sqlitePath && options.persist !== false) {
@@ -111,6 +112,7 @@ export async function analyzeProject(
         graphOutput: options.graphOutput,
         outFile: options.outFile,
         pretty: options.pretty,
+        filesSkippedLarge: discovery.skippedLarge,
       },
     );
   } finally {

@@ -13,7 +13,7 @@ import type {
   WorkspacePackageRow,
 } from "@nexiq/shared";
 import { discoverWorkspacePackages } from "./workspace.ts";
-import { getFiles, getViteConfig } from "./analyzer/utils.ts";
+import { discoverFiles, getViteConfig } from "./analyzer/utils.ts";
 import { glob } from "glob";
 import { PackageJson } from "./db/packageJson.ts";
 import { SqliteDB } from "./db/sqlite.ts";
@@ -105,6 +105,8 @@ type PackageArtifactPayload = {
 
 type PackageInput = {
   files: string[];
+  /** Files excluded by the >2 MB discovery guard. */
+  filesSkippedLarge: number;
   packageId: string;
   digest: string;
 };
@@ -1452,10 +1454,15 @@ export class CentralMaster {
           ? new SqliteDB(this.options.sqlitePath)
           : undefined;
       try {
+        const discovery = discoverFiles(
+          rootDir,
+          this.options.ignorePatterns || [],
+        );
         const master = new PackageMaster({
           srcDir: rootDir,
           viteConfigPath: getViteConfig(rootDir),
-          files: getFiles(rootDir, this.options.ignorePatterns || []),
+          files: discovery.files,
+          filesSkippedLarge: discovery.skippedLarge,
           packageJson,
           // The fallback runs a real single-package analysis, so it needs the
           // workspace graph cache. lib.ts deliberately skips reading it in
@@ -1558,10 +1565,11 @@ export class CentralMaster {
       withPhase(this.onPhase, "packageDigest", () => {
         for (const pkg of packages) {
           const extraIgnores = pkg.path === rootDir ? subPackageDirs : [];
-          const files = getFiles(pkg.path, [
+          const discovery = discoverFiles(pkg.path, [
             ...(this.options.ignorePatterns || []),
             ...extraIgnores,
           ]);
+          const files = discovery.files;
           const packageJson = new PackageJson(pkg.path);
           const raw = packageJson.rawData as {
             name?: string;
@@ -1580,7 +1588,12 @@ export class CentralMaster {
             dbPath,
             getViteConfig(pkg.path),
           );
-          const input: PackageInput = { files, packageId, digest };
+          const input: PackageInput = {
+            files,
+            filesSkippedLarge: discovery.skippedLarge,
+            packageId,
+            digest,
+          };
           packageInputs.set(pkg.path, input);
           packageInputById.set(packageId, input);
           packageIdByName.set(packageName, packageId);
@@ -1788,6 +1801,8 @@ export class CentralMaster {
               filesTotal: reusable.filesTotal,
               filesSucceeded: reusable.filesSucceeded,
               filesFailed: reusable.filesFailed,
+              filesSkippedLarge: input?.filesSkippedLarge ?? 0,
+              workerFallbacks: 0,
               resolveErrors: reusable.resolveErrors,
               graph: {
                 src: pkg.path,
@@ -1828,18 +1843,26 @@ export class CentralMaster {
           try {
             // The digest probe already globbed this package; reuse its file
             // list so the warm path does not stat every file twice.
-            const files =
-              input?.files ??
-              withPhase(this.onPhase, "getFiles", () =>
-                getFiles(pkg.path, [
+            let files: string[];
+            let filesSkippedLarge = 0;
+            if (input) {
+              files = input.files;
+              filesSkippedLarge = input.filesSkippedLarge;
+            } else {
+              const discovery = withPhase(this.onPhase, "getFiles", () =>
+                discoverFiles(pkg.path, [
                   ...(this.options.ignorePatterns || []),
                   ...(pkg.path === rootDir ? subPackageDirs : []),
                 ]),
               );
+              files = discovery.files;
+              filesSkippedLarge = discovery.skippedLarge;
+            }
             const master = new PackageMaster({
               srcDir: pkg.path,
               viteConfigPath: getViteConfig(pkg.path),
               files,
+              filesSkippedLarge,
               packageJson,
               cacheData: undefined,
               sqlite,
