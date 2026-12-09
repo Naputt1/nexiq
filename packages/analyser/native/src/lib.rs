@@ -1299,13 +1299,51 @@ fn build_signature(
     vars: &[VarFact],
     type_declarations: &[serde_json::Value],
 ) -> FileSignatureFacts {
-    fn collect_variable_ids<'a>(vars: &'a [VarFact], map: &mut HashMap<&'a str, &'a str>) {
+    /// Identifiers bound by a destructuring pattern (including nested and
+    /// aliased ones) all resolve to the declaring variable in `Scope.getByName`,
+    /// which is what `File.addExport` uses for the export id.
+    fn collect_pattern_names(json: &str, id: &str, map: &mut HashMap<String, String>) {
+        fn walk(value: &serde_json::Value, id: &str, map: &mut HashMap<String, String>) {
+            match value {
+                serde_json::Value::Object(object) => {
+                    if object.get("type").and_then(|value| value.as_str())
+                        == Some("identifier")
+                    {
+                        if let Some(name) = object.get("name").and_then(|value| value.as_str())
+                        {
+                            map.insert(name.to_string(), id.to_string());
+                        }
+                    }
+                    for value in object.values() {
+                        walk(value, id, map);
+                    }
+                }
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        walk(value, id, map);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(json) else {
+            return;
+        };
+        walk(&value, id, map);
+    }
+
+    fn collect_variable_ids(vars: &[VarFact], map: &mut HashMap<String, String>) {
         for variable in vars {
-            map.insert(variable.name.as_str(), variable.id.as_str());
+            let id = variable.id.as_str();
+            map.insert(variable.name.clone(), id.to_string());
+            let name = variable.name.trim_start();
+            if name.starts_with('{') || name.starts_with('[') {
+                collect_pattern_names(&variable.name_json, id, map);
+            }
             collect_variable_ids(&variable.var, map);
         }
     }
-    let mut variable_ids: HashMap<&str, &str> = HashMap::new();
+    let mut variable_ids: HashMap<String, String> = HashMap::new();
     collect_variable_ids(vars, &mut variable_ids);
 
     let mut type_ids: HashMap<&str, String> = HashMap::new();
