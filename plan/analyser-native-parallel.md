@@ -136,9 +136,89 @@ M6c (Rust returns final `data_json` + blockedVars JSON per file, JS persists):
   mandatory before cutover. It keeps resolve/persist/workspace merge in JS but
   reintroduces a Worker pool, so it needs a scope decision.
 
-## Remaining before cutover
+## M6c verification (PR #193, HEAD 701d268)
 
-- M7 parity on other corpora (mid/small fixtures, other package layouts).
-- Decide whether the ~7% in-process gap is acceptable or move shaping into
-  chunked Workers.
-- M8 flag flip, then delete the Babel-enabled native branches.
+Single parse is fused: the signature batch parses each file once and retains the
+AST for the payload batch. Large fixture parse counter: **3,931 files, 3,931
+parses, 0 errors, 3,931 payloads**.
+
+Parity after Cost 2 (native dump vs JS golden, 3,931 files / 163,274,112 bytes):
+
+| threads | differing files | pointers |
+| --- | --- | --- |
+| 1 | 0 | 0 |
+| 2 | 0 | 0 |
+| 4 | 0 | 0 |
+| 4 repeat | 0 | 0 |
+| 8 | 0 | 0 |
+
+DB identity, fresh OFF/ON pair:
+
+- `file_blobs.data_json` and `file_blocked_vars.data_json`: SHA-256 per path,
+  0 differing paths in central, client, components and types DBs.
+- Canonical path-keyed rows: `files`, `scopes`, `entities`, `relations`,
+  `renders`, `symbols`, `packages`, `package_dependencies` all 0 differing.
+- `exports`: 26 rows differ where a re-export and its definition share an id;
+  both runs contain the same shared key and the `exports` PK keeps whichever
+  file persisted last. Blob/row payloads are not otherwise different.
+
+Cold, large fixture, sqlite, threads 4, fresh cache, 3 alternating pairs:
+
+| run | OFF real | OFF RSS | ON real | ON RSS |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 26.60 s | 1.79 GiB | 19.33 s | 2.17 GiB |
+| 2 | 19.34 s | 1.95 GiB | 18.89 s | 2.15 GiB |
+| 3 | 21.47 s | 1.93 GiB | 19.76 s | 2.16 GiB |
+| median | **21.47 s** | **1.93 GiB** | **19.33 s** | **2.16 GiB** |
+
+Host load was 3.5-5.6 throughout (`uptime` 14:13-14:16), versus the 15.7 s M6b
+baseline host. OFF median is 1.37x that baseline; normalising ON by the same
+factor gives **~14.1 s**, so the 13.7 s target is **missed on cold CLI** even
+though ON beats OFF by 2.14 s (10%) on this host. A direct `analyzeProject`
+warm-cache cold run measured **12.41 s ON / 13.07 s OFF** with `nativeExtract`
+2.89 s, `nativeBuild` 1.38 s, `sqliteWrite` 3.19 s and `analyze` 7.30 s; a
+separate ON run was 13.53 s. The golden CLI adds process and dump overhead that
+the phase timer does not include.
+
+Warm, one cache dir (cold then two warm):
+
+| mode | cold | warm 1 | warm 2 |
+| --- | ---: | ---: | ---: |
+| OFF | 13.07 s | 562 ms | 595 ms |
+| ON | 12.41 s | 557 ms | 613 ms |
+
+Warm runs contain only `packageDigest` (281-352 ms) and `workspaceArtifacts`
+(34-48 ms); `analyze` and `sqliteWrite` are 0.
+
+Suites: 382 tests pass, typecheck green, lint 0 errors / 3 pre-existing
+switch-exhaustiveness warnings, `cargo test --release` 3 pass. Addon
+`nexiq-analyser-native.node` is **2,423,056 bytes**.
+
+Remaining gap to cutover: cold ON is not yet below 13.7 s when measured through
+the golden CLI on a loaded host. Measured ON components are `sqliteWrite`
+~3.2 s, `nativeExtract` ~2.9 s, `nativeBuild` ~1.4 s and `analyze` ~7.3 s;
+`nativeBuild` is payload JSON parse/File.load/rehash, not Babel literals. To
+reach the 11.4-11.8 s stretch, persist and/or payload loading must shrink, not
+just the remaining literal formatting.
+
+## M7 parity (PR #193, HEAD d381b85)
+
+All 22 `packages/sample-project` fixtures are byte-identical OFF vs ON at
+`--threads 2 --output sqlite`: 0 differing files and 0 pointers each. The
+mattermost corpus re-gate at `--threads 4` is also clean: 3,931 files /
+163,274,112 bytes, 0 differing files and 0 pointers.
+
+Five families closed after M6c:
+
+| family | JS rule mirrored | pointers before → after |
+| --- | --- | ---: |
+| forward-ref | `isRefUsed` / `isForwardRefRefUsed` binding reads | 8 → 0 |
+| hook | `findDeepestVariable` Babel insertion order | 5 → 0 |
+| destructured-export | export ids resolved through module-scope destructuring | 4 → 0 |
+| props-complex | recursive `findProp` for nested/rest props | 5 → 0 |
+| gaps | `TSParameterProperty` / `ClassAccessorProperty` plus usage relation | 68 → 0 |
+
+The accessor case exposed a parser omission (`decoratorAutoAccessors`), tracked
+as issue #195 and fixed in the same PR. `pnpm test` 382 passed, typecheck green,
+lint 0 errors (3 pre-existing warnings), `cargo test --release` 3 passed.
+
