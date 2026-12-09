@@ -192,7 +192,10 @@ function rehashVariables(vars: Record<string, PayloadVar>): void {
   }
 }
 
-function normaliseAnonymousClasses(vars: Record<string, PayloadVar>): void {
+function normaliseAnonymousClasses(
+  vars: Record<string, PayloadVar>,
+): boolean {
+  let changed = false;
   for (const variable of Object.values(vars)) {
     const name =
       typeof variable.name === "object" && variable.name !== null
@@ -210,13 +213,16 @@ function normaliseAnonymousClasses(vars: Record<string, PayloadVar>): void {
         loc: { line: 0, column: 0 },
         id: "anonymous",
       };
+      changed = true;
     } else if (computedMethod) {
       (variable.name as { loc?: unknown }).loc = { line: 0, column: 0 };
+      changed = true;
     }
     if (variable.var && typeof variable.var === "object") {
-      normaliseAnonymousClasses(variable.var);
+      if (normaliseAnonymousClasses(variable.var)) changed = true;
     }
   }
+  return changed;
 }
 
 /** Slim `getData()` payload: row-backed fields are stored in their own tables. */
@@ -224,6 +230,7 @@ function slimJson(fileData: ComponentFile): string {
   const {
     relations: _relations,
     import: _import,
+    export: _export,
     tsTypes: _tsTypes,
     starExports: _starExports,
     defaultExport: _defaultExport,
@@ -244,6 +251,10 @@ export function buildFromPayload(
     Record<string, ComponentFileVar>
   >;
 
+  const renamedAnonymousClasses = normaliseAnonymousClasses(
+    fileData.var as unknown as Record<string, PayloadVar>,
+  );
+
   let persistBlobJson: string | null;
   let persistBlockedVarsJson: string | null;
   if (payload.hasLiteralSource) {
@@ -259,14 +270,21 @@ export function buildFromPayload(
       rehashVariables(scope as unknown as Record<string, PayloadVar>);
     }
     persistBlobJson = slimJson(fileData);
+    persistBlockedVarsJson = null;
+  } else if (renamedAnonymousClasses) {
+    // The Rust blob predates the anonymous-class rewrite, which changes both
+    // name loc/id and hashes; rebuild the slim blob from the live tree.
+    stripLiteralSource(fileData);
+    stripLiteralSource(blockedVars);
+    rehashVariables(fileData.var as unknown as Record<string, PayloadVar>);
+    persistBlobJson = slimJson(fileData);
+    persistBlockedVarsJson = payload.blockedVarsJson;
   } else {
     persistBlobJson = payload.blobJson;
     persistBlockedVarsJson = payload.blockedVarsJson;
     stripLiteralSource(fileData);
     stripLiteralSource(blockedVars);
   }
-
-  normaliseAnonymousClasses(fileData.var as unknown as Record<string, PayloadVar>);
 
   const file = new File();
   file.path = input.filePath;

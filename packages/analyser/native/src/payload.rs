@@ -384,28 +384,14 @@ fn render_root_json(variable: &VarFact, blocked: bool, has_source: &mut bool) ->
 
 /// Insert `scopeId` in the base-field position (after `loc`) for blocked vars.
 fn insert_scope_id(json: String, id: &str) -> String {
-    // The base fields always start with `{"id":...,"name":...,...,"loc":{...}`
-    // followed by either `,` or `}`. Find the end of the loc object.
-    let marker = "\"loc\":{\"line\":";
-    let Some(start) = json.find(marker) else {
-        return json;
-    };
-    let Some(close) = json[start..].find("},") else {
-        // No later fields: append before the final brace.
-        let mut out = json;
-        out.pop();
-        out.push_str(",\"scopeId\":");
-        out.push_str(&quote(id));
-        out.push('}');
-        return out;
-    };
-    let insert_at = start + close + 2;
-    let mut out = String::with_capacity(json.len() + id.len() + 16);
-    out.push_str(&json[..insert_at]);
-    out.push_str("\"scopeId\":");
+    // `buildBlockedVars` spreads `scopeId` after `getData()`, so it is the
+    // final key of the top-level object. Appending before the closing brace is
+    // exact; searching for `loc` would hit the nested `name.loc` instead.
+    let mut out = json;
+    out.pop();
+    out.push_str(",\"scopeId\":");
     out.push_str(&quote(id));
-    out.push(',');
-    out.push_str(&json[insert_at..]);
+    out.push('}');
     out
 }
 
@@ -573,11 +559,9 @@ fn dotted_render_relations(facts: &FileFacts) -> Vec<RelationOwned> {
     for variable in &facts.vars {
         collect_variable_names(variable, &mut ids_by_name);
     }
-    for blocked in &facts.blocked_vars {
-        if let Some(variable) = &blocked.variable {
-            collect_variable_names(variable, &mut ids_by_name);
-        }
-    }
+    // `comAddRender` resolves the dotted base through `file.getVariableID`,
+    // which only sees the root/function-nested tree — never block-scoped vars.
+    // Keep the lookup identical or we emit relations JS cannot see.
     let mut out = Vec::new();
     for variable in &facts.vars {
         collect_dotted_renders(variable, &ids_by_name, &mut out);
@@ -619,6 +603,11 @@ fn collect_dotted_render(
     out: &mut Vec<RelationOwned>,
 ) {
     if render.tag.contains('.') && !render.src_id.is_empty() {
+        // JS only records the dotted relation once `addRender` resolved the
+        // tag to a real variable. Path-like fallback srcIds never register.
+        if !render.src_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return;
+        }
         if let Some(base) = render.tag.split('.').next() {
             if let Some(base_id) = ids.get(base) {
                 out.push(RelationOwned {
@@ -954,7 +943,6 @@ pub(crate) fn build_payload(
         .string("fingerPrint", input.finger_print)
         .string("hash", input.hash)
         .opt_string("package_id", &input.package_id.map(str::to_string))
-        .raw("export", &exports)
         .raw("var", &var_map_json);
     if !block_scopes.is_empty() {
         blob.raw("blockScopes", &format!("[{}]", block_scopes.join(",")));

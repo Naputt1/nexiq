@@ -406,7 +406,19 @@ export class SqliteDB extends BaseSqliteDB {
         collectVarSkeletons(scopeVars, skeletons);
       }
       if (file.persistBlobJson !== null) {
-        dataJson = file.persistBlobJson;
+        // The native slim blob intentionally omits `export`: its ids are
+        // rewritten by `resolveExports()` after payload assembly, so they must
+        // be read from the live file at persist time. `getData()` emits export
+        // between `package_id` and `var`, and `var` is the first top-level key
+        // after that point in the slim blob.
+        const marker = '"var":';
+        const at = file.persistBlobJson.indexOf(marker);
+        dataJson =
+          at === -1
+            ? file.persistBlobJson
+            : `${file.persistBlobJson.slice(0, at)}"export":${JSON.stringify(
+                file.export,
+              )},${file.persistBlobJson.slice(at)}`;
       } else {
         const {
           relations: _relations,
