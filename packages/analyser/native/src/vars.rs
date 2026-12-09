@@ -287,6 +287,7 @@ pub(crate) fn empty_arena() -> VarArena {
         specials: Vec::new(),
         name_json: Vec::new(),
         component_flags: Vec::new(),
+        enter_rank: Vec::new(),
         block_order: Vec::new(),
         enum_parents: Vec::new(),
     }
@@ -317,6 +318,8 @@ pub(crate) struct VarArena {
     pub name_json: Vec<String>,
     /// `(forwardRef, memo)` component wrapper flags aligned with `candidates`.
     pub component_flags: Vec<(bool, bool)>,
+    /// Candidate index -> `addVariable` (Babel enter) order.
+    pub enter_rank: Vec<usize>,
     /// Block scopes in `Scope.getBlockScopes` order.
     pub block_order: Vec<usize>,
     /// Enum member candidate -> owning enum id.
@@ -595,6 +598,11 @@ pub(crate) fn extract_variable_model(
         )
     });
 
+    let mut enter_rank: Vec<usize> = vec![0; candidates.len()];
+    for (rank, &index) in enter_order.iter().enumerate() {
+        enter_rank[index] = rank;
+    }
+
     let mut ids: Vec<String> = vec![String::new(); candidates.len()];
     let mut id_locations: HashMap<String, String> = HashMap::new();
     for &index in &enter_order {
@@ -760,6 +768,7 @@ pub(crate) fn extract_variable_model(
         specials,
         name_json,
         component_flags,
+        enter_rank,
         block_order,
         enum_parents,
     };
@@ -4225,7 +4234,9 @@ pub(crate) fn deepest_variable_at(arena: &VarArena, loc: LocFact) -> Option<usiz
         }
         let depth = parent_depth(arena, index);
         if best.map_or(true, |(best_depth, best_index)| {
-            depth > best_depth || (depth == best_depth && index > best_index)
+            depth > best_depth
+                || (depth == best_depth
+                    && arena.enter_rank[index] > arena.enter_rank[best_index])
         }) {
             best = Some((depth, index));
         }
@@ -4253,7 +4264,9 @@ fn base_function_at_for_return(arena: &VarArena, loc: LocFact, include_hidden: b
         }
         let depth = parent_depth(arena, index);
         if best.map_or(true, |(best_depth, best_index)| {
-            depth > best_depth || (depth == best_depth && index > best_index)
+            depth > best_depth
+                || (depth == best_depth
+                    && arena.enter_rank[index] > arena.enter_rank[best_index])
         }) {
             best = Some((depth, index));
         }
@@ -4300,7 +4313,9 @@ pub(crate) fn base_function_at(arena: &VarArena, loc: LocFact) -> Option<usize> 
         }
         let depth = parent_depth(arena, index);
         if best.map_or(true, |(best_depth, best_index)| {
-            depth > best_depth || (depth == best_depth && index > best_index)
+            depth > best_depth
+                || (depth == best_depth
+                    && arena.enter_rank[index] > arena.enter_rank[best_index])
         }) {
             best = Some((depth, index));
         }
