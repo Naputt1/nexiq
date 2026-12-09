@@ -181,6 +181,9 @@ pub(crate) struct EffectInfo {
     pub(crate) scope: SpanLoc,
     pub(crate) loc: LocFact,
     pub(crate) react_deps: Vec<NameId>,
+    /// Class lifecycle effects are serialized with `loc`/`reactDeps` before
+    /// `scope`, unlike hook effects (`scope` before `loc`).
+    pub(crate) class_lifecycle: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1284,19 +1287,28 @@ fn emit_var(
         let effects_json = if react_fn {
             let mut effects = serde_json::Map::new();
             for effect in &extras.effects[index] {
-                effects.insert(
-                    effect.id.clone(),
+                let scope = serde_json::json!({
+                    "start": {"line": effect.scope.start.line, "column": effect.scope.start.column},
+                    "end": {"line": effect.scope.end.line, "column": effect.scope.end.column},
+                });
+                let value = if effect.class_lifecycle {
                     serde_json::json!({
                         "id": effect.id,
                         "name": effect.name,
                         "loc": {"line": effect.loc.line, "column": effect.loc.column},
                         "reactDeps": effect.react_deps.iter().map(name_id_json).collect::<Vec<_>>(),
-                        "scope": {
-                            "start": {"line": effect.scope.start.line, "column": effect.scope.start.column},
-                            "end": {"line": effect.scope.end.line, "column": effect.scope.end.column},
-                        },
-                    }),
-                );
+                        "scope": scope,
+                    })
+                } else {
+                    serde_json::json!({
+                        "id": effect.id,
+                        "name": effect.name,
+                        "scope": scope,
+                        "loc": {"line": effect.loc.line, "column": effect.loc.column},
+                        "reactDeps": effect.react_deps.iter().map(name_id_json).collect::<Vec<_>>(),
+                    })
+                };
+                effects.insert(effect.id.clone(), value);
             }
             Some(serde_json::to_string(&effects).unwrap_or_else(|_| "{}".into()))
         } else {
@@ -6032,6 +6044,7 @@ fn compute_extras<'a>(
             scope,
             loc,
             react_deps: Vec::new(),
+            class_lifecycle: true,
         });
     }
 
@@ -6936,6 +6949,7 @@ fn compute_extras<'a>(
             scope: ctx.span_loc(body.span),
             loc,
             react_deps,
+            class_lifecycle: false,
         });
     }
 

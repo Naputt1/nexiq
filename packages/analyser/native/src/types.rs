@@ -475,12 +475,12 @@ fn get_type(ts_type: &TSType<'_>, lines: &Lines<'_>) -> Value {
             "type": "literal-type",
             "literal": {
                 "type": "template",
+                "expression": template.types.iter().map(|member| get_type(member, lines)).collect::<Vec<_>>(),
                 "quasis": template
                     .quasis
                     .iter()
                     .map(|quasi| Value::String(quasi.value.raw.as_str().to_string()))
                     .collect::<Vec<_>>(),
-                "expression": template.types.iter().map(|member| get_type(member, lines)).collect::<Vec<_>>(),
             },
         }),
         TSType::TSIntrinsicKeyword(_) => json!({ "type": "intrinsic" }),
