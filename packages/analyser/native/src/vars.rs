@@ -434,9 +434,18 @@ pub(crate) fn extract_variable_model(
                 if let Some(candidate) = ctx.method(method) {
                     candidates.push(candidate);
                 }
+                // Babel registers constructor parameter properties
+                // (`constructor(public name: string)`) inside the method's
+                // enter, right after the constructor variable itself.
+                ctx.parameter_properties(method, &mut candidates);
             }
             AstKind::PropertyDefinition(property) => {
                 if let Some(candidate) = ctx.property(property) {
+                    candidates.push(candidate);
+                }
+            }
+            AstKind::AccessorProperty(property) => {
+                if let Some(candidate) = ctx.accessor_property(property) {
                     candidates.push(candidate);
                 }
             }
@@ -2641,6 +2650,54 @@ impl<'ast, 'borrow, 'src> Ctx<'ast, 'borrow, 'src> {
             span: property.span,
             child_count: 0,
         })
+    }
+
+    fn accessor_property(&self, property: &AccessorProperty<'_>) -> Option<Candidate> {
+        // Babel's ClassProperty visitor also accepts ClassAccessorProperty and
+        // gives it the same `property` member kind (or `state` when named so).
+        let name = key_name(&property.key).unwrap_or_else(|| "unknown".to_string());
+        let loc = self.loc(property.key.span().start);
+        let is_state = name == "state";
+        Some(Candidate {
+            kind: if is_state { "state" } else { "property" },
+            name_type: "identifier",
+            name,
+            type_: "data",
+            declaration_kind: Some("const"),
+            loc,
+            scope: None,
+            span: property.span,
+            child_count: 0,
+        })
+    }
+
+    fn parameter_properties(
+        &self,
+        method: &MethodDefinition<'_>,
+        out: &mut Vec<Candidate>,
+    ) {
+        if method.kind != MethodDefinitionKind::Constructor {
+            return;
+        }
+        for parameter in &method.value.params.items {
+            if parameter.accessibility.is_none() {
+                continue;
+            }
+            let BindingPattern::BindingIdentifier(identifier) = &parameter.pattern else {
+                continue;
+            };
+            out.push(Candidate {
+                kind: "property",
+                name_type: "identifier",
+                name: identifier.name.to_string(),
+                type_: "data",
+                declaration_kind: Some("const"),
+                loc: self.loc(identifier.span.start),
+                scope: None,
+                span: parameter.span,
+                child_count: 0,
+            });
+        }
     }
 
     fn jsx_element(&self, element: &JSXElement<'_>) -> Option<Candidate> {
@@ -5942,6 +5999,25 @@ fn compute_extras<'a>(
                         }
                         .to_string()
                     });
+                for parameter in &method.value.params.items {
+                    let Some(accessibility) = parameter.accessibility else {
+                        continue;
+                    };
+                    let Some(parameter_index) = arena
+                        .candidates
+                        .iter()
+                        .position(|candidate| candidate.span.start == parameter.span.start)
+                    else {
+                        continue;
+                    };
+                    let prefix = match accessibility {
+                        TSAccessibility::Private => "private",
+                        TSAccessibility::Protected => "protected",
+                        TSAccessibility::Public => "public",
+                    };
+                    extras.member_kind[parameter_index] =
+                        Some(format!("{prefix}-property"));
+                }
             }
             AstKind::PropertyDefinition(property) => {
                 let Some(index) = arena
@@ -5961,6 +6037,17 @@ fn compute_extras<'a>(
                     }
                     .to_string(),
                 );
+            }
+            AstKind::AccessorProperty(property) => {
+                let Some(index) = arena
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate.span.start == property.span.start)
+                else {
+                    continue;
+                };
+                extras.is_static[index] = Some(property.r#static);
+                extras.member_kind[index] = Some("property".to_string());
             }
             _ => {}
         }

@@ -928,6 +928,9 @@ impl<'a> Collector<'a> {
                         }
                     }
                 }
+                AstKind::MethodDefinition(method) => {
+                    self.handle_parameter_properties(method);
+                }
                 AstKind::TSFunctionType(function_type) => {
                     for parameter in &function_type.params.items {
                         if let BindingPattern::BindingIdentifier(binding) = &parameter.pattern {
@@ -975,6 +978,51 @@ impl<'a> Collector<'a> {
                 AstKind::JSXOpeningElement(element) => self.handle_jsx(node_id, element),
                 _ => {}
             }
+        }
+    }
+
+    /// Babel visits the parameter property as a referenced identifier inside
+    /// the constructor: it emits `usage-read` from the property entity to the
+    /// constructor, labelled with the parameter name.
+    fn handle_parameter_properties(&mut self, method: &MethodDefinition<'_>) {
+        if method.kind != MethodDefinitionKind::Constructor {
+            return;
+        }
+        let Some(constructor_index) = self
+            .arena
+            .candidates
+            .iter()
+            .position(|candidate| candidate.span.start == method.span.start)
+        else {
+            return;
+        };
+        let constructor = self.owner_candidate(constructor_index);
+        for parameter in &method.value.params.items {
+            if parameter.accessibility.is_none() {
+                continue;
+            }
+            let BindingPattern::BindingIdentifier(identifier) = &parameter.pattern else {
+                continue;
+            };
+            let Some(property_index) = self
+                .arena
+                .candidates
+                .iter()
+                .position(|candidate| candidate.span.start == parameter.span.start)
+            else {
+                continue;
+            };
+            let loc = self.loc(identifier.span.start);
+            let from_id = self.arena.ids[property_index].clone();
+            let display = identifier.name.as_str();
+            self.emit(
+                "usage-read",
+                &from_id,
+                &constructor.id,
+                loc,
+                &constructor,
+                &[Extra::Str("displayLabel", display)],
+            );
         }
     }
 
