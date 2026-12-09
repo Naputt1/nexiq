@@ -15,11 +15,17 @@ type ExportTable = {
     { source: string; importedName: string | null; type: string }
   >;
   stars: string[];
+  importSources: string[];
+  dynamicSources: string[];
 };
 
 export type NativeWorkspace = {
   importsByFile: Map<string, string[]>;
   exportsByFile: Map<string, Record<string, string>>;
+  /** Raw specifier -> resolved path, for the payload batch. */
+  importResolutionsByFile: Map<string, Record<string, string>>;
+  /** Raw dynamic specifier -> resolved project path (absent when unresolved). */
+  dynamicResolutionsByFile: Map<string, Record<string, string>>;
 };
 
 function exportTableFromSignature(signature: NativeFileSignature): ExportTable {
@@ -45,6 +51,8 @@ function exportTableFromSignature(signature: NativeFileSignature): ExportTable {
     defaultName: signature.defaultName,
     imports,
     stars: signature.stars,
+    importSources: signature.importSources,
+    dynamicSources: signature.dynamicSources,
   };
 }
 
@@ -133,6 +141,10 @@ export function buildNativeWorkspace(
   resolveImport: (filePath: string, source: string) => string,
   isDependency: (filePath: string, source: string) => boolean = () => false,
   threads?: number,
+  resolveDynamicImport?: (
+    filePath: string,
+    source: string,
+  ) => string | undefined,
 ): NativeWorkspace {
   const sources = filePaths.map((filePath) => ({
     path: filePath,
@@ -154,6 +166,8 @@ export function buildNativeWorkspace(
 
   const importsByFile = new Map<string, string[]>();
   const exportsByFile = new Map<string, Record<string, string>>();
+  const importResolutionsByFile = new Map<string, Record<string, string>>();
+  const dynamicResolutionsByFile = new Map<string, Record<string, string>>();
   for (const [filePath, table] of tables) {
     const imports: string[] = [];
     const exports: Record<string, string> = {};
@@ -182,6 +196,26 @@ export function buildNativeWorkspace(
     }
     importsByFile.set(filePath, imports);
     exportsByFile.set(filePath, exports);
+
+    const importResolutions: Record<string, string> = {};
+    for (const source of table.importSources) {
+      importResolutions[source] = resolveImport(filePath, source);
+    }
+    importResolutionsByFile.set(filePath, importResolutions);
+
+    const dynamicResolutions: Record<string, string> = {};
+    if (resolveDynamicImport) {
+      for (const source of table.dynamicSources) {
+        const target = resolveDynamicImport(filePath, source);
+        if (target !== undefined) dynamicResolutions[source] = target;
+      }
+    }
+    dynamicResolutionsByFile.set(filePath, dynamicResolutions);
   }
-  return { importsByFile, exportsByFile };
+  return {
+    importsByFile,
+    exportsByFile,
+    importResolutionsByFile,
+    dynamicResolutionsByFile,
+  };
 }

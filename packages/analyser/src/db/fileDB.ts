@@ -398,6 +398,13 @@ export class File {
   }
 
   private rawData: ComponentFile | null = null;
+  /**
+   * Exact slim `data_json` produced upstream (native payload). When set, the
+   * persist path writes it verbatim instead of re-serializing `getData()`.
+   */
+  public persistBlobJson: string | null = null;
+  /** Exact `file_blocked_vars.data_json`, when no JS rewrite was needed. */
+  public persistBlockedVarsJson: string | null = null;
   // Block scopes reconstructed in load(), keyed by blockId. Used to re-attach
   // block-scoped variables (serialized separately from ComponentFile.var).
   private blockScopesById = new Map<string, Scope>();
@@ -408,6 +415,8 @@ export class File {
     this.hash = data.hash;
     this.package_id = data.package_id;
     this.rawData = data;
+    this.persistBlobJson = null;
+    this.persistBlockedVarsJson = null;
     this.starExports = data.starExports || [];
     this.relations = [...(data.relations || [])];
     this.locIdsMap.clear();
@@ -1017,6 +1026,11 @@ export class File {
     }
 
     return this.var.findDeepestVariable(loc);
+  }
+
+  /** The exact object `load()` received; native payload persists from it. */
+  public getRawData(): ComponentFile | null {
+    return this.rawData;
   }
 
   // Block-scoped variables (attached to block scopes in-place) are not part of
@@ -1719,7 +1733,11 @@ export class FileDB {
    * wholesale, so no traversal state from a stale cache can leak into the
    * reconstructed tree.
    */
-  public replace(filename: string, data: ComponentFile) {
+  public replace(filename: string, data: ComponentFile | File) {
+    if (data instanceof File) {
+      this.files.set(filename, data);
+      return;
+    }
     const file = new File();
     file.path = filename;
     file.load(data, true);

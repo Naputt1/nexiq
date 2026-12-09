@@ -8,6 +8,7 @@
 //! golden dump.
 
 mod hash;
+mod payload;
 mod render;
 mod types;
 mod usage;
@@ -206,12 +207,51 @@ pub struct FileSignatureFacts {
     pub imports: Vec<SignatureImportFact>,
     /// Raw `export * from` specifiers, source order, duplicates preserved.
     pub stars: Vec<String>,
+    /// Every raw import/re-export/star specifier, deduplicated in first-seen
+    /// order. JS resolves these to project paths before the payload pass.
+    pub import_sources: Vec<String>,
+    /// Every raw `import("...")` specifier, source order.
+    pub dynamic_sources: Vec<String>,
 }
 
 #[napi(object)]
 pub struct FileSignatureBatchResult {
     pub index: u32,
     pub signature: Option<FileSignatureFacts>,
+    pub error: Option<String>,
+}
+
+/// One file handed to the payload batch: extraction inputs plus the
+/// JS-owned path resolutions the payload needs.
+#[napi(object)]
+pub struct FilePayloadInput {
+    pub path: String,
+    pub source: String,
+    pub hash: String,
+    pub finger_print: String,
+    pub package_id: Option<String>,
+    pub workspace_imports: Option<Vec<String>>,
+    pub workspace_exports_json: Option<String>,
+    /// Raw specifier -> resolved path, JSON object.
+    pub import_resolutions_json: Option<String>,
+    /// Raw dynamic specifier -> resolved project path, JSON object.
+    pub dynamic_resolutions_json: Option<String>,
+}
+
+/// The complete persisted payload for one file plus its workspace signature.
+#[napi(object)]
+pub struct FilePayloadResult {
+    pub index: u32,
+    pub signature: Option<FileSignatureFacts>,
+    /// Slim `getData()` JSON (row-backed fields omitted).
+    pub blob_json: Option<String>,
+    /// Row-backed fields (`import`, `export`, `starExports`, `defaultExport`,
+    /// `tsTypes`, `relations`) as one JSON object.
+    pub rows_json: Option<String>,
+    /// `getBlockedVars()` JSON.
+    pub blocked_vars_json: Option<String>,
+    /// JS must replay Babel's generator for `literal-type` values first.
+    pub has_literal_source: bool,
     pub error: Option<String>,
 }
 
@@ -844,6 +884,68 @@ pub fn extract_file_signatures_batch(
     })
 }
 
+/// Extract each file exactly once and return the final persisted payloads.
+///
+/// This is the M6c entry: the same pass that produces facts and the workspace
+/// signature also renders the blob, row-backed fields and blocked vars, so the
+/// JS side never rebuilds `ComponentFile` objects.
+#[napi]
+pub fn extract_file_payloads_batch(
+    files: Vec<FilePayloadInput>,
+    threads: Option<u32>,
+) -> Vec<FilePayloadResult> {
+    run_batch(&files, threads, |file, index| {
+        let built = guarded(|| -> Result<(FileSignatureFacts, payload::PayloadOutput)> {
+            let extracted = extract_file(
+                &file.source,
+                &file.path,
+                file.workspace_imports.clone(),
+                file.workspace_exports_json.clone(),
+            )?;
+            let import_resolutions = parse_resolution_map(file.import_resolutions_json.as_deref());
+            let dynamic_resolutions =
+                parse_resolution_map(file.dynamic_resolutions_json.as_deref());
+            let output = payload::build_payload(
+                &extracted.facts,
+                &payload::PayloadInput {
+                    path: &file.path,
+                    hash: &file.hash,
+                    finger_print: &file.finger_print,
+                    package_id: file.package_id.as_deref(),
+                    import_resolutions: &import_resolutions,
+                    dynamic_resolutions: &dynamic_resolutions,
+                },
+            );
+            Ok((extracted.signature, output))
+        });
+        match built {
+            Ok((signature, output)) => FilePayloadResult {
+                index: index as u32,
+                signature: Some(signature),
+                blob_json: Some(output.blob_json),
+                rows_json: Some(output.rows_json),
+                blocked_vars_json: Some(output.blocked_vars_json),
+                has_literal_source: output.has_literal_source,
+                error: None,
+            },
+            Err(error) => FilePayloadResult {
+                index: index as u32,
+                signature: None,
+                blob_json: None,
+                rows_json: None,
+                blocked_vars_json: None,
+                has_literal_source: false,
+                error: Some(error),
+            },
+        }
+    })
+}
+
+fn parse_resolution_map(raw: Option<&str>) -> HashMap<String, String> {
+    raw.and_then(|raw| serde_json::from_str(raw).ok())
+        .unwrap_or_default()
+}
+
 struct Extracted {
     facts: FileFacts,
     signature: FileSignatureFacts,
@@ -955,6 +1057,7 @@ fn build_signature(
     exports: &[ExportFact],
     imports: &[ImportFact],
     star_exports: &[StarExportFact],
+    dynamic_imports: &[DynamicImportFact],
     vars: &[VarFact],
     type_declarations: &[serde_json::Value],
 ) -> FileSignatureFacts {
@@ -1007,6 +1110,18 @@ fn build_signature(
         }
     }
 
+    let mut import_sources: Vec<String> = Vec::new();
+    for import in imports {
+        if !import_sources.contains(&import.source) {
+            import_sources.push(import.source.clone());
+        }
+    }
+    for star in star_exports {
+        if !import_sources.contains(&star.source) {
+            import_sources.push(star.source.clone());
+        }
+    }
+
     FileSignatureFacts {
         path: path.to_string(),
         exports: signature_exports,
@@ -1015,6 +1130,11 @@ fn build_signature(
         stars: star_exports
             .iter()
             .map(|star| star.source.clone())
+            .collect(),
+        import_sources,
+        dynamic_sources: dynamic_imports
+            .iter()
+            .map(|dynamic| dynamic.source.clone())
             .collect(),
     }
 }
@@ -1096,6 +1216,7 @@ fn extract_with(
         &extractor.exports,
         &extractor.imports,
         &extractor.star_exports,
+        &variables.dynamic_imports,
         &variables.vars,
         &types.declarations,
     );

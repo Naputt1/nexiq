@@ -1048,7 +1048,7 @@ export class ComponentDB {
     return this.files.add(file, cache);
   }
 
-  public replaceFile(file: string, data: ComponentFile) {
+  public replaceFile(file: string, data: ComponentFile | File) {
     this.files.replace(file, data);
   }
 

@@ -336,6 +336,10 @@ export type NativeFileSignature = {
   defaultName: string | null;
   imports: NativeSignatureImport[];
   stars: string[];
+  /** Raw import/re-export/star specifiers, first-seen order. */
+  importSources: string[];
+  /** Raw `import("...")` specifiers, source order. */
+  dynamicSources: string[];
 };
 
 export type NativeFactsBatchEntry = {
@@ -347,6 +351,34 @@ export type NativeFactsBatchEntry = {
 export type NativeSignatureBatchEntry = {
   index: number;
   signature: NativeFileSignature | null;
+  error: string | null;
+};
+
+/** One file handed to the payload batch. */
+export type NativePayloadFile = {
+  path: string;
+  source: string;
+  hash: string;
+  fingerPrint: string;
+  packageId?: string | undefined;
+  workspaceImports?: string[] | undefined;
+  workspaceExportsJson?: string | undefined;
+  importResolutionsJson?: string | undefined;
+  dynamicResolutionsJson?: string | undefined;
+};
+
+/** Final persisted payloads for one file, produced in Rust. */
+export type NativePayload = {
+  blobJson: string;
+  rowsJson: string;
+  blockedVarsJson: string;
+  hasLiteralSource: boolean;
+};
+
+export type NativePayloadBatchEntry = {
+  index: number;
+  signature: NativeFileSignature | null;
+  payload: NativePayload | null;
   error: string | null;
 };
 
@@ -430,11 +462,23 @@ type RawSignature = {
   defaultName?: string | null;
   imports: RawSignatureImport[];
   stars: string[];
+  importSources: string[];
+  dynamicSources: string[];
 };
 
 type RawSignatureBatchEntry = {
   index: number;
   signature?: RawSignature | null;
+  error?: string | null;
+};
+
+type RawPayloadBatchEntry = {
+  index: number;
+  signature?: RawSignature | null;
+  blobJson?: string | null;
+  rowsJson?: string | null;
+  blockedVarsJson?: string | null;
+  hasLiteralSource?: boolean;
   error?: string | null;
 };
 
@@ -458,6 +502,10 @@ type Addon = {
     files: Array<{ path: string; source: string }>,
     threads?: number,
   ): RawSignatureBatchEntry[];
+  extractFilePayloadsBatch(
+    files: NativePayloadFile[],
+    threads?: number,
+  ): RawPayloadBatchEntry[];
 };
 
 let addon: Addon | null | undefined;
@@ -550,6 +598,27 @@ export function extractFileFactsBatch(
     }));
 }
 
+function toNativeSignature(raw: RawSignature): NativeFileSignature {
+  return {
+    path: raw.path,
+    exports: raw.exports.map((exported) => ({
+      name: exported.name,
+      localId: exported.localId ?? null,
+      fallbackId: exported.fallbackId,
+    })),
+    defaultName: raw.defaultName ?? null,
+    imports: raw.imports.map((imported) => ({
+      localName: imported.localName,
+      source: imported.source,
+      importedName: imported.importedName ?? null,
+      type: imported.type as NativeSignatureImport["type"],
+    })),
+    stars: raw.stars,
+    importSources: raw.importSources,
+    dynamicSources: raw.dynamicSources,
+  };
+}
+
 /**
  * Extract the export/import signatures the workspace merge needs, in parallel.
  * Internally this is the same extraction pass; only the small signature
@@ -563,24 +632,37 @@ export function extractFileSignaturesBatch(
     .extractFileSignaturesBatch(files, threads)
     .map((entry) => ({
       index: entry.index,
-      signature: entry.signature
-        ? {
-            path: entry.signature.path,
-            exports: entry.signature.exports.map((exported) => ({
-              name: exported.name,
-              localId: exported.localId ?? null,
-              fallbackId: exported.fallbackId,
-            })),
-            defaultName: entry.signature.defaultName ?? null,
-            imports: entry.signature.imports.map((imported) => ({
-              localName: imported.localName,
-              source: imported.source,
-              importedName: imported.importedName ?? null,
-              type: imported.type as NativeSignatureImport["type"],
-            })),
-            stars: entry.signature.stars,
-          }
-        : null,
+      signature: entry.signature ? toNativeSignature(entry.signature) : null,
+      error: entry.error ?? null,
+    }));
+}
+
+/**
+ * Extract each file once and return the final persisted payloads (blob, rows,
+ * blocked vars) plus its signature. JS resolves imports before this call and
+ * afterwards only replays Babel's generator when a literal `__source` is
+ * present.
+ */
+export function extractFilePayloadsBatch(
+  files: NativePayloadFile[],
+  threads?: number,
+): NativePayloadBatchEntry[] {
+  return loadNative()
+    .extractFilePayloadsBatch(files, threads)
+    .map((entry) => ({
+      index: entry.index,
+      signature: entry.signature ? toNativeSignature(entry.signature) : null,
+      payload:
+        entry.blobJson != null &&
+        entry.rowsJson != null &&
+        entry.blockedVarsJson != null
+          ? {
+              blobJson: entry.blobJson,
+              rowsJson: entry.rowsJson,
+              blockedVarsJson: entry.blockedVarsJson,
+              hasLiteralSource: entry.hasLiteralSource ?? false,
+            }
+          : null,
       error: entry.error ?? null,
     }));
 }

@@ -392,13 +392,34 @@ export class SqliteDB extends BaseSqliteDB {
     const blockedVars = file.getBlockedVars();
     let fileData: ComponentFile | undefined;
     let skeletons: PersistedVarSkeletons | undefined;
+    let dataJson: string;
     if (data instanceof File) {
-      fileData = file.getData();
+      // A native payload carries the exact slim blob and the exact var tree;
+      // reading `rawData` avoids rebuilding `getData()` just to serialize it.
+      fileData =
+        file.persistBlobJson !== null
+          ? (file.getRawData() ?? file.getData())
+          : file.getData();
       skeletons = new PersistedVarSkeletons();
       collectVarSkeletons(fileData.var, skeletons);
       for (const scopeVars of Object.values(blockedVars)) {
         collectVarSkeletons(scopeVars, skeletons);
       }
+      if (file.persistBlobJson !== null) {
+        dataJson = file.persistBlobJson;
+      } else {
+        const {
+          relations: _relations,
+          import: _import,
+          tsTypes: _tsTypes,
+          starExports: _starExports,
+          defaultExport: _defaultExport,
+          ...blobData
+        } = fileData;
+        dataJson = JSON.stringify(blobData);
+      }
+    } else {
+      dataJson = JSON.stringify(data);
     }
 
     const batch: DBBatch = {
@@ -416,24 +437,9 @@ export class SqliteDB extends BaseSqliteDB {
 
     // Slim blob: `relations`, `import`, `tsTypes`, `starExports`, and
     // `defaultExport` have lossless row carriers (relations/entities and files
-    // columns). `var` and `blockScopes` stay in the blob because that is the
-    // fast warm path; their faithful row representation is the fallback used
-    // when a blob omits them. Pre-serialized plain objects keep the complete
-    // payload in the blob itself.
-    let dataJson: string;
-    if (fileData) {
-      const {
-        relations: _relations,
-        import: _import,
-        tsTypes: _tsTypes,
-        starExports: _starExports,
-        defaultExport: _defaultExport,
-        ...blobData
-      } = fileData;
-      dataJson = JSON.stringify(blobData);
-    } else {
-      dataJson = JSON.stringify(data);
-    }
+    // columns). The native path writes its slim blob verbatim; the JS path
+    // rebuilds it from `getData()`. `var` and `blockScopes` stay in the blob
+    // because that is the fast warm path.
     this.insertFileBlobStmt.run(file.path, dataJson);
 
     // Block-scoped variables are not part of getData()'s var tree (Scope

@@ -39,10 +39,13 @@ import type {
 import { resolvePath } from "./utils/path.ts";
 import {
   assertNativeReady,
-  buildFromFacts,
   nativeAnalyserEnabled,
 } from "./native/componentFile.ts";
-import { extractFileFactsBatch, nativeThreadCount } from "../scripts/native/index.ts";
+import {
+  extractFilePayloadsBatch,
+  nativeThreadCount,
+} from "../scripts/native/index.ts";
+import { buildFromPayload } from "./native/payload.ts";
 import {
   buildNativeWorkspace,
   type NativeWorkspace,
@@ -537,6 +540,8 @@ export class PackageMaster {
         (filePath, source) =>
           this.componentDB.isDependency(source, filePath),
         nativeThreadCount(this.threads),
+        (filePath, source) =>
+          this.componentDB.resolveDynamicImportTarget(source, filePath),
       );
     }
     return this.nativeWorkspace;
@@ -564,6 +569,12 @@ export class PackageMaster {
     let failed = 0;
     const inputs = filesToAnalyze.map((filePath) => {
       const existing = this.componentDB.getFile(filePath);
+      const packageIdForFile =
+        this.packageJson.getPackageIdForFile(
+          resolvePath(this.srcDir, filePath),
+        ) || undefined;
+      const finalPackageId =
+        this.sqlite && this.packageRow?.id ? this.packageRow.id : packageIdForFile;
       return {
         path: filePath,
         source: fs.readFileSync(resolvePath(this.srcDir, filePath), "utf-8"),
@@ -571,19 +582,25 @@ export class PackageMaster {
         workspaceExportsJson: workspace.exportsByFile.get(filePath)
           ? JSON.stringify(workspace.exportsByFile.get(filePath))
           : undefined,
+        importResolutionsJson: workspace.importResolutionsByFile.get(filePath)
+          ? JSON.stringify(workspace.importResolutionsByFile.get(filePath))
+          : undefined,
+        dynamicResolutionsJson: workspace.dynamicResolutionsByFile.get(filePath)
+          ? JSON.stringify(workspace.dynamicResolutionsByFile.get(filePath))
+          : undefined,
         hash: existing?.hash ?? "",
         fingerPrint: existing?.fingerPrint ?? "",
+        packageId: finalPackageId,
       };
     });
 
     const extractStart = performance.now();
-    const entries = extractFileFactsBatch(inputs, this.nativeThreads());
+    const entries = extractFilePayloadsBatch(inputs, this.nativeThreads());
     this.onPhase?.("nativeExtract", performance.now() - extractStart);
 
     const buildStart = performance.now();
     for (let index = 0; index < filesToAnalyze.length; index++) {
       const filePath = filesToAnalyze[index]!;
-      const input = inputs[index]!;
       this.componentDB.clearStack();
       this.markFileStatus(filePath, "running");
       const entry = entries[index];
@@ -597,34 +614,20 @@ export class PackageMaster {
         this.markFileStatus(filePath, "failed_extract");
         continue;
       }
-      if (entry.error !== null || !entry.facts) {
+      if (entry.error !== null || !entry.payload) {
         failed++;
         this.recordFileError(
           filePath,
           "extract",
-          entry.error ?? "native extraction returned no facts",
+          entry.error ?? "native extraction returned no payload",
           { parser: "oxc" },
         );
         this.markFileStatus(filePath, "failed_extract");
         continue;
       }
       try {
-        const built = buildFromFacts(entry.facts, {
-          source: input.source,
-          filePath,
-          hash: input.hash,
-          fingerPrint: input.fingerPrint,
-          packageId:
-            this.packageJson.getPackageIdForFile(
-              resolvePath(this.srcDir, filePath),
-            ) || undefined,
-          resolveImport: (source) =>
-            this.componentDB.getImportFileName(source, filePath),
-          resolveDynamicImport: (source) =>
-            this.componentDB.resolveDynamicImportTarget(source, filePath),
-        });
-        this.componentDB.replaceFile(filePath, built.fileData);
-        this.componentDB.loadBlockedVars(filePath, built.blockedVars);
+        const built = buildFromPayload(entry.payload, { filePath });
+        this.componentDB.replaceFile(filePath, built.file);
         this.componentDB.resolveLoadedTsTypes(filePath);
         const file = this.componentDB.getFile(filePath);
         if (file) {

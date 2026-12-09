@@ -1870,10 +1870,10 @@ impl<'a> Sim<'a> {
             id = self.arena.name_maps[scope].get(*part).cloned();
             if position + 1 < parts.len() {
                 let node = &self.arena.candidates[candidate];
-                let is_container = matches!(
-                    node.kind,
-                    "component" | "hook" | "class" | "normal" | "memo" | "callback"
-                ) && node.type_ == "function";
+                // `File.getVariableID` descends into base functions and
+                // classes; class components serialize as `type: "class"`
+                // (even though `kind` is `component`).
+                let is_container = matches!(node.type_, "function" | "class");
                 if !is_container {
                     return id;
                 }
