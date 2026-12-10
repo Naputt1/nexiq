@@ -2626,7 +2626,10 @@ export class FileDB {
   public resolveComPropsTsTypeID(id: string, fileName: string): boolean {
     const file = this.get(fileName);
 
-    const com = file.var.get(id);
+    // Components declared inside another function (a helper or a test
+    // callback) live in that function's scope, not at the module level, so the
+    // id has to be looked up through the nested scopes as well.
+    const com = file.var.get(id, true);
     if (com == null) return false;
 
     if (!isComponentVariable(com)) return true;

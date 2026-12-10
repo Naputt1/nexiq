@@ -43,8 +43,12 @@ export default function FunctionDeclaration(
       },
     };
 
-    if (nodePath.parentPath.scope.block.type === "Program") {
-      if (scanReact && returnJSX(nodePath.node)) {
+    const isProgramScope = nodePath.parentPath.scope.block.type === "Program";
+
+    // A function declaration that returns JSX is a component wherever it is
+    // declared: a nested helper component owns its own hooks instead of
+    // attributing them to the enclosing component.
+    if (scanReact && returnJSX(nodePath.node)) {
         const { props, propName } = getProps(nodePath, undefined, componentId);
         componentDB.addFunctionComponent(fileName, {
           name: pattern,
@@ -70,7 +74,7 @@ export default function FunctionDeclaration(
         return;
       }
 
-      if (isHook(name)) {
+      if (isProgramScope && isHook(name)) {
         const { props, propName } = getProps(nodePath, undefined, componentId);
         componentDB.addHook(fileName, {
           name: pattern,
@@ -93,33 +97,18 @@ export default function FunctionDeclaration(
         return;
       }
 
-      componentDB.addVariable(fileName, {
-        name: pattern,
-        dependencies: {},
-        type: "function",
-        loc,
-        scope,
-        async: nodePath.node.async,
-        children: {},
-        var: {},
-      } as Omit<
-        ComponentFileVarNormalFunction,
-        "kind" | "file" | "id" | "var" | "components" | "hash"
-      >);
-    } else {
-      componentDB.addVariable(fileName, {
-        name: pattern,
-        dependencies: {},
-        type: "function",
-        loc,
-        scope,
-        async: nodePath.node.async,
-        children: {},
-        var: {},
-      } as Omit<
-        ComponentFileVarNormalFunction,
-        "kind" | "file" | "id" | "var" | "components" | "hash"
-      >);
-    }
+    componentDB.addVariable(fileName, {
+      name: pattern,
+      dependencies: {},
+      type: "function",
+      loc,
+      scope,
+      async: nodePath.node.async,
+      children: {},
+      var: {},
+    } as Omit<
+      ComponentFileVarNormalFunction,
+      "kind" | "file" | "id" | "var" | "components" | "hash"
+    >);
   };
 }

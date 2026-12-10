@@ -580,6 +580,12 @@ export class ComponentDB {
 
     const id = this.files.addCallHook(fileName, loc, callHook);
 
+    // The file-level lookup resolves the loc to the deepest function, which can
+    // be a plain helper (not a component) while the loc walk above reached the
+    // enclosing component. No hook variable was recorded in that case, so there
+    // is nothing to resolve.
+    if (id === "no-parent") return id;
+
     const hookName = callHook.call.name;
     const comImport = this.files.getImport(fileName, hookName);
 

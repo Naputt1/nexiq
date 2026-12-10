@@ -1583,7 +1583,8 @@ describe("analyser orchestration", () => {
     expect(
       graph.resolve.filter(
         (task) =>
-          task.type === "comResolveCallHook" &&
+          (task.type === "comResolveCallHook" ||
+            task.type === "comPropsTsType") &&
           task.fileName === "/src/App.tsx",
       ),
     ).toEqual([]);
@@ -1658,7 +1659,8 @@ describe("analyser orchestration", () => {
     expect(
       graph.resolve.filter(
         (task) =>
-          task.type === "comResolveCallHook" &&
+          (task.type === "comResolveCallHook" ||
+            task.type === "comPropsTsType") &&
           task.fileName === "/src/App.tsx",
       ),
     ).toEqual([]);
@@ -1705,7 +1707,8 @@ describe("analyser orchestration", () => {
     expect(
       graph.resolve.filter(
         (task) =>
-          task.type === "comResolveCallHook" &&
+          (task.type === "comResolveCallHook" ||
+            task.type === "comPropsTsType") &&
           task.fileName === "/src/App.tsx",
       ),
     ).toEqual([]);
@@ -1723,7 +1726,94 @@ describe("analyser orchestration", () => {
     expect(
       appDb?.db
         .prepare(
-          "SELECT relation_kind FROM resolve_errors WHERE relation_kind = 'comResolveCallHook'",
+          "SELECT relation_kind FROM resolve_errors WHERE relation_kind IN ('comResolveCallHook', 'comPropsTsType')",
+        )
+        .all(),
+    ).toEqual([]);
+    appDb?.close();
+  });
+
+  it("attributes hooks in nested function components to that component", async () => {
+    const rootDir = createTempDir("hook-nested-root");
+    const appDir = path.join(rootDir, "packages", "app");
+    fs.mkdirSync(path.join(appDir, "src"), { recursive: true });
+    writeJson(path.join(rootDir, "package.json"), {
+      name: "hook-nested-root",
+      private: true,
+      workspaces: ["packages/*"],
+    });
+    writeJson(path.join(appDir, "package.json"), {
+      name: "@hooks/nested",
+      version: "1.0.0",
+    });
+    fs.writeFileSync(
+      path.join(appDir, "src", "App.tsx"),
+      `import React from "react";
+
+export function Base() {
+  function Inner() {
+    const value = useCounter();
+    return <div>{value}</div>;
+  }
+  return <Inner />;
+}
+
+function withDom(fn: () => void) {
+  fn();
+}
+
+withDom(() => {
+  const Host: React.FC<{ needed: boolean }> = ({ needed }) => {
+    return needed ? <div /> : null;
+  };
+  function Probe() {
+    useCounter();
+    return null;
+  }
+  void Host;
+  void Probe;
+});
+
+function useCounter() {
+  return 1;
+}
+`,
+    );
+
+    const packageDbDir = path.join(rootDir, ".cache", "packages");
+    const graph = await analyzeProject(rootDir, {
+      monorepo: true,
+      persist: true,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+      graphOutput: "memory",
+      packageDbDir,
+      centralSqlitePath: path.join(rootDir, ".cache", "workspace.sqlite"),
+    });
+
+    expect(
+      graph.resolve.filter(
+        (task) =>
+          (task.type === "comResolveCallHook" ||
+            task.type === "comPropsTsType") &&
+          task.fileName === "/src/App.tsx",
+      ),
+    ).toEqual([]);
+
+    const appDb = fs
+      .readdirSync(packageDbDir)
+      .filter((file) => file.endsWith(".sqlite"))
+      .map((file) => new SqliteDB(path.join(packageDbDir, file)))
+      .find((db) =>
+        (
+          db.db.prepare("SELECT path FROM files").all() as { path: string }[]
+        ).some((row) => row.path === "/src/App.tsx"),
+      );
+    expect(appDb).toBeDefined();
+    expect(
+      appDb?.db
+        .prepare(
+          "SELECT relation_kind FROM resolve_errors WHERE relation_kind IN ('comResolveCallHook', 'comPropsTsType')",
         )
         .all(),
     ).toEqual([]);
