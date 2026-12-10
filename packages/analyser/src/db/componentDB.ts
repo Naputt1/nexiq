@@ -571,6 +571,7 @@ export class ComponentDB {
     loc: VariableLoc,
     fileName: string,
     callHook: Parameters<ReactFunctionVariable["addCallHook"]>[0],
+    isReact = false,
   ) {
     const component = this.files.getReactFunctionFromLoc(fileName, loc);
 
@@ -582,7 +583,10 @@ export class ComponentDB {
     const hookName = callHook.call.name;
     const comImport = this.files.getImport(fileName, hookName);
 
-    if (comImport?.source !== "react") {
+    // A React builtin called as a member expression (`React.useId()`) has no
+    // per-name import entry; the visitor already knows it is React, so there is
+    // nothing in the workspace to resolve.
+    if (!isReact && comImport?.source !== "react") {
       if (
         comImport &&
         this.isWorkspaceDependencyImport(comImport.source, fileName)
