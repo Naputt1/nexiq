@@ -806,7 +806,8 @@ export default function VariableDeclarator(
           t.isIdentifier(property.value) &&
           property.value.name === body.name
         ) {
-          return t.isIdentifier(property.key) ? property.key.name : null;
+          if (!t.isIdentifier(property.key)) return null;
+          return property.key.name === "default" ? null : property.key.name;
         }
       }
     }
@@ -831,12 +832,18 @@ export default function VariableDeclarator(
       fnNode =
         declarator && t.isVariableDeclarator(declarator)
           ? (declarator.init ?? undefined)
-          : undefined;
+          : declarator && t.isFunctionDeclaration(declarator)
+            ? declarator
+            : undefined;
     }
 
     if (
       !fnNode ||
-      !(t.isArrowFunctionExpression(fnNode) || t.isFunctionExpression(fnNode))
+      !(
+        t.isArrowFunctionExpression(fnNode) ||
+        t.isFunctionExpression(fnNode) ||
+        t.isFunctionDeclaration(fnNode)
+      )
     ) {
       return undefined;
     }

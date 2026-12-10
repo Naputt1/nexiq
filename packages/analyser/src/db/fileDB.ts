@@ -841,6 +841,16 @@ export class File {
   ): DataEdge[] {
     const edges: DataEdge[] = [];
 
+    // A component loaded through `import()` is rendered through the hook
+    // value, so point that render edge at the component itself.
+    const renderSourceId = (id: string): string => {
+      const source = this.var.get(id, true);
+      if (source && isCallHookVariable(source) && source.call.componentId) {
+        return source.call.componentId;
+      }
+      return id;
+    };
+
     const resolveRenders = (
       children: Record<string, ComponentInfoRender>,
       toId: string,
@@ -848,7 +858,7 @@ export class File {
       for (const render of Object.values(children || {})) {
         if (!render) continue;
         edges.push({
-          from: render.srcId ?? render.id,
+          from: renderSourceId(render.srcId ?? render.id),
           to: toId,
           label: "render",
           line: render.loc.line,
@@ -884,15 +894,6 @@ export class File {
             from: hookCall.id,
             to: hookCall.call.id,
             label: "hook",
-          });
-        }
-        if (hookCall.call.componentId) {
-          edges.push({
-            from: hookCall.call.componentId,
-            to: variable.id,
-            label: "render",
-            line: v.loc.line,
-            column: v.loc.column,
           });
         }
       }
@@ -939,6 +940,16 @@ export class File {
   ): DataEdge[] {
     const edges: DataEdge[] = [];
 
+    // A component loaded through `import()` is rendered through the hook
+    // value, so point that render edge at the component itself.
+    const renderSourceId = (id: string): string => {
+      const source = this.var.get(id, true);
+      if (source && isCallHookVariable(source) && source.call.componentId) {
+        return source.call.componentId;
+      }
+      return id;
+    };
+
     const resolveRenders = (
       children: Record<string, ComponentInfoRender>,
       toId: string,
@@ -950,7 +961,7 @@ export class File {
           render.tag === "Fragment";
         if (!isTag) {
           edges.push({
-            from: render.srcId ?? render.id,
+            from: renderSourceId(render.srcId ?? render.id),
             to: toId,
             label: "render",
             line: render.loc.line,
@@ -984,15 +995,6 @@ export class File {
             from: v.id,
             to: v.call.id,
             label: "hook",
-          });
-        }
-        if (v.call.componentId) {
-          edges.push({
-            from: v.call.componentId,
-            to: variable.id,
-            label: "render",
-            line: v.loc.line,
-            column: v.loc.column,
           });
         }
       }

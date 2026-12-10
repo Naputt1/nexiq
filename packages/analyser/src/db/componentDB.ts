@@ -1637,31 +1637,65 @@ export class ComponentDB {
    * loop.
    */
   private resolveDynamicComponents() {
+    // `resolveExports` rewrites a re-exported id to the declaring file's id,
+    // so the loaded component is not necessarily in the imported file (a
+    // barrel re-export). Index every variable once, then resolve against it.
+    const ownerPathByVarId = new Map<string, string>();
     for (const file of this.files.getFiles()) {
-      this.resolveDynamicComponentVars(file.var.values());
+      this.indexDynamicComponentVars(
+        file.path,
+        file.var.values(),
+        ownerPathByVarId,
+      );
+    }
+    for (const file of this.files.getFiles()) {
+      this.resolveDynamicComponentVars(file.var.values(), ownerPathByVarId);
     }
   }
 
-  private resolveDynamicComponentVars(vars: Iterable<Variable>) {
+  private indexDynamicComponentVars(
+    filePath: string,
+    vars: Iterable<Variable>,
+    owners: Map<string, string>,
+  ) {
+    for (const v of vars) {
+      owners.set(v.id, filePath);
+      if (isBaseFunctionVariable(v)) {
+        this.indexDynamicComponentVars(filePath, v.var.values(), owners);
+      }
+    }
+  }
+
+  private resolveDynamicComponentVars(
+    vars: Iterable<Variable>,
+    owners: Map<string, string>,
+  ) {
     for (const v of vars) {
       if (isCallHookVariable(v)) {
+        // Recompute on every run: the persisted id goes stale when the loaded
+        // export is renamed, moved or removed while the host file is cached.
+        v.call.componentId = undefined;
         const spec = v.call.dynamicComponent;
-        if (spec && !v.call.componentId && this.files.has(spec.filePath)) {
+        if (spec && this.files.has(spec.filePath)) {
           const target = this.files.get(spec.filePath);
           const exportName = spec.exportName ?? target.defaultExport;
           const exported = exportName ? target.export[exportName] : undefined;
+          const resolvedId = exported?.id;
+          const ownerPath =
+            resolvedId != null ? owners.get(resolvedId) : undefined;
+          const ownerFile = ownerPath ? this.files.get(ownerPath) : undefined;
           const targetVar =
-            exported?.id != null
-              ? target.var.get(exported.id, true)
+            ownerFile && resolvedId != null
+              ? ownerFile.var.get(resolvedId, true)
               : undefined;
-          if (exported?.id && targetVar && isComponentVariable(targetVar)) {
-            v.call.componentId = exported.id;
+          if (resolvedId && targetVar && isComponentVariable(targetVar)) {
+            v.call.componentId = resolvedId;
           }
         }
       }
 
       if (isBaseFunctionVariable(v)) {
-        this.resolveDynamicComponentVars(v.var.values());
+        this.resolveDynamicComponentVars(v.var.values(), owners);
       }
     }
   }
