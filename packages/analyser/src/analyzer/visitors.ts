@@ -48,6 +48,31 @@ export function buildVisitors(
   // they are provably false for every function when neither is present.
   const scanReact = kind.hasJSX || kind.hasJSXLike;
 
+  // Index tier (prototype, NEXIQ_LAZY_INDEX=1): imports, exports, top-level
+  // declarations and TS types only. No JSX, render, usage or block-scope
+  // work, and no usage flush.
+  if (process.env.NEXIQ_LAZY_INDEX === "1") {
+    return mergeVisitors({
+      ImportDeclaration: ImportDeclaration(componentDB, fileName),
+      ExportNamedDeclaration: ExportNamedDeclaration(componentDB, fileName, false),
+      ExportAllDeclaration: ExportAllDeclaration(componentDB, fileName),
+      ExportDefaultDeclaration: ExportDefaultDeclaration(componentDB, fileName, false),
+      FunctionDeclaration: FunctionDeclaration(componentDB, fileName, false),
+      ClassDeclaration: ClassDeclaration(componentDB, fileName, false),
+      ClassExpression: ClassDeclaration(componentDB, fileName, false),
+      VariableDeclarator: VariableDeclarator(componentDB, fileName, false),
+      TSTypeAliasDeclaration: TSTypeAliasDeclaration(componentDB, fileName),
+      TSInterfaceDeclaration: TSInterfaceDeclaration(componentDB, fileName),
+      TSEnumDeclaration: TSEnumDeclaration(componentDB, fileName),
+      TSDeclareFunction: TSDeclareFunction(componentDB, fileName),
+      TSModuleDeclaration: TSModuleDeclaration(componentDB, fileName),
+      TSImportEqualsDeclaration: TSImportEqualsDeclaration(componentDB, fileName),
+      TSExportAssignment: TSExportAssignment(componentDB, fileName),
+      TSNamespaceExportDeclaration: TSNamespaceExportDeclaration(componentDB, fileName),
+      TSDeclareMethod: TSDeclareMethod(componentDB, fileName),
+    });
+  }
+
   return mergeVisitors(
     {
       ImportDeclaration: ImportDeclaration(componentDB, fileName),
