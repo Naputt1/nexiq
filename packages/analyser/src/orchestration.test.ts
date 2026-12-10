@@ -1346,4 +1346,64 @@ describe("analyser orchestration", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("does not queue resolve tasks for React hooks called as member expressions", async () => {
+    const rootDir = createTempDir("nexiq-react-member-hook-");
+    const centralDbPath = path.join(rootDir, ".nexiq", "workspace.sqlite");
+
+    writeJson(path.join(rootDir, "package.json"), {
+      name: "workspace-root",
+      version: "1.0.0",
+      private: true,
+    });
+    fs.writeFileSync(
+      path.join(rootDir, "pnpm-workspace.yaml"),
+      "packages:\n  - packages/*\n",
+    );
+    writeJson(path.join(rootDir, "packages", "app", "package.json"), {
+      name: "@workspace/app",
+      version: "1.0.0",
+    });
+    fs.mkdirSync(path.join(rootDir, "packages", "app", "src"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(rootDir, "packages", "app", "src", "App.tsx"),
+      [
+        "import React from 'react';",
+        "function subscribe() { return () => {}; }",
+        "function getSnapshot() { return 1; }",
+        "export const App = () => {",
+        "  const id = React.useId();",
+        "  const value = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);",
+        "  return <div id={id}>{String(value)}</div>;",
+        "};",
+      ].join("\n"),
+    );
+
+    const graph = await analyzeProject(rootDir, {
+      monorepo: true,
+      centralSqlitePath: centralDbPath,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+    });
+
+    expect(
+      graph.resolve.filter((task) => task.type === "comResolveCallHook"),
+    ).toEqual([]);
+
+    const packageDbDir = path.join(rootDir, ".nexiq", "packages");
+    const packageDbPath = fs
+      .readdirSync(packageDbDir)
+      .map((name) => path.join(packageDbDir, name))
+      .find((name) => name.includes("packages_app"));
+    const packageDb = new Database(packageDbPath!, { readonly: true });
+    const resolveErrors = packageDb
+      .prepare(
+        "SELECT * FROM resolve_errors WHERE relation_kind = 'comResolveCallHook'",
+      )
+      .all() as unknown[];
+    packageDb.close();
+    expect(resolveErrors).toHaveLength(0);
+  });
 });
