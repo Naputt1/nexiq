@@ -1480,4 +1480,60 @@ describe("analyser orchestration", () => {
     packageDb.close();
     expect(resolveErrors).toHaveLength(0);
   });
+
+  it("keeps props typed with external references resolvable", async () => {
+    const rootDir = createTempDir("nexiq-external-props-type-");
+    const centralDbPath = path.join(rootDir, ".nexiq", "workspace.sqlite");
+
+    writeJson(path.join(rootDir, "package.json"), {
+      name: "workspace-root",
+      version: "1.0.0",
+      private: true,
+    });
+    fs.writeFileSync(
+      path.join(rootDir, "pnpm-workspace.yaml"),
+      "packages:\n  - packages/*\n",
+    );
+    writeJson(path.join(rootDir, "packages", "app", "package.json"), {
+      name: "@workspace/app",
+      version: "1.0.0",
+    });
+    fs.mkdirSync(path.join(rootDir, "packages", "app", "src"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(rootDir, "packages", "app", "src", "App.tsx"),
+      [
+        "import React from 'react';",
+        "export const App: React.FC<{ children: React.ReactNode }> = ({ children }) => (",
+        "  <div>{children}</div>",
+        ");",
+      ].join("\n"),
+    );
+
+    const graph = await analyzeProject(rootDir, {
+      monorepo: true,
+      centralSqlitePath: centralDbPath,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+    });
+
+    expect(
+      graph.resolve.filter((task) => task.type === "comPropsTsType"),
+    ).toEqual([]);
+
+    const packageDbDir = path.join(rootDir, ".nexiq", "packages");
+    const packageDbPath = fs
+      .readdirSync(packageDbDir)
+      .map((name) => path.join(packageDbDir, name))
+      .find((name) => name.includes("packages_app"));
+    const packageDb = new Database(packageDbPath!, { readonly: true });
+    const resolveErrors = packageDb
+      .prepare(
+        "SELECT * FROM resolve_errors WHERE relation_kind = 'comPropsTsType'",
+      )
+      .all() as unknown[];
+    packageDb.close();
+    expect(resolveErrors).toHaveLength(0);
+  });
 });
