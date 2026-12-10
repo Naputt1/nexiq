@@ -2317,7 +2317,11 @@ export class FileDB {
       this.applyTypeResolution(typeData, resolution, {
         ...resolutionOptions,
       });
-    } else if (!this.isExternalTypeRef(typeData, file)) {
+    } else if (this.isExternalTypeRef(typeData, file)) {
+      // External types keep their generic arguments untouched: resolving them
+      // would rewrite local aliases (e.g. `Parameters<func>`) into ids.
+      return true;
+    } else {
       return false;
     }
 
@@ -2342,7 +2346,7 @@ export class FileDB {
     if (!rootName) return false;
 
     const importData = file.import.get(rootName);
-    if (!importData) return false;
+    if (!importData) return true;
 
     return (
       !importData.source.startsWith(".") &&

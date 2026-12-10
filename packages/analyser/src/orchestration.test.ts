@@ -1505,8 +1505,8 @@ describe("analyser orchestration", () => {
       path.join(rootDir, "packages", "app", "src", "App.tsx"),
       [
         "import React from 'react';",
-        "export const App: React.FC<{ children: React.ReactNode }> = ({ children }) => (",
-        "  <div>{children}</div>",
+        "export const App: React.FC<{ children: React.ReactNode; load: () => Promise<string> }> = ({ children, load }) => (",
+        "  <div onClick={() => { void load(); }}>{children}</div>",
         ");",
       ].join("\n"),
     );
