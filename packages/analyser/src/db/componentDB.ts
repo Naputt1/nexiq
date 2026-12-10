@@ -752,6 +752,19 @@ export class ComponentDB {
   }
 
   private isWorkspaceDependencyImport(source: string, fileName: string) {
+    // `ImportDeclaration` stores the resolved target, so an import of another
+    // workspace package arrives as a relative path (`../sdk/src/index.ts`)
+    // instead of its package name. Such a path leaves this package and can
+    // only be resolved during the workspace merge.
+    if (source.startsWith(".")) {
+      const packageDir = path.resolve(this.dir);
+      const resolvedSource = path.resolve(packageDir, source);
+      return (
+        resolvedSource !== packageDir &&
+        !resolvedSource.startsWith(`${packageDir}${path.sep}`)
+      );
+    }
+
     const rawPackageName =
       typeof this.packageJson.rawData.name === "string"
         ? this.packageJson.rawData.name
