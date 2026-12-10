@@ -640,6 +640,40 @@ export class File {
     if (visited.has(this.path)) return undefined;
     visited.add(this.path);
 
+    const targetName =
+      varImport.type === "default"
+        ? (this.defaultExport ?? "default")
+        : varImport.importedName;
+
+    // A named re-export (`export { useX } from "./store"`) has an export entry
+    // but no variable of its own, so its `id` is only a deterministic
+    // placeholder. Follow the recorded re-export edge to the file that
+    // declares the name before falling back to the local entry. Each branch
+    // gets its own `visited` copy so one failed branch cannot hide a later one.
+    for (const relation of this.relations) {
+      if (relation.kind !== "re-export") continue;
+      const data = relation.data_json as
+        | { name?: unknown; importedName?: unknown; source?: unknown }
+        | undefined;
+      if (data?.name !== targetName) continue;
+      if (typeof data.source !== "string" || !db.has(data.source)) continue;
+      const importedName =
+        typeof data.importedName === "string"
+          ? data.importedName
+          : varImport.importedName;
+      const id = db.get(data.source).getExport(
+        {
+          ...varImport,
+          importedName,
+          source: data.source,
+          type: importedName === "default" ? "default" : "named",
+        },
+        db,
+        new Set(visited),
+      );
+      if (id) return id;
+    }
+
     if (varImport.type === "default") {
       if (this.defaultExport != null) {
         return this.export[this.defaultExport]?.id;
@@ -656,7 +690,7 @@ export class File {
     for (const source of this.starExports || []) {
       if (db.has(source)) {
         const file = db.get(source);
-        const id = file.getExport(varImport, db, visited);
+        const id = file.getExport(varImport, db, new Set(visited));
         if (id) return id;
       }
     }
@@ -1767,7 +1801,11 @@ export class FileDB {
   }
 
   public getImport(fileName: string, localName: string) {
-    const file = this.get(fileName);
+    // Resolve tasks can name a file that this package does not own (nested
+    // workspace packages keep their files out of the parent DB). A missing file
+    // means "no import recorded here" and must not abort the whole analysis.
+    const file = this.files.get(fileName);
+    if (!file) return undefined;
     return file.import.get(localName);
   }
 
