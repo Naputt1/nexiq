@@ -1397,7 +1397,36 @@ export class ComponentDB {
       }
     }
 
-    return edges;
+    // A component loaded through `import()` renders through the hook value, so
+    // the hook-variable edge and the loaded-component edge target the same
+    // component. Keep one: drop the hook edge only when the component edge
+    // exists, so no information is lost.
+    const variablesById = new Map<string, Variable>();
+    const indexScope = (scope: { values(): Iterable<Variable> }) => {
+      for (const v of scope.values()) {
+        variablesById.set(v.id, v);
+        if (isBaseFunctionVariable(v)) indexScope(v.var);
+      }
+    };
+    for (const file of this.files.getFiles()) {
+      indexScope(file.var);
+    }
+    const renderTargets = new Set(
+      edges
+        .filter((edge) => edge.label === "render")
+        .map((edge) => `${edge.from}@${edge.to}`),
+    );
+
+    return edges.filter((edge) => {
+      if (edge.label !== "render") return true;
+      const source = variablesById.get(edge.from);
+      if (!source || !isCallHookVariable(source)) return true;
+      const componentId = source.call.componentId;
+      return (
+        componentId == null ||
+        !renderTargets.has(`${componentId}@${edge.to}`)
+      );
+    });
   }
 
   public getData(): JsonData {

@@ -1937,6 +1937,13 @@ export function ClosureHost() {
     // edge list keeps the package-local ids, so compare the bare ids.
     const bareId = (id: string) => id.slice(id.lastIndexOf(":") + 1);
     const renderEdges = graph.edges.filter((edge) => edge.label === "render");
+    // The hook variable must not duplicate the loaded-component edge.
+    expect(
+      renderEdges.some(
+        (edge) =>
+          edge.from.includes(":callhook:") && edge.to === bareId(host!.id),
+      ),
+    ).toBe(false);
     expect(renderEdges).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
