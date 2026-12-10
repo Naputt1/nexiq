@@ -43,6 +43,120 @@ function collectVarSkeletons(
 }
 
 /**
+ * A JSX variable's root `render` is the same object `File.addRender` stores in
+ * the owning component variable's `children` map. Serializing both writes the
+ * whole render tree twice, so the slim blob stores `{ __renderRef: render.id }`
+ * in place of the second copy; the children copy rebuilds it on read. Only
+ * aliased renders are replaced, so a JSX variable whose tree has no serialized
+ * children copy keeps its `render` verbatim.
+ */
+const RENDER_REF_KEY = "__renderRef";
+
+interface RenderRefMarker {
+  [RENDER_REF_KEY]: string;
+}
+
+function isRenderRefMarker(value: unknown): value is RenderRefMarker {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    Object.keys(record).length === 1 &&
+    typeof record[RENDER_REF_KEY] === "string"
+  );
+}
+
+function collectChildRenders(
+  vars: Record<string, ComponentFileVar>,
+  out: Set<ComponentInfoRender>,
+): void {
+  for (const v of Object.values(vars)) {
+    const children = (
+      v as { children?: Record<string, ComponentInfoRender> }
+    ).children;
+    if (children) {
+      for (const render of Object.values(children)) out.add(render);
+    }
+    const nested = (v as { var?: Record<string, ComponentFileVar> }).var;
+    if (nested) collectChildRenders(nested, out);
+  }
+}
+
+function collectAliasedRenders(
+  vars: Record<string, ComponentFileVar>,
+): Set<ComponentInfoRender> {
+  const childRenders = new Set<ComponentInfoRender>();
+  collectChildRenders(vars, childRenders);
+  const aliased = new Set<ComponentInfoRender>();
+  if (childRenders.size === 0) return aliased;
+  const walk = (tree: Record<string, ComponentFileVar>): void => {
+    for (const v of Object.values(tree)) {
+      const node = v as {
+        render?: ComponentInfoRender | null;
+        var?: Record<string, ComponentFileVar>;
+      };
+      if (node.render && childRenders.has(node.render)) {
+        aliased.add(node.render);
+      }
+      if (node.var) walk(node.var);
+    }
+  };
+  walk(vars);
+  return aliased;
+}
+
+function renderRefReplacer(
+  aliased: Set<ComponentInfoRender>,
+): (key: string, value: unknown) => unknown {
+  return (key: string, value: unknown): unknown => {
+    if (key !== "render" || typeof value !== "object" || value === null) {
+      return value;
+    }
+    if (!aliased.has(value as ComponentInfoRender)) return value;
+    return { [RENDER_REF_KEY]: (value as ComponentInfoRender).id };
+  };
+}
+
+/**
+ * Replace render reference markers, using the children copies that stayed in
+ * the blob. Assignment keeps the `render` key at its serialized position, so
+ * the restored object stays in getData()'s key order without rebuilding it.
+ */
+function restoreAliasedRenders(
+  vars: Record<string, ComponentFileVar> | undefined,
+  filePath: string,
+): void {
+  if (!vars) return;
+  let index: Map<string, ComponentInfoRender> | undefined;
+  const walk = (tree: Record<string, ComponentFileVar>): void => {
+    for (const v of Object.values(tree)) {
+      const node = v as {
+        render?: unknown;
+        var?: Record<string, ComponentFileVar>;
+      };
+      if (isRenderRefMarker(node.render)) {
+        if (!index) {
+          const renders = new Set<ComponentInfoRender>();
+          collectChildRenders(vars, renders);
+          index = new Map<string, ComponentInfoRender>();
+          for (const render of renders) {
+            if (!index.has(render.id)) index.set(render.id, render);
+          }
+        }
+        const render = index.get(node.render[RENDER_REF_KEY]);
+        if (!render) {
+          throw new Error(
+            `render reference ${node.render[RENDER_REF_KEY]} has no children copy in ${filePath}`,
+          );
+        }
+        node.render = render;
+      }
+      if (node.var) walk(node.var);
+    }
+  };
+  walk(vars);
+}
+
+/**
  * Number of most-recent analysis runs retained in the package DBs. Run-scoped
  * rows from older runs (file_run_status, file_analysis_errors, resolve_errors)
  * are pruned when a new run begins so caches do not grow on every analysis.
@@ -419,8 +533,10 @@ export class SqliteDB extends BaseSqliteDB {
     // `defaultExport` have lossless row carriers (relations/entities and files
     // columns). `var` and `blockScopes` stay in the blob because that is the
     // fast warm path; their faithful row representation is the fallback used
-    // when a blob omits them. Pre-serialized plain objects keep the complete
-    // payload in the blob itself.
+    // when a blob omits them. A JSX variable's root render is also replaced by
+    // a reference when the owning variable's `children` map already stores the
+    // same tree (see `collectAliasedRenders`). Pre-serialized plain objects
+    // keep the complete payload in the blob itself.
     let dataJson: string;
     if (fileData) {
       const {
@@ -431,7 +547,11 @@ export class SqliteDB extends BaseSqliteDB {
         defaultExport: _defaultExport,
         ...blobData
       } = fileData;
-      dataJson = JSON.stringify(blobData);
+      const aliasedRenders = collectAliasedRenders(blobData.var);
+      dataJson = JSON.stringify(
+        blobData,
+        aliasedRenders.size > 0 ? renderRefReplacer(aliasedRenders) : undefined,
+      );
     } else {
       dataJson = JSON.stringify(data);
     }
@@ -465,8 +585,9 @@ export class SqliteDB extends BaseSqliteDB {
     // every from_id-prefix lookup. v15 slims persisted bytes: entity skeletons
     // no longer repeat row columns, usage occurrences no longer repeat
     // file/line/column, and scope-derived parent-child rows are no longer
-    // written. Package DBs are rebuildable caches: an older DB is dropped and
-    // the package is re-analyzed once.
+    // written. v17 replaces a JSX variable's duplicated root render in the file
+    // blob with a reference to its children copy. Package DBs are rebuildable
+    // caches: an older DB is dropped and the package is re-analyzed once.
     const targetVersion = ANALYSIS_SCHEMA_VERSION;
 
     if (currentVersion < targetVersion) {
@@ -1642,6 +1763,11 @@ export class SqliteDB extends BaseSqliteDB {
         return memo.value;
       }
       const cached = JSON.parse(blob.data_json) as ComponentFile;
+      // Pre-v17 blobs (and blobs whose renders had no children copy) carry no
+      // marker, so the search skips the tree walk entirely.
+      if (blob.data_json.includes(RENDER_REF_KEY)) {
+        restoreAliasedRenders(cached.var, filePath);
+      }
       const backfillRelations = cached.relations === undefined;
       const backfillImport = cached.import === undefined;
       const backfillTsTypes = cached.tsTypes === undefined;
