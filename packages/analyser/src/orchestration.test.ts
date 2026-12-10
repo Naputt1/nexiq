@@ -1346,4 +1346,78 @@ describe("analyser orchestration", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("keeps a nested workspace package's files out of its parent package", async () => {
+    const projectDir = createTempDir("nexiq-nested-packages-");
+    const packageDbDir = path.join(projectDir, "packages-db");
+
+    writeJson(path.join(projectDir, "package.json"), {
+      name: "nested-root",
+      version: "1.0.0",
+      workspaces: ["packages/*", "packages/*/examples/*"],
+    });
+    writeJson(path.join(projectDir, "packages", "app", "package.json"), {
+      name: "@nested/app",
+      version: "1.0.0",
+    });
+    writeJson(
+      path.join(projectDir, "packages", "app", "examples", "demo", "package.json"),
+      { name: "@nested/demo", version: "1.0.0" },
+    );
+    fs.mkdirSync(path.join(projectDir, "packages", "app", "src"), {
+      recursive: true,
+    });
+    fs.mkdirSync(
+      path.join(projectDir, "packages", "app", "examples", "demo", "src"),
+      { recursive: true },
+    );
+    fs.writeFileSync(
+      path.join(projectDir, "packages", "app", "src", "App.tsx"),
+      "export const App = () => <div>app</div>;",
+    );
+    fs.writeFileSync(
+      path.join(
+        projectDir,
+        "packages",
+        "app",
+        "examples",
+        "demo",
+        "src",
+        "Demo.tsx",
+      ),
+      "export const Demo = () => <div>demo</div>;",
+    );
+
+    await analyzeProject(projectDir, {
+      packageDbDir,
+      centralSqlitePath: path.join(projectDir, "workspace.sqlite"),
+      graphOutput: "sqlite",
+      persist: true,
+      fileWorkerThreads: 1,
+    });
+
+    // Each file belongs to exactly one package DB. Before the fix the parent
+    // package also analysed the nested package's files, so the golden dump hit
+    // "duplicate canonical path" for every nested file (#209).
+    const rows = fs
+      .readdirSync(packageDbDir)
+      .filter((file) => file.endsWith(".sqlite"))
+      .map((file) => {
+        const db = new SqliteDB(path.join(packageDbDir, file));
+        const paths = (
+          db.db.prepare("SELECT path FROM files").all() as { path: string }[]
+        ).map((row) => row.path);
+        db.close();
+        return { file, paths };
+      });
+
+    const appOwner = rows.find((row) => row.paths.includes("/src/App.tsx"));
+    expect(appOwner).toBeDefined();
+    expect(
+      appOwner?.paths.some((filePath) => filePath.startsWith("/examples/demo/")),
+    ).toBe(false);
+    expect(rows.filter((row) => row.paths.includes("/src/Demo.tsx"))).toHaveLength(
+      1,
+    );
+  });
 });
