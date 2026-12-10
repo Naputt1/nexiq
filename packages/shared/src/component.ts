@@ -358,12 +358,24 @@ export type ComponentFileVarState = ComponentFileVarReact<"data", "state"> & {
   stateType?: TypeData | undefined;
 };
 
+export type DynamicComponentTarget = {
+  filePath: string;
+  exportName: string | null;
+};
+
 export type ComponentFileVarCallHook = ComponentFileVarReact<"data", "hook"> & {
   call: {
     id: string;
     name: string;
     resolvedId?: string | undefined;
     unresolvedWorkspace?: boolean | undefined;
+    /**
+     * Entity id of the component this hook returns, when the hook is a loader
+     * whose `import()` target is statically visible (`useOnDemandComponent`).
+     */
+    componentId?: string | undefined;
+    /** Loader target recorded during traversal, resolved once exports exist. */
+    dynamicComponent?: DynamicComponentTarget | undefined;
   };
 };
 
@@ -529,6 +541,8 @@ export interface CallHookMetadata {
     name: string;
     resolvedId?: string;
     unresolvedWorkspace?: boolean;
+    componentId?: string;
+    dynamicComponent?: DynamicComponentTarget;
   };
 }
 

@@ -1509,6 +1509,7 @@ export class ComponentDB {
     // file is loaded before resolve() runs, so redirect them before dependency
     // tasks capture export ids — otherwise render targets keep the phantom id.
     this.resolveExports();
+    this.resolveDynamicComponents();
 
     const maxRetries = 1000;
     let retries = 0;
@@ -1627,6 +1628,42 @@ export class ComponentDB {
     }
 
     return file.export[name]?.id ?? null;
+  }
+
+  /**
+   * A hook that loads a component (`useOnDemandComponent`) records its loader
+   * in `call.dynamicComponent` during traversal. Export ids only exist after
+   * `resolveExports`, so the target is resolved here, once, before the task
+   * loop.
+   */
+  private resolveDynamicComponents() {
+    for (const file of this.files.getFiles()) {
+      this.resolveDynamicComponentVars(file.var.values());
+    }
+  }
+
+  private resolveDynamicComponentVars(vars: Iterable<Variable>) {
+    for (const v of vars) {
+      if (isCallHookVariable(v)) {
+        const spec = v.call.dynamicComponent;
+        if (spec && !v.call.componentId && this.files.has(spec.filePath)) {
+          const target = this.files.get(spec.filePath);
+          const exportName = spec.exportName ?? target.defaultExport;
+          const exported = exportName ? target.export[exportName] : undefined;
+          const targetVar =
+            exported?.id != null
+              ? target.var.get(exported.id, true)
+              : undefined;
+          if (exported?.id && targetVar && isComponentVariable(targetVar)) {
+            v.call.componentId = exported.id;
+          }
+        }
+      }
+
+      if (isBaseFunctionVariable(v)) {
+        this.resolveDynamicComponentVars(v.var.values());
+      }
+    }
   }
 
   private resolveExports() {

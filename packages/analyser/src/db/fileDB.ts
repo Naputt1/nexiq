@@ -886,6 +886,15 @@ export class File {
             label: "hook",
           });
         }
+        if (hookCall.call.componentId) {
+          edges.push({
+            from: hookCall.call.componentId,
+            to: variable.id,
+            label: "render",
+            line: v.loc.line,
+            column: v.loc.column,
+          });
+        }
       }
       if (v.dependencies) {
         for (const dep of Object.values(v.dependencies || {})) {
@@ -975,6 +984,15 @@ export class File {
             from: v.id,
             to: v.call.id,
             label: "hook",
+          });
+        }
+        if (v.call.componentId) {
+          edges.push({
+            from: v.call.componentId,
+            to: variable.id,
+            label: "render",
+            line: v.loc.line,
+            column: v.loc.column,
           });
         }
       }

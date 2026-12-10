@@ -2,6 +2,7 @@ import type {
   ComponentFileVarCallHook,
   DBBatch,
   CallHookMetadata,
+  DynamicComponentTarget,
 } from "@nexiq/shared";
 import type { File } from "../fileDB.ts";
 import type { PersistedVarSkeletons } from "./variable.ts";
@@ -13,6 +14,8 @@ export class CallHookVariable extends ReactVariable<"data", "hook"> {
     name: string;
     resolvedId?: string | undefined;
     unresolvedWorkspace?: boolean | undefined;
+    componentId?: string | undefined;
+    dynamicComponent?: DynamicComponentTarget | undefined;
   };
 
   constructor(
