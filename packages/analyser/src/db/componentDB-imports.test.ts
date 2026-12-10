@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { ComponentDB } from "./componentDB.ts";
 import { PackageJson } from "./packageJson.ts";
+import { FileDB } from "./fileDB.ts";
 import { TsConfigManager } from "../tsconfig.ts";
 
 // Issue #98: import resolution probed the filesystem with `existsSync`, which
@@ -50,6 +51,14 @@ describe("ComponentDB import target resolution", () => {
         knownFilePaths === undefined ? undefined : new Set(knownFilePaths),
     });
   }
+
+  it("returns undefined for an import lookup on a file this DB does not hold", () => {
+    // Issue #219: a resolve task can name a file owned by a nested workspace
+    // package, which never enters this package's DB. The lookup must report
+    // "no import here" instead of aborting the whole analysis.
+    const db = new FileDB(tmpDir, new PackageJson(tmpDir));
+    expect(db.getImport("/ui/src/hooks/useRouter.ts", "useRouter")).toBeUndefined();
+  });
 
   it("maps a differently-cased probe to the analysed key", () => {
     write("src/Lazy.tsx");
