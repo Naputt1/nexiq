@@ -35,6 +35,7 @@ import type {
   WorkspaceAnalysisHandoff,
   WorkspaceExternalImport,
   WorkspacePackageExport,
+  WorkspaceStarExport,
 } from "./types.ts";
 import { WorkspaceSqliteDB } from "./workspaceSqlite.ts";
 import { resolvePath } from "./utils/path.ts";
@@ -484,11 +485,12 @@ const packageExportIndexes = new WeakMap<
  * file: each segment-aligned suffix of the file path, plus the parent path
  * when the file is a directory `index`.
  */
-function addSubpathKeys(
-  bySubpath: Map<string, WorkspacePackageExport[]>,
-  target: WorkspacePackageExport,
-  normalizedFile: string,
-): void {
+/**
+ * Every normalised subpath `matchesSubpath` would accept for a file: each
+ * segment-aligned suffix of the file path, plus the parent path when the file
+ * is a directory `index`.
+ */
+function subpathKeysFor(normalizedFile: string): Set<string> {
   const keys = new Set<string>();
   const addSuffixes = (value: string) => {
     let start = 0;
@@ -506,8 +508,15 @@ function addSubpathKeys(
   if (normalizedFile.endsWith("/index")) {
     addSuffixes(normalizedFile.slice(0, -"/index".length));
   }
+  return keys;
+}
 
-  for (const key of keys) {
+function addSubpathKeys(
+  bySubpath: Map<string, WorkspacePackageExport[]>,
+  target: WorkspacePackageExport,
+  normalizedFile: string,
+): void {
+  for (const key of subpathKeysFor(normalizedFile)) {
     const list = bySubpath.get(key);
     if (list) {
       list.push(target);
@@ -560,6 +569,97 @@ function getPackageExportIndex(
  * lookup instead of a scan of every export. The relation itself stays
  * per-import because it carries the importing file's ids.
  */
+const workspaceStarClosures = new WeakMap<
+  WorkspacePackageExport[],
+  Map<string, Set<string>>
+>();
+
+function normalizeExportPath(value: string) {
+  return stripExtension(value.replace(/\\/g, "/").replace(/^\/+/, ""));
+}
+
+/**
+ * Resolve every `export *` / `export type *` chain in a package to the files
+ * each barrel re-exports, transitively. Public entry points are usually
+ * assembled from a star barrel, so a name imported through that barrel is
+ * declared in one of these files rather than in the barrel itself.
+ */
+function buildStarClosure(
+  entries: WorkspaceStarExport[],
+): Map<string, Set<string>> {
+  const edges = new Map<string, Set<string>>();
+  for (const entry of entries) {
+    const from = normalizeExportPath(entry.filePath);
+    const targets = edges.get(from) ?? new Set<string>();
+    for (const source of entry.sources) {
+      // The analyser stores a star target already resolved against the barrel
+      // (getImportFileName), so only an unresolved relative specifier is
+      // joined here.
+      const resolved = normalizeExportPath(
+        source.startsWith(".")
+          ? path.posix.join(path.posix.dirname(`/${from}`), source)
+          : source,
+      );
+      targets.add(resolved);
+      targets.add(`${resolved}/index`);
+    }
+    if (targets.size > 0) {
+      edges.set(from, targets);
+    }
+  }
+
+  const closure = new Map<string, Set<string>>();
+  for (const start of edges.keys()) {
+    const reached = new Set<string>();
+    const stack = [...(edges.get(start) ?? [])];
+    while (stack.length > 0) {
+      const next = stack.pop()!;
+      if (next === start || reached.has(next)) {
+        continue;
+      }
+      reached.add(next);
+      for (const hop of edges.get(next) ?? []) {
+        stack.push(hop);
+      }
+    }
+    closure.set(start, reached);
+  }
+  // The subpath handed to the merge can be package-relative or a bare
+  // subpath such as `lib/api/types`, so index the closure under every key
+  // `matchesSubpath` accepts for the barrel file.
+  for (const [start, reached] of [...closure]) {
+    for (const key of subpathKeysFor(start)) {
+      closure.set(key, reached);
+    }
+  }
+  return closure;
+}
+
+function registerStarClosure(handoff: WorkspaceAnalysisHandoff) {
+  workspaceStarClosures.set(
+    handoff.exports,
+    buildStarClosure(handoff.starExports ?? []),
+  );
+}
+
+function matchesStarReexport(
+  targetExports: WorkspacePackageExport[],
+  subpath: string | undefined,
+  candidateFilePath: string,
+) {
+  if (!subpath) {
+    return false;
+  }
+  const reached = workspaceStarClosures
+    .get(targetExports)
+    ?.get(normalizeExportPath(subpath));
+  if (!reached) {
+    return false;
+  }
+  const candidate = normalizeExportPath(candidateFilePath);
+  return reached.has(candidate) || reached.has(`${candidate}/index`);
+}
+
 function matchExport(
   targetExports: WorkspacePackageExport[],
   entryCandidates: string[],
@@ -598,12 +698,20 @@ function matchExport(
       : (index.bySubpath.get(normalizedSubpath) ?? []);
 
   let candidates: WorkspacePackageExport[];
-  if (namedCandidates.length <= scopedCandidates.length) {
-    candidates = normalizedSubpath === undefined
-      ? namedCandidates
-      : namedCandidates.filter((candidate) =>
-          matchesSubpath(candidate.filePath, subpath),
-        );
+  if (normalizedSubpath === undefined) {
+    candidates = namedCandidates;
+  } else if (
+    scopedCandidates.length === 0 ||
+    namedCandidates.length <= scopedCandidates.length
+  ) {
+    // A barrel that re-exports through `export *` has no export rows of its
+    // own, so an empty scoped list is not a miss: the name lives one star hop
+    // away in another file of the same package.
+    candidates = namedCandidates.filter(
+      (candidate) =>
+        matchesSubpath(candidate.filePath, subpath) ||
+        matchesStarReexport(targetExports, subpath, candidate.filePath),
+    );
   } else {
     candidates = scopedCandidates.filter((candidate) =>
       importType === "default"
@@ -1939,6 +2047,7 @@ export class CentralMaster {
             };
             summaries.push(summary);
             packageDirById.set(summary.packageId, pkg.path);
+            registerStarClosure(summary.workspaceHandoff);
             packageByName.set(summary.packageName, {
               packageId: summary.packageId,
               handoff: summary.workspaceHandoff,
@@ -2030,6 +2139,7 @@ export class CentralMaster {
               srcDir: pkg.path,
               rehydrated: false,
             };
+            registerStarClosure(summary.workspaceHandoff);
             packageByName.set(summary.packageName, binding);
 
             withPhase(this.onPhase, "workspaceDb", () => {

@@ -34,6 +34,7 @@ import type {
   WorkspaceExternalImport,
   WorkspacePackageDependency,
   WorkspacePackageExport,
+  WorkspaceStarExport,
   WorkerSessionConfig,
 } from "./types.ts";
 import { resolvePath } from "./utils/path.ts";
@@ -610,6 +611,9 @@ export class PackageMaster {
   ): WorkspaceAnalysisHandoff {
     const exports: WorkspacePackageExport[] = [];
     const externalImports: WorkspaceExternalImport[] = [];
+    // A barrel's `export *` / `export type *` targets: without them a name
+    // imported through the barrel looks like it is declared nowhere.
+    const starExports: WorkspaceStarExport[] = [];
     // Import specifiers that resolve through a tsconfig/vite alias to an
     // absolute project path (e.g. `@mattermost/client` -> `/packages/client/
     // src/index.ts`) or escape the package root (`../types/src/foo`). They are
@@ -631,6 +635,13 @@ export class PackageMaster {
           exportKind: fileExport.exportKind,
           exportId: fileExport.id,
           isDefault: fileExport.type === "default",
+        });
+      }
+
+      if (file.starExports.length > 0) {
+        starExports.push({
+          filePath: file.path,
+          sources: [...file.starExports],
         });
       }
 
@@ -678,6 +689,7 @@ export class PackageMaster {
       packageId: this.packageRow?.id || this.srcDir,
       packageName: this.packageName,
       exports,
+      starExports,
       externalImports,
       dependencies: this.buildDependencies(),
       deferredResolveTasks: unresolvedTasks.map((task) =>

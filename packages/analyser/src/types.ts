@@ -84,6 +84,13 @@ export interface WorkspacePackageExport {
   isDefault: boolean;
 }
 
+export interface WorkspaceStarExport {
+  /** File whose `export *` / `export type *` statements are listed. */
+  filePath: string;
+  /** Module specifiers of those star exports, as written in the file. */
+  sources: string[];
+}
+
 export interface WorkspaceExternalImport {
   packageId: string;
   packageName: string;
@@ -108,6 +115,8 @@ export interface WorkspaceAnalysisHandoff {
   packageId: string;
   packageName: string;
   exports: WorkspacePackageExport[];
+  /** Per-file `export *` edges, so a barrel's re-exports stay resolvable. */
+  starExports?: WorkspaceStarExport[];
   externalImports: WorkspaceExternalImport[];
   dependencies: WorkspacePackageDependency[];
   deferredResolveTasks: DeferredResolveTask[];
