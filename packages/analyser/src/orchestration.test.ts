@@ -1606,4 +1606,127 @@ describe("analyser orchestration", () => {
     expect(hookErrors).toEqual([]);
     appDb?.close();
   });
+
+  it("resolves hooks imported through an alias dynamic import", async () => {
+    const rootDir = createTempDir("nexiq-hook-alias-dyn-");
+    writeJson(path.join(rootDir, "package.json"), {
+      name: "hook-alias-root",
+      private: true,
+      workspaces: ["packages/*"],
+    });
+    writeJson(path.join(rootDir, "packages/app/package.json"), {
+      name: "@hooks/app",
+      version: "1.0.0",
+    });
+    writeJson(path.join(rootDir, "packages/app/tsconfig.json"), {
+      compilerOptions: {
+        baseUrl: ".",
+        paths: { "@/*": ["./src/*"] },
+      },
+    });
+    fs.mkdirSync(path.join(rootDir, "packages/app/src/hooks"), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(rootDir, "packages/app/src/hooks/useAlias.ts"),
+      "export function useAlias() {\n  return 1;\n}\n",
+    );
+    fs.writeFileSync(
+      path.join(rootDir, "packages/app/src/App.tsx"),
+      [
+        'import React from "react";',
+        'const { useAlias } = await import("@/hooks/useAlias");',
+        "export const App = () => {",
+        "  const value = useAlias();",
+        "  return <div>{value}</div>;",
+        "};",
+        "",
+      ].join("\n"),
+    );
+
+    const packageDbDir = path.join(rootDir, ".cache", "packages");
+    const graph = await analyzeProject(rootDir, {
+      monorepo: true,
+      persist: true,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+      graphOutput: "memory",
+      packageDbDir,
+      centralSqlitePath: path.join(rootDir, ".cache", "workspace.sqlite"),
+    });
+
+    expect(
+      graph.resolve.filter(
+        (task) =>
+          task.type === "comResolveCallHook" &&
+          task.fileName === "/src/App.tsx",
+      ),
+    ).toEqual([]);
+  });
+
+  it("drops hook calls bound to a local value", async () => {
+    const rootDir = createTempDir("nexiq-hook-local-value-");
+    writeJson(path.join(rootDir, "package.json"), {
+      name: "hook-local-root",
+      private: true,
+      workspaces: ["packages/*"],
+    });
+    writeJson(path.join(rootDir, "packages/app/package.json"), {
+      name: "@hooks/local",
+      version: "1.0.0",
+    });
+    fs.mkdirSync(path.join(rootDir, "packages/app/src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(rootDir, "packages/app/src/App.tsx"),
+      [
+        'import React from "react";',
+        "type Store = (selector: (state: { value: number }) => number) => number;",
+        "const StoreContext = React.createContext<{ store: Store } | null>(null);",
+        "export const App = () => {",
+        "  const { store: useStore } = React.useContext(StoreContext)!;",
+        "  const value = useStore((state) => state.value);",
+        "  return <div>{value}</div>;",
+        "};",
+        "",
+      ].join("\n"),
+    );
+
+    const packageDbDir = path.join(rootDir, ".cache", "packages");
+    const graph = await analyzeProject(rootDir, {
+      monorepo: true,
+      persist: true,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+      graphOutput: "memory",
+      packageDbDir,
+      centralSqlitePath: path.join(rootDir, ".cache", "workspace.sqlite"),
+    });
+
+    expect(
+      graph.resolve.filter(
+        (task) =>
+          task.type === "comResolveCallHook" &&
+          task.fileName === "/src/App.tsx",
+      ),
+    ).toEqual([]);
+
+    const appDb = fs
+      .readdirSync(packageDbDir)
+      .filter((file) => file.endsWith(".sqlite"))
+      .map((file) => new SqliteDB(path.join(packageDbDir, file)))
+      .find((db) =>
+        (
+          db.db.prepare("SELECT path FROM files").all() as { path: string }[]
+        ).some((row) => row.path === "/src/App.tsx"),
+      );
+    expect(appDb).toBeDefined();
+    expect(
+      appDb?.db
+        .prepare(
+          "SELECT relation_kind FROM resolve_errors WHERE relation_kind = 'comResolveCallHook'",
+        )
+        .all(),
+    ).toEqual([]);
+    appDb?.close();
+  });
 });
