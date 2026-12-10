@@ -1652,10 +1652,28 @@ export class CentralMaster {
       },
     );
 
-    // Build list of sub-package directories to exclude from root scanning
-    const subPackageDirs = packages
-      .filter((pkg) => pkg.path !== rootDir)
-      .map((pkg) => path.relative(rootDir, pkg.path) + "/**");
+    // A workspace package that contains another workspace package must not
+    // analyse the nested package's files: the nested package owns its subtree.
+    // Otherwise one canonical path lands in two package DBs, which the golden
+    // dump rejects as an integrity error, and the parent pays for the same file
+    // twice. Discovery is the source of truth here rather than the
+    // `analysisPaths` selection: analysing only the parent must not absorb the
+    // nested packages' files.
+    const nestedPackageDirs = new Map<string, string[]>();
+    for (const pkg of discoveredPackages) {
+      const dirs: string[] = [];
+      for (const other of discoveredPackages) {
+        if (other.path === pkg.path) continue;
+        const rel = path.relative(pkg.path, other.path);
+        if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) {
+          continue;
+        }
+        dirs.push(`${rel}/**`);
+      }
+      if (dirs.length > 0) {
+        nestedPackageDirs.set(pkg.path, dirs);
+      }
+    }
 
     // Output mode. "memory" accumulates the full merged files Record and
     // returns it (the pre-graphOutput contract). "file" streams the merged
@@ -1689,7 +1707,7 @@ export class CentralMaster {
     if (skipEligible) {
       withPhase(this.onPhase, "packageDigest", () => {
         for (const pkg of packages) {
-          const extraIgnores = pkg.path === rootDir ? subPackageDirs : [];
+          const extraIgnores = nestedPackageDirs.get(pkg.path) ?? [];
           const discovery = discoverFiles(pkg.path, [
             ...(this.options.ignorePatterns || []),
             ...extraIgnores,
@@ -1977,7 +1995,7 @@ export class CentralMaster {
               const discovery = withPhase(this.onPhase, "getFiles", () =>
                 discoverFiles(pkg.path, [
                   ...(this.options.ignorePatterns || []),
-                  ...(pkg.path === rootDir ? subPackageDirs : []),
+                  ...(nestedPackageDirs.get(pkg.path) ?? []),
                 ]),
               );
               files = discovery.files;
