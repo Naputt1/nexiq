@@ -190,6 +190,65 @@ describe("cross-package import relations", () => {
     expect(importEdges).toHaveLength(2);
   });
 
+  it("resolves a name re-exported through a star barrel", async () => {
+    const root = makeWorkspace();
+    const write = (relativePath: string, content: string) => {
+      const target = path.join(root, relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    };
+    write(
+      "packages/client/src/lib/source-control/types.ts",
+      "export interface AuthStatus { kind: string }\n",
+    );
+    // The public subpath exposes the type only through a star type export, as
+    // OpenChamber's `@openchamber/ui/lib/api/types` does for its whole
+    // source-control surface.
+    write(
+      "packages/client/src/lib/api/types.ts",
+      'export type * from "../source-control/types";\n',
+    );
+    write(
+      "src/Barrel.tsx",
+      'import type { AuthStatus } from "@acme/client/lib/api/types";\n\nexport const StatusBadge = (props: { status: AuthStatus }) => (\n  <div>{props.status.kind}</div>\n);\n',
+    );
+
+    const packageDbDir = path.join(root, ".cache", "packages");
+    const centralSqlitePath = path.join(root, ".cache", "workspace.sqlite");
+    const graph = await analyzeProject(root, {
+      monorepo: true,
+      persist: true,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+      graphOutput: "memory",
+      packageDbDir,
+      centralSqlitePath,
+    });
+
+    const clientDb = packageDb(packageDbDir, root, "client");
+    const authStatusId = exportEntityId(clientDb, "AuthStatus");
+    expect(authStatusId).toBeTruthy();
+    // Before the fix the barrel's `export type *` was invisible to the merge:
+    // the name looked undeclared, so an unresolved task and an error row were
+    // both emitted (OpenChamber: 164 such imports).
+    expect(
+      graph.resolve.filter((task) => task.fileName === "/src/Barrel.tsx"),
+    ).toEqual([]);
+
+    const central = new Database(centralSqlitePath, { readonly: true });
+    try {
+      expect(
+        central
+          .prepare(
+            "SELECT source_module FROM cross_package_resolve_errors WHERE file_path = ?",
+          )
+          .all("/src/Barrel.tsx"),
+      ).toEqual([]);
+    } finally {
+      central.close();
+    }
+  });
+
   it("replaces and removes relations when imports change", async () => {
     const root = makeWorkspace();
     const packageDbDir = path.join(root, ".cache", "packages");
