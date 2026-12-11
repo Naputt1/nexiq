@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import Database from "better-sqlite3";
 import minimist from "minimist";
@@ -13,7 +14,7 @@ import { diffDumps } from "../golden/diff.ts";
  * Exactness gate for the two-tier analyser:
  *
  *   1. build a plain (flag off) full reference dump,
- *   2. build the index tier (NEXIQ_LAZY_INDEX=1) into a separate cache,
+ *   2. build the index tier (`tier: "index"`) into a separate cache,
  *   3. deepen every file in every package database,
  *   4. dump the deepened databases through the normal golden dump path
  *      (a warm run must skip every package; that is asserted),
@@ -21,7 +22,7 @@ import { diffDumps } from "../golden/diff.ts";
  *
  * Usage:
  *   pnpm --filter @nexiq/analyser exec tsx scripts/lazy/gate.ts \
- *     --root /Users/naputt/code/openchamber \
+ *     --root benchmarks/projects/large \
  *     --ref-out /tmp/nexiq-lazy-deepen/ref-dump \
  *     --candidate-out /tmp/nexiq-lazy-deepen/deep-dump \
  *     --cache /tmp/nexiq-lazy-deepen/gate-cache
@@ -45,8 +46,11 @@ interface PackageDeepenReport {
 }
 
 const args = minimist(process.argv.slice(2));
+const defaultRoot = fileURLToPath(
+  new URL("../../../../benchmarks/projects/large", import.meta.url),
+);
 const root = path.resolve(
-  String(args.root ?? process.env.SCALE_ROOT ?? "/Users/naputt/code/openchamber"),
+  String(args.root ?? process.env.SCALE_ROOT ?? defaultRoot),
 );
 const threads = Number(args.threads ?? process.env.SCALE_THREADS ?? 4);
 const baseDir = path.resolve(
@@ -157,24 +161,16 @@ async function main(): Promise<void> {
   if (reuseReference && fs.existsSync(path.join(refOut, "manifest.json"))) {
     console.log(`[gate] reusing reference dump ${refOut}`);
   } else {
-    const previousFlag = process.env.NEXIQ_LAZY_INDEX;
-    delete process.env.NEXIQ_LAZY_INDEX;
     console.log(`[gate] reference full run -> ${refOut}`);
     const start = performance.now();
-    try {
-      await runDump({
-        root,
-        out: refOut,
-        persistDir: referenceCache,
-        threads,
-        output: "sqlite",
-        reuseCache: false,
-      });
-    } finally {
-      if (previousFlag !== undefined) {
-        process.env.NEXIQ_LAZY_INDEX = previousFlag;
-      }
-    }
+    await runDump({
+      root,
+      out: refOut,
+      persistDir: referenceCache,
+      threads,
+      output: "sqlite",
+      reuseCache: false,
+    });
     timings.referenceDumpMs = performance.now() - start;
     console.log(
       `[gate] reference: ${(timings.referenceDumpMs / 1000).toFixed(1)} s`,
@@ -196,23 +192,17 @@ async function main(): Promise<void> {
       fs.rmSync(cacheDir, { recursive: true, force: true });
       fs.mkdirSync(cacheDir, { recursive: true });
       console.log(`[gate] index tier -> ${cacheDir}`);
-      const previousFlag = process.env.NEXIQ_LAZY_INDEX;
-      process.env.NEXIQ_LAZY_INDEX = "1";
       const start = performance.now();
-      try {
-        await analyzeProject(root, {
-          persist: true,
-          graphOutput: "sqlite",
-          sqlitePath: workspaceDb,
-          centralSqlitePath: workspaceDb,
-          packageDbDir,
-          fileWorkerThreads: threads,
-          packageConcurrency: 1,
-        });
-      } finally {
-        if (previousFlag === undefined) delete process.env.NEXIQ_LAZY_INDEX;
-        else process.env.NEXIQ_LAZY_INDEX = previousFlag;
-      }
+      await analyzeProject(root, {
+        persist: true,
+        graphOutput: "sqlite",
+        sqlitePath: workspaceDb,
+        centralSqlitePath: workspaceDb,
+        packageDbDir,
+        fileWorkerThreads: threads,
+        packageConcurrency: 1,
+        tier: "index",
+      });
       timings.indexMs = performance.now() - start;
       timings.indexCacheBytes = directorySizeBytes(cacheDir);
       console.log(

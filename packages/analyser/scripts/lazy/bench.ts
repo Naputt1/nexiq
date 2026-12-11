@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import Database from "better-sqlite3";
 import minimist from "minimist";
@@ -18,7 +19,7 @@ import { getViteConfig } from "../../src/analyzer/utils.ts";
 /**
  * Measurement prototype for the two-tier analyser:
  *
- *   1. build the index tier (NEXIQ_LAZY_INDEX=1) into a fresh cache,
+ *   1. build the index tier (`tier: "index"`) into a fresh cache,
  *   2. pick a hub file and two ordinary files, compute each depth-2 import
  *      closure, and deepen that closure,
  *   3. report ms per file, the projection for a median file and a hub, and
@@ -26,7 +27,7 @@ import { getViteConfig } from "../../src/analyzer/utils.ts";
  *
  * Usage:
  *   pnpm --filter @nexiq/analyser exec tsx scripts/lazy/bench.ts \
- *     --root /Users/naputt/code/openchamber
+ *     --root benchmarks/projects/large
  */
 
 interface PackageRow {
@@ -61,8 +62,11 @@ interface SampleReport {
 }
 
 const args = minimist(process.argv.slice(2));
+const defaultRoot = fileURLToPath(
+  new URL("../../../../benchmarks/projects/large", import.meta.url),
+);
 const root = path.resolve(
-  String(args.root ?? process.env.SCALE_ROOT ?? "/Users/naputt/code/openchamber"),
+  String(args.root ?? process.env.SCALE_ROOT ?? defaultRoot),
 );
 const threads = Number(
   args.threads ?? process.env.SCALE_THREADS ?? 4,
@@ -263,23 +267,17 @@ async function main(): Promise<void> {
     console.log(`[bench] reusing index cache ${cacheDir}`);
   } else {
     console.log(`[bench] building index tier on ${root} -> ${cacheDir}`);
-    const previousFlag = process.env.NEXIQ_LAZY_INDEX;
-    process.env.NEXIQ_LAZY_INDEX = "1";
     const indexStart = performance.now();
-    try {
-      await analyzeProject(root, {
-        persist: true,
-        graphOutput: "sqlite",
-        sqlitePath: workspaceDb,
-        centralSqlitePath: workspaceDb,
-        packageDbDir,
-        fileWorkerThreads: threads,
-        packageConcurrency: 1,
-      });
-    } finally {
-      if (previousFlag === undefined) delete process.env.NEXIQ_LAZY_INDEX;
-      else process.env.NEXIQ_LAZY_INDEX = previousFlag;
-    }
+    await analyzeProject(root, {
+      persist: true,
+      graphOutput: "sqlite",
+      sqlitePath: workspaceDb,
+      centralSqlitePath: workspaceDb,
+      packageDbDir,
+      fileWorkerThreads: threads,
+      packageConcurrency: 1,
+      tier: "index",
+    });
     report.index.durationMs = performance.now() - indexStart;
     report.index.cacheBytes = directorySizeBytes(cacheDir);
     console.log(

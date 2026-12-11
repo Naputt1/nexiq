@@ -30,6 +30,7 @@ import { resolvePath } from "./utils/path.ts";
 import { TsConfigManager } from "./tsconfig.ts";
 import { maybeGc } from "./memory.ts";
 import { buildVisitors } from "./analyzer/visitors.ts";
+import type { AnalyserTier } from "./types.ts";
 import { classifyFile } from "./analyzer/fileKind.ts";
 
 /** Set by workerData at spawn and replaceable by a `configure` message. */
@@ -57,6 +58,7 @@ function analyzeFileInBatch(
   packageJson: PackageJson,
   filePath: string,
   srcDir: string,
+  tier: AnalyserTier | undefined,
 ): {
   fileData: ComponentFile;
   blockedVars: Record<string, Record<string, ComponentFileVar>>;
@@ -92,10 +94,13 @@ function analyzeFileInBatch(
   const traverseMainStart = performance.now();
   traverseFn(
     ast,
-    buildVisitors(componentDB, fileName, kind, {
-      visitors: usage.visitors,
-      flush: collectUsage,
-    }),
+    buildVisitors(
+      componentDB,
+      fileName,
+      kind,
+      { visitors: usage.visitors, flush: collectUsage },
+      tier,
+    ),
   );
   const traverseMainMs = performance.now() - traverseMainStart;
 
@@ -175,6 +180,7 @@ if (parentPort) {
       packageJsonData,
       tsConfigMap,
       tsConfigBaseUrl,
+      tier,
     } = sessionConfig;
     const packageJson = new PackageJson(srcDir, packageJsonData);
     const tsConfigManager = tsConfigMap
@@ -205,7 +211,13 @@ if (parentPort) {
           usageMs,
           extractMs,
           serializeMs,
-        } = analyzeFileInBatch(componentDB, packageJson, filePath, srcDir);
+        } = analyzeFileInBatch(
+          componentDB,
+          packageJson,
+          filePath,
+          srcDir,
+          tier,
+        );
         const resolveTasks = componentDB.getResolveTasks();
         workerCpuMs += readMs + parseMs + extractMs;
         workerReadMs += readMs;

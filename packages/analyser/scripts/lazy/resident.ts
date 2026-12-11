@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import minimist from "minimist";
 import { analyzeProject, deepenFiles } from "../../src/index.ts";
@@ -31,7 +32,7 @@ import { getViteConfig } from "../../src/analyzer/utils.ts";
  *
  * Usage:
  *   pnpm --filter @nexiq/analyser exec tsx scripts/lazy/resident.ts \
- *     --root /Users/naputt/code/openchamber
+ *     --root benchmarks/projects/large
  */
 
 interface PackageRow {
@@ -77,8 +78,11 @@ interface VariantReport {
 }
 
 const args = minimist(process.argv.slice(2));
+const defaultRoot = fileURLToPath(
+  new URL("../../../../benchmarks/projects/large", import.meta.url),
+);
 const root = path.resolve(
-  String(args.root ?? process.env.SCALE_ROOT ?? "/Users/naputt/code/openchamber"),
+  String(args.root ?? process.env.SCALE_ROOT ?? defaultRoot),
 );
 const threads = Number(args.threads ?? process.env.SCALE_THREADS ?? 4);
 const runs = Math.max(2, Number(args.runs ?? 2));
@@ -409,23 +413,17 @@ async function main(): Promise<void> {
     console.log(`[resident] reusing index cache ${cacheDir}`);
   } else {
     console.log(`[resident] building index tier on ${root} -> ${cacheDir}`);
-    const previousFlag = process.env.NEXIQ_LAZY_INDEX;
-    process.env.NEXIQ_LAZY_INDEX = "1";
     const start = performance.now();
-    try {
-      await analyzeProject(root, {
-        persist: true,
-        graphOutput: "sqlite",
-        sqlitePath: workspaceDb,
-        centralSqlitePath: workspaceDb,
-        packageDbDir,
-        fileWorkerThreads: threads,
-        packageConcurrency: 1,
-      });
-    } finally {
-      if (previousFlag === undefined) delete process.env.NEXIQ_LAZY_INDEX;
-      else process.env.NEXIQ_LAZY_INDEX = previousFlag;
-    }
+    await analyzeProject(root, {
+      persist: true,
+      graphOutput: "sqlite",
+      sqlitePath: workspaceDb,
+      centralSqlitePath: workspaceDb,
+      packageDbDir,
+      fileWorkerThreads: threads,
+      packageConcurrency: 1,
+      tier: "index",
+    });
     report.index.durationMs = performance.now() - start;
     report.index.cacheBytes = directorySizeBytes(cacheDir);
     console.log(

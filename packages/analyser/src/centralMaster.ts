@@ -1704,6 +1704,7 @@ export class CentralMaster {
           cacheData: this.loadFallbackCacheData(),
           sqlite,
           threads: this.options.fileWorkerThreads,
+          tier: this.options.tier ?? "full",
           onPhase: this.onPhase,
           graphOutput: this.options.graphOutput,
           outFile: this.options.outFile,
@@ -2119,6 +2120,7 @@ export class CentralMaster {
               cacheData: undefined,
               sqlite,
               threads: fileWorkerThreads,
+              tier: this.options.tier ?? "full",
               workerPoolProvider: workspaceWorkerPool,
               onPhase: this.onPhase,
               // Per-package masters only skip the files Record here; the

@@ -143,6 +143,15 @@ export type PhaseCallback = (phase: string, ms: number) => void;
 export type GraphOutputMode = "file" | "sqlite" | "memory";
 
 /**
+ * How much per-file analysis a run performs. "index" keeps imports, exports,
+ * top-level declarations and TS types only (no JSX, render, usage or
+ * block-scope work); "full" is the complete graph. The caller picks this
+ * explicitly so the server and the watcher can choose per run instead of
+ * reading a process-wide environment variable.
+ */
+export type AnalyserTier = "index" | "full";
+
+/**
  * Result of analyzeProject. In `graphOutput: "memory"` mode (the default) this
  * is the full merged graph, identical to the pre-graphOutput contract. In
  * `"file"`/`"sqlite"` mode the merged `files` Record is never materialized —
@@ -180,6 +189,12 @@ export interface AnalyzeProjectOptions {
    * source of truth.
    */
   graphOutput?: GraphOutputMode | undefined;
+  /**
+   * Per-file analysis tier for this run. Defaults to "full". An "index" run
+   * only writes imports/exports/declarations/TS types and marks the files so
+   * consumers can report an incomplete graph (see `files.analysis_tier`).
+   */
+  tier?: AnalyserTier | undefined;
   /** Output document path for graphOutput: "file" (required in that mode). */
   outFile?: string | undefined;
   /** Pretty-print the streamed document (graphOutput: "file" only). */
@@ -212,6 +227,8 @@ export interface WorkerSessionConfig {
   viteAliases: Record<string, string>;
   packageJsonData: Record<string, unknown>;
   runId?: string | undefined;
+  /** Per-file analysis tier this batch should traverse with. */
+  tier?: AnalyserTier | undefined;
   tsConfigMap?: Record<string, boolean>;
   tsConfigBaseUrl?: string | undefined;
   /** Analysed file keys (`/src/App.tsx`) for case-exact import probing. */

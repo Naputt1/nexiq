@@ -80,11 +80,18 @@ describe("persisted change stamps", () => {
       expect(stamps.size).toBe(3);
       const stamp = stamps.get("/src/a.ts");
       const row = db.db
-        .prepare("SELECT fingerprint, hash FROM files WHERE path = ?")
-        .get("/src/a.ts") as { fingerprint: string; hash: string };
+        .prepare(
+          "SELECT fingerprint, hash, analysis_tier FROM files WHERE path = ?",
+        )
+        .get("/src/a.ts") as {
+        fingerprint: string;
+        hash: string;
+        analysis_tier: string;
+      };
       expect(stamp).toEqual({
         fingerprint: row.fingerprint,
         hash: row.hash,
+        tier: row.analysis_tier,
       });
     } finally {
       db.close();

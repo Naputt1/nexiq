@@ -113,6 +113,7 @@ export async function analyzeProject(
         outFile: options.outFile,
         pretty: options.pretty,
         filesSkippedLarge: discovery.skippedLarge,
+        tier: options.tier ?? "full",
       },
     );
   } finally {

@@ -23,7 +23,7 @@ import { ANALYSIS_SCHEMA_VERSION } from "@nexiq/shared";
 import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import { getDeterministicId } from "../utils/hash.ts";
-import type { FileRunStatus } from "../types.ts";
+import type { AnalyserTier, FileRunStatus } from "../types.ts";
 import {
   PersistedVarSkeletons,
   toVarSkeleton,
@@ -370,15 +370,16 @@ export class SqliteDB extends BaseSqliteDB {
 
   private initStatements() {
     this.insertFileStmt = this.db.prepare(`
-      INSERT INTO files (path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO files (path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point, analysis_tier)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(path) DO UPDATE SET
         package_id = excluded.package_id,
         hash = excluded.hash,
         fingerprint = excluded.fingerprint,
         default_export = excluded.default_export,
         star_exports_json = excluded.star_exports_json,
-        entry_point = excluded.entry_point
+        entry_point = excluded.entry_point,
+        analysis_tier = excluded.analysis_tier
     `);
 
     this.selectFileIdStmt = this.db.prepare("SELECT id FROM files WHERE path = ?");
@@ -434,7 +435,7 @@ export class SqliteDB extends BaseSqliteDB {
     );
     this.selectFilePathsStmt = this.db.prepare("SELECT path FROM files");
     this.selectFileFingerprintsStmt = this.db.prepare(
-      "SELECT path, fingerprint, hash FROM files",
+      "SELECT path, fingerprint, hash, analysis_tier FROM files",
     );
     this.deleteFileBlobStmt = this.db.prepare(
       "DELETE FROM file_blobs WHERE path = ?",
@@ -469,13 +470,16 @@ export class SqliteDB extends BaseSqliteDB {
        WHERE s.file_id = ? AND e.kind IN ('import', 'type') ORDER BY e.rowid`,
     );
     this.saveFileResultsTransaction = this.db.transaction(
-      (data: FileResultWithPackage | File) => {
-        this.writeSingleFileResult(data);
+      (data: FileResultWithPackage | File, tier: AnalyserTier) => {
+        this.writeSingleFileResult(data, tier);
       },
     );
   }
 
-  private writeSingleFileResult(data: FileResultWithPackage | File) {
+  private writeSingleFileResult(
+    data: FileResultWithPackage | File,
+    tier: AnalyserTier = "full",
+  ) {
     let file: File;
     if (data instanceof File) {
       file = data;
@@ -493,6 +497,7 @@ export class SqliteDB extends BaseSqliteDB {
       file.defaultExport,
       JSON.stringify(file.starExports),
       file.entryPoint ? JSON.stringify(file.entryPoint) : null,
+      tier,
     );
 
     const fileId = (this.selectFileIdStmt.get(file.path) as { id: number }).id;
@@ -650,6 +655,9 @@ export class SqliteDB extends BaseSqliteDB {
         default_export TEXT,
         star_exports_json TEXT,
         entry_point TEXT,
+        -- "index" rows hold imports/exports/declarations/TS types only and
+        -- must be deepened before a tool answers deep questions from them.
+        analysis_tier TEXT NOT NULL DEFAULT 'full',
         FOREIGN KEY (package_id) REFERENCES packages (id) ON DELETE SET NULL
       );
 
@@ -1640,8 +1648,11 @@ export class SqliteDB extends BaseSqliteDB {
     }
   }
 
-  public saveFileResults(fileData: FileResultWithPackage | File) {
-    this.saveFileResultsTransaction(fileData);
+  public saveFileResults(
+    fileData: FileResultWithPackage | File,
+    tier: AnalyserTier = "full",
+  ) {
+    this.saveFileResultsTransaction(fileData, tier);
   }
 
   /**
@@ -1665,26 +1676,67 @@ export class SqliteDB extends BaseSqliteDB {
    */
   public getFileCacheStamps(): Map<
     string,
-    { fingerprint: string; hash: string }
+    { fingerprint: string; hash: string; tier: AnalyserTier }
   > {
     const rows = this.selectFileFingerprintsStmt.all() as {
       path: string;
       fingerprint: string;
       hash: string;
+      analysis_tier: string;
     }[];
-    const stamps = new Map<string, { fingerprint: string; hash: string }>();
+    const stamps = new Map<
+      string,
+      { fingerprint: string; hash: string; tier: AnalyserTier }
+    >();
     for (const row of rows) {
-      stamps.set(row.path, { fingerprint: row.fingerprint, hash: row.hash });
+      stamps.set(row.path, {
+        fingerprint: row.fingerprint,
+        hash: row.hash,
+        tier: row.analysis_tier === "index" ? "index" : "full",
+      });
     }
     return stamps;
+  }
+
+  /**
+   * Per-file analysis tier, keyed by path. Tools use this to tell the caller
+   * that a file's deep data (render/usage/blocked vars) is absent because only
+   * the index tier was built, instead of returning a silently partial answer.
+   */
+  public getFileTiers(): Map<string, AnalyserTier> {
+    const rows = this.db
+      .prepare("SELECT path, analysis_tier FROM files")
+      .all() as { path: string; analysis_tier: string }[];
+    return new Map(
+      rows.map((row) => [
+        row.path,
+        row.analysis_tier === "index" ? ("index" as const) : ("full" as const),
+      ]),
+    );
+  }
+
+  /** Counts of index vs full files, for status/phase output. */
+  public getAnalysisTierSummary(): {
+    total: number;
+    index: number;
+    full: number;
+  } {
+    const row = this.db
+      .prepare(
+        "SELECT COUNT(*) AS total, SUM(analysis_tier = 'index') AS index_count FROM files",
+      )
+      .get() as { total: number; index_count: number | null };
+    const index = row.index_count ?? 0;
+    return { total: row.total, index, full: row.total - index };
   }
 
   public saveFileResultsForRun(
     runId: string,
     fileData: FileResultWithPackage | File,
     packageId?: string,
+    tier: AnalyserTier = "full",
   ) {
-    this.saveFileResults(fileData);
+    this.saveFileResults(fileData, tier);
     this.markFileStatus({
       id: `${runId}:${fileData.path}`,
       run_id: runId,
@@ -1708,12 +1760,13 @@ export class SqliteDB extends BaseSqliteDB {
     files: Array<FileResultWithPackage | File>,
     runId: string,
     packageId?: string,
+    tier: AnalyserTier = "full",
   ) {
     if (files.length === 0) return;
 
     const batch = this.db.transaction(() => {
       for (const fileData of files) {
-        this.writeSingleFileResult(fileData);
+        this.writeSingleFileResult(fileData, tier);
         const now = new Date().toISOString();
         this.insertFileRunStatusStmt.run({
           id: `${runId}:${fileData.path}`,
@@ -1950,6 +2003,46 @@ export class SqliteDB extends BaseSqliteDB {
     }
 
     return result;
+  }
+
+  /**
+   * Delete the package-level edges owned by the given files.
+   *
+   * `saveEdges` is upsert-only and writes `file_id = NULL` rows, so a file
+   * whose render tree changes (a deepen, or a re-analysis of an edited file)
+   * would otherwise leave its previous edges behind as ghosts. Callers that
+   * re-derive a file's edges must delete them first. Rows are attributed to a
+   * file through the `from` side (entity/symbol declared in that file), which
+   * is exactly how `File.getEdges()` produces them.
+   */
+  public deleteEdgesForFiles(filePaths: readonly string[]): number {
+    if (filePaths.length === 0) return 0;
+
+    let deleted = 0;
+    const chunkSize = 400;
+    for (let i = 0; i < filePaths.length; i += chunkSize) {
+      const chunk = filePaths.slice(i, i + chunkSize);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const statement = this.db.prepare(`
+        DELETE FROM relations
+        WHERE file_id IS NULL
+          AND from_id IN (
+            SELECT e.id
+            FROM entities e
+            JOIN scopes s ON e.scope_id = s.id
+            JOIN files f ON s.file_id = f.id
+            WHERE f.path IN (${placeholders})
+            UNION
+            SELECT sy.id
+            FROM symbols sy
+            JOIN scopes s ON sy.scope_id = s.id
+            JOIN files f ON s.file_id = f.id
+            WHERE f.path IN (${placeholders})
+          )
+      `);
+      deleted += statement.run(...chunk, ...chunk).changes;
+    }
+    return deleted;
   }
 
   public saveEdges(edges: DataEdge[]) {

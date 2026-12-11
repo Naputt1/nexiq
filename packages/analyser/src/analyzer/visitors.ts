@@ -29,6 +29,7 @@ import AssignmentExpression from "./assignmentExpression.ts";
 import BlockScope from "./blockScope.ts";
 import { createUsageCollector } from "./usageCollector.ts";
 import type { FileKind } from "./fileKind.ts";
+import type { AnalyserTier } from "../types.ts";
 
 type UsageCollector = ReturnType<typeof createUsageCollector>;
 
@@ -42,20 +43,18 @@ export function buildVisitors(
   fileName: string,
   kind: FileKind,
   usage: UsageCollector = createUsageCollector(componentDB, fileName),
-  tier: "index" | "full" = process.env.NEXIQ_LAZY_INDEX === "1"
-    ? "index"
-    : "full",
+  tier: AnalyserTier = "full",
 ): ReturnType<typeof mergeVisitors> {
   const { mayReact } = kind;
   // returnJSX and the export HOC scans only look for JSX/portal nodes, so
   // they are provably false for every function when neither is present.
   const scanReact = kind.hasJSX || kind.hasJSXLike;
 
-  // Index tier (prototype, NEXIQ_LAZY_INDEX=1, or an explicit tier): imports,
-  // exports, top-level declarations and TS types only. No JSX, render, usage
-  // or block-scope work, and no usage flush. `deepenFiles` passes "full"
-  // explicitly so it can refill a file from an index-tier database even when
-  // the process still has the index flag set.
+  // Index tier: imports, exports, top-level declarations and TS types only.
+  // No JSX, render, usage or block-scope work, and no usage flush. The caller
+  // passes the tier explicitly (see AnalyzeProjectOptions.tier);
+  // `deepenFiles` passes "full" so it can refill a file from an index-tier
+  // database.
   if (tier === "index") {
     return mergeVisitors({
       ImportDeclaration: ImportDeclaration(componentDB, fileName),
