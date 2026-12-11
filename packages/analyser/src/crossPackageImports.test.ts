@@ -283,4 +283,82 @@ describe("cross-package import relations", () => {
     await analyzeProject(root, options);
     expect(readImportRelations(rootDbPath)).toEqual([]);
   });
+
+  it("resolves props types imported from another workspace package", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-cross-props-"));
+    tempDirs.push(root);
+    const write = (relativePath: string, content: string) => {
+      const target = path.join(root, relativePath);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, content);
+    };
+    const writeJson = (relativePath: string, data: unknown) => {
+      write(relativePath, JSON.stringify(data, null, 2));
+    };
+
+    writeJson("package.json", {
+      name: "props-root",
+      private: true,
+      workspaces: ["packages/*"],
+    });
+    writeJson("packages/client/package.json", {
+      name: "@acme/client",
+      version: "1.0.0",
+      main: "src/index.ts",
+    });
+    write(
+      "packages/client/src/shared.ts",
+      "export interface SharedProps { value: number }\nexport const Shared = 1;\n",
+    );
+    write("packages/client/src/index.ts", 'export * from "./shared";\n');
+    writeJson("packages/app/package.json", {
+      name: "@acme/app",
+      version: "1.0.0",
+      dependencies: { "@acme/client": "workspace:*" },
+    });
+    writeJson("packages/app/tsconfig.json", {
+      compilerOptions: {
+        baseUrl: ".",
+        paths: { "@acme/client": ["../client/src"] },
+      },
+    });
+    write(
+      "packages/app/src/App.tsx",
+      'import React from "react";\nimport type { SharedProps } from "@acme/client";\nexport const App: React.FC<{ props: SharedProps }> = ({ props }) => (\n  <div>{props.value}</div>\n);\n',
+    );
+
+    const packageDbDir = path.join(root, ".cache", "packages");
+    const centralSqlitePath = path.join(root, ".cache", "workspace.sqlite");
+    const graph = await analyzeProject(root, {
+      monorepo: true,
+      persist: true,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+      graphOutput: "memory",
+      packageDbDir,
+      centralSqlitePath,
+    });
+
+    expect(
+      graph.resolve.filter(
+        (task) =>
+          task.type === "comPropsTsType" && task.fileName === "/src/App.tsx",
+      ),
+    ).toEqual([]);
+
+    const appDb = new Database(packageDb(packageDbDir, root, "app"), {
+      readonly: true,
+    });
+    try {
+      expect(
+        appDb
+          .prepare(
+            "SELECT id FROM resolve_errors WHERE relation_kind = 'comPropsTsType'",
+          )
+          .all(),
+      ).toEqual([]);
+    } finally {
+      appDb.close();
+    }
+  });
 });
