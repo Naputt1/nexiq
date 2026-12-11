@@ -13,6 +13,17 @@ export interface ProjectStatus {
   projectType: "vite" | "next" | "unknown";
   config: NexiqConfig | null;
   subProjects: SubProject[];
+  /**
+   * Stored analysis tier of an already-open project ("index" when only the
+   * index tier was built). Absent when the project is not open.
+   */
+  analysisTier?: "index" | "full";
+  /** Files still stored at the index tier (open projects only). */
+  indexFiles?: number;
+  /** All analysed files of the open project. */
+  totalFiles?: number;
+  /** Files deepened on demand since the project was opened. */
+  deepenedFiles?: number;
 }
 
 export type GraphViewType = "component" | "file" | "router" | "package";

@@ -288,6 +288,13 @@ export interface PackageJson {
  */
 const MAX_DEEPEN_FILES_PER_QUERY = 20;
 
+/**
+ * Cap on consumer (importer) files deepened for one symbol-usage query. A
+ * popular component can be imported by hundreds of files; beyond the cap the
+ * answer stays labelled partial instead of paying for the whole repo.
+ */
+const MAX_IMPORTER_DEEPEN_FILES_PER_QUERY = 200;
+
 export interface WorkspacePackageRecord {
   name: string;
   path: string;
@@ -1649,18 +1656,51 @@ export class ProjectManager {
     // that declare the symbol, then re-read so the answer is built from full
     // data. A failed deepen leaves the partial rows in place and is reported
     // through `completeness` below.
+    const definitionFiles = [
+      ...new Set(definitions.map((definition) => definition.file)),
+    ];
+    const isIndexTier = this.projectTier(project) === "index";
+    const cappedDefinitionFiles = isIndexTier
+      ? Math.max(
+          0,
+          definitionFiles.length - MAX_DEEPEN_FILES_PER_QUERY,
+        )
+      : 0;
     const deepenOutcome =
-      this.projectTier(project) === "index" && definitions.length > 0
+      isIndexTier && definitions.length > 0
         ? await this.deepenProjectFiles(
             project,
-            [...new Set(definitions.map((definition) => definition.file))].slice(
-              0,
-              MAX_DEEPEN_FILES_PER_QUERY,
-            ),
+            definitionFiles.slice(0, MAX_DEEPEN_FILES_PER_QUERY),
           ).catch(() => undefined)
         : undefined;
     if (deepenOutcome && deepenOutcome.filesDeepened > 0) {
       definitions = readDefinitions();
+    }
+
+    // Render usages are recorded by the consumer files, not the definition
+    // file. Import entities exist at the index tier and store the resolved
+    // source path, so the consumers of the definition files can be deepened
+    // too and the usage list becomes complete (within the caps below).
+    let importerOutcome: DeepenOutcome | undefined;
+    let importerTotal = 0;
+    let importersCapped = false;
+    if (isIndexTier && includeUsages && definitions.length > 0) {
+      const importers = this.findImporterFiles(
+        project,
+        definitionFiles,
+      ).filter((file) => !isExcludedFromUsage(file));
+      importerTotal = importers.length;
+      const toDeepen = importers.slice(
+        0,
+        MAX_IMPORTER_DEEPEN_FILES_PER_QUERY,
+      );
+      importersCapped = importers.length > toDeepen.length;
+      if (toDeepen.length > 0) {
+        importerOutcome = await this.deepenProjectFiles(
+          project,
+          toDeepen,
+        ).catch(() => undefined);
+      }
     }
 
     for (const def of definitions) {
@@ -2079,6 +2119,12 @@ export class ProjectManager {
       project,
       includeUsages,
       deepenOutcome,
+      {
+        cappedDefinitions: cappedDefinitionFiles,
+        importerTotal,
+        importerCapped: importersCapped,
+        importerOutcome,
+      },
     );
     return {
       definitions: definitions_results,
@@ -2092,31 +2138,162 @@ export class ProjectManager {
   /**
    * Why an index-tier answer cannot be called verified, or undefined when the
    * project holds full rows. Deepening recovers the definition files (props,
-   * declarations), but render usages are stored by the consumer files, so a
-   * usage query stays partial until those files are deepened too.
+   * declarations) and — for usage queries — the importer files that record
+   * render edges. Anything the per-query caps or a failed deepen left behind
+   * keeps the answer partial with a reason naming the gap.
    */
   private indexTierPartialReason(
     project: ProjectInfo,
     includeUsages: boolean,
     deepenOutcome: DeepenOutcome | undefined,
+    extra?: {
+      cappedDefinitions: number;
+      importerTotal: number;
+      importerCapped: boolean;
+      importerOutcome?: DeepenOutcome;
+    },
   ): string | undefined {
     if (this.projectTier(project) !== "index") return undefined;
+    const parts: string[] = [];
+    const exactHint =
+      `Re-run the analysis with \`"analysisTier": "full"\` if the answer must be exact.`;
     if (deepenOutcome && deepenOutcome.filesFailed > 0) {
-      return (
+      parts.push(
         `${deepenOutcome.filesFailed} file(s) holding this symbol could not be ` +
-        `deepened, so their props and edges are missing. ` +
-        `Re-run the analysis with \`"analysisTier": "full"\` if the answer must be exact.`
+          `deepened, so their props and edges are missing. ${exactHint}`,
+      );
+    }
+    if (extra && extra.cappedDefinitions > 0) {
+      parts.push(
+        `${extra.cappedDefinitions} definition file(s) exceed the per-query ` +
+          `deepen cap (${MAX_DEEPEN_FILES_PER_QUERY} files), so their props may ` +
+          `be missing. ${exactHint}`,
       );
     }
     if (includeUsages) {
+      const importerFailed = extra?.importerOutcome?.filesFailed ?? 0;
+      // Usages are complete only when every importer found in the root DB was
+      // deepened and no consumer can hide in another package's database.
+      const singlePackage = (project.deepenPackages?.length ?? 0) <= 1;
+      const importersCovered =
+        singlePackage &&
+        !extra?.importerCapped &&
+        importerFailed === 0 &&
+        // A thrown deepen is swallowed by the caller as `undefined`; when
+        // importers exist but none were accounted for, stay partial.
+        !(extra && extra.importerTotal > 0 && !extra.importerOutcome);
+      if (importerFailed > 0) {
+        parts.push(
+          `${importerFailed} consumer file(s) could not be deepened, so usages ` +
+            `recorded there are missing. ${exactHint}`,
+        );
+      } else if (extra?.importerCapped) {
+        parts.push(
+          `More than ${MAX_IMPORTER_DEEPEN_FILES_PER_QUERY} files import the ` +
+            `defining file(s); only the first ${MAX_IMPORTER_DEEPEN_FILES_PER_QUERY} ` +
+            `were deepened, so the usage list is a lower bound. ${exactHint}`,
+        );
+      }
+      if (!importersCovered && importerFailed === 0 && !extra?.importerCapped) {
+        parts.push(
+          "This project is analysed at the index tier: render usages are " +
+            "recorded in consumer files, which have not all been deepened. " +
+            "Treat the usage list as a lower bound.",
+        );
+      }
+    }
+    return parts.length > 0 ? parts.join(" ") : undefined;
+  }
+
+  /**
+   * Files (in the root DB) whose import entities resolve to one of
+   * `definitionFiles`. Import rows exist at the index tier and store the
+   * resolved source path, which makes this discovery independent of the
+   * usage edges that only deepening produces. Already-full files are
+   * filtered out when the root DB knows their tier.
+   */
+  private findImporterFiles(
+    project: ProjectInfo,
+    definitionFiles: readonly string[],
+  ): string[] {
+    if (!project.db || definitionFiles.length === 0) return [];
+    const normalize = (file: string): string =>
+      file.startsWith("/") ? file : `/${file}`;
+    const targets = new Set(definitionFiles.map(normalize));
+    let tiers: Map<string, AnalyserTier> | undefined;
+    try {
+      tiers = project.db.getFileTiers();
+    } catch {
+      tiers = undefined;
+    }
+    const rows = project.db.db
+      .prepare(
+        `SELECT DISTINCT f.path AS path, e.data_json AS data_json
+         FROM entities e
+         JOIN scopes s ON e.scope_id = s.id
+         JOIN files f ON s.file_id = f.id
+         WHERE e.kind = 'import'`,
+      )
+      .all() as { path: string; data_json: string | null }[];
+    const importers = new Set<string>();
+    for (const row of rows) {
+      if (!row.data_json) continue;
+      let source: unknown;
+      try {
+        source = (JSON.parse(row.data_json) as { source?: unknown }).source;
+      } catch {
+        continue;
+      }
+      if (typeof source !== "string") continue;
+      if (!targets.has(normalize(source))) continue;
+      const importer = normalize(row.path);
+      if (targets.has(importer)) continue;
+      if (tiers && tiers.get(row.path) === "full") continue;
+      importers.add(row.path);
+    }
+    return [...importers];
+  }
+
+  /**
+   * Deepen every remaining index-tier file of an open project, for graph-wide
+   * tools whose answers are silently wrong (missing edges) on index rows.
+   * Returns undefined for a full-tier project. The tier cache is invalidated
+   * afterwards because the stored rows changed tier.
+   */
+  private async ensureProjectFullyDeepened(
+    project: ProjectInfo,
+  ): Promise<DeepenOutcome | undefined> {
+    const deepener = this.projectDeepener(project);
+    if (!deepener) return undefined;
+    const outcome = await deepener.ensureAllDeepened();
+    project.nodeDetailCache.clear();
+    project.analysisTierCache = undefined;
+    return outcome;
+  }
+
+  /**
+   * Partial reason for a graph-wide tool that deepened everything it could:
+   * undefined when nothing is missing, a specific reason for failed files,
+   * and a generic one when the deepen itself threw (swallowed by callers).
+   */
+  private tierDeepenPartialReason(
+    project: ProjectInfo,
+    outcome: DeepenOutcome | undefined,
+  ): string | undefined {
+    if (outcome) {
+      if (outcome.filesFailed === 0) return undefined;
       return (
-        "This project is analysed at the index tier: definitions and props are " +
-        "complete for the queried files, but render usages are recorded in the " +
-        "consumer files, which have not been deepened. Treat the usage list as " +
-        "a lower bound."
+        `${outcome.filesFailed} file(s) could not be deepened from the index ` +
+        `tier, so their edges are missing from this answer. ` +
+        `Re-run the analysis with \`"analysisTier": "full"\` if the answer must be exact.`
       );
     }
-    return undefined;
+    if (this.projectTier(project) !== "index") return undefined;
+    return (
+      "This project is analysed at the index tier and its files could not be " +
+      "deepened for this query, so edges recorded in consumer files may be " +
+      "missing. Treat the result as a lower bound."
+    );
   }
 
   async getSymbolUsagesWithContext(
@@ -2519,6 +2696,29 @@ export class ProjectManager {
     project.analysisTierCache = undefined;
   }
 
+  /** Index/full file counts across package databases (status surfaces). */
+  private analysisTierCounts(packages: readonly DeepenPackage[]): {
+    total: number;
+    index: number;
+  } {
+    let total = 0;
+    let index = 0;
+    for (const pkg of packages) {
+      let db: SqliteDB | undefined;
+      try {
+        db = new SqliteDB(pkg.packageDbPath, { readonly: true });
+        const summary = db.getAnalysisTierSummary();
+        total += summary.total;
+        index += summary.index;
+      } catch {
+        // Unreadable package DB contributes nothing to the counts.
+      } finally {
+        db?.close();
+      }
+    }
+    return { total, index };
+  }
+
   private readAnalysisTier(packages: readonly DeepenPackage[]): AnalyserTier {
     for (const pkg of packages) {
       let db: SqliteDB | undefined;
@@ -2772,6 +2972,16 @@ export class ProjectManager {
   > {
     const project = await this.openProject(projectPath, subProject);
 
+    // The hierarchy is built from render edges, which the index tier never
+    // wrote; deepen everything first. This must precede the start-component
+    // lookup: at the index tier a component may have no component-kind
+    // symbol yet, so looking it up first would report "not found" for a
+    // component that exists.
+    const deepenOutcome = await this.ensureProjectFullyDeepened(
+      project,
+    ).catch(() => undefined);
+    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
+
     // Find the starting component(s). Workspace packages are stored in their
     // own DBs, so fall back to package_export_index when the root DB misses.
     let owningPackage: { dbPath: string; packagePath: string } | undefined;
@@ -3004,14 +3214,17 @@ export class ProjectManager {
           `results may be incomplete for components outside the analysed packages.`
         : undefined;
 
+    const partialReason =
+      [tierReason, boundaryReason].filter(Boolean).join(" ") || undefined;
+
     return {
       component: componentName,
       hierarchies: startComponents.map((c) =>
         buildHierarchy(startSource, String(c.id), 0, new Set()),
       ),
       renderedBy,
-      completeness: boundaryReason ? "partial" : "verified",
-      ...(boundaryReason ? { partialReason: boundaryReason } : {}),
+      completeness: partialReason ? "partial" : "verified",
+      ...(partialReason ? { partialReason } : {}),
     };
   }
 
@@ -3023,6 +3236,13 @@ export class ProjectManager {
     direction: "outgoing" | "incoming" | "both" = "both",
   ) {
     const project = await this.openProject(projectPath, subProject);
+
+    // Relations live in consumer files' full rows; on the index tier this
+    // query would return "no relations" for a component that has plenty.
+    const deepenOutcome = await this.ensureProjectFullyDeepened(
+      project,
+    ).catch(() => undefined);
+    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
 
     const symbol = project
       .db!.db.prepare(
@@ -3109,6 +3329,8 @@ export class ProjectManager {
       symbolName: symbol.name,
       totalOutgoing: outgoing.length,
       totalIncoming: incoming.length,
+      completeness: tierReason ? ("partial" as const) : ("verified" as const),
+      ...(tierReason ? { partialReason: tierReason } : {}),
       ...(outgoing.length > 0 ? { outgoing } : {}),
       ...(incoming.length > 0 ? { incoming } : {}),
     };
@@ -3122,6 +3344,13 @@ export class ProjectManager {
     maxDepth: number = 3,
   ) {
     const project = await this.openProject(projectPath, subProject);
+
+    // The trace walks render edges across consumer files; deepen everything
+    // first so an index-tier project does not report an empty chain.
+    const deepenOutcome = await this.ensureProjectFullyDeepened(
+      project,
+    ).catch(() => undefined);
+    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
 
     // Find the starting component(s), falling back to the package that exports
     // it. Then trace across the root DB and every workspace package DB, so an
@@ -3391,6 +3620,12 @@ export class ProjectManager {
         `Data-flow trace stopped at step ${best.stopped.step} ("${best.stopped.component}") because ${best.stopped.reason}; ` +
         `the field "${fieldPath}" was not resolved further and results may be incomplete.`;
     }
+    if (tierReason) {
+      completeness = "partial";
+      partialReason = partialReason
+        ? `${tierReason} ${partialReason}`
+        : tierReason;
+    }
 
     return {
       component: componentName,
@@ -3427,6 +3662,12 @@ export class ProjectManager {
     | { error: string; hint?: string; candidates?: SeedCandidate[] }
   > {
     const project = await this.openProject(projectPath, subProject);
+    // Change impact expands reverse edges from every consumer file; on the
+    // index tier those edges do not exist yet, so deepen everything first.
+    const deepenOutcome = await this.ensureProjectFullyDeepened(
+      project,
+    ).catch(() => undefined);
+    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
     const sources = this.buildGraphQuerySources(project, projectPath);
     const resolution = resolveChangeImpactSeed(sources, seed);
     if ("error" in resolution) return resolution;
@@ -3434,13 +3675,21 @@ export class ProjectManager {
     const maxDepth = Math.min(10, Math.max(1, options?.maxDepth ?? 5));
     const limit = Math.max(1, options?.limit ?? 200);
 
-    return computeChangeImpact(sources, resolution.seed, {
+    const result = computeChangeImpact(sources, resolution.seed, {
       maxDepth,
       kinds: options?.kinds?.length ? options.kinds : DEFAULT_IMPACT_KINDS,
       includeTests: options?.includeTests ?? false,
       includeRoutes: options?.includeRoutes ?? false,
       limit,
     });
+    if (!tierReason) return result;
+    return {
+      ...result,
+      completeness: "partial" as const,
+      partialReason: result.partialReason
+        ? `${tierReason} ${result.partialReason}`
+        : tierReason,
+    };
   }
 
   async getWorkspaceInfo(projectPath: string, subProject?: string) {
@@ -3685,12 +3934,26 @@ export class ProjectManager {
       });
     }
 
+    // Unused means "no consumer edge anywhere"; at the index tier the
+    // consumer edges are missing, so every used export looks unused.
+    // Deepen the whole project first so the candidate list is computed from
+    // complete data (the result stays `partial` by construction either way).
+    const deepenOutcome = await this.ensureProjectFullyDeepened(
+      project,
+    ).catch(() => undefined);
+    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
+
     const config = this.readNexiqConfig(projectPath);
-    return findUnusedExportCandidates(sources, {
+    const result = findUnusedExportCandidates(sources, {
       ...opts,
       entry: config?.entry,
       analysisPaths: config?.analysisPaths,
     });
+    if (!tierReason) return result;
+    return {
+      ...result,
+      partialReason: `${tierReason} ${result.partialReason}`,
+    };
   }
 
   /** Read `nexiq.config.json` from the analysed root; absent config is normal. */
@@ -4677,6 +4940,18 @@ export class ProjectManager {
         status.projectType = "vite";
       } else if (fs.existsSync(path.join(directoryPath, "next.config.js"))) {
         status.projectType = "next";
+      }
+
+      // When the project is already open, surface its stored tier so clients
+      // can show that answers may be deepened on demand.
+      const open = this.projects.get(directoryPath);
+      if (open) {
+        status.analysisTier = this.projectTier(open);
+        const counts = this.analysisTierCounts(open.deepenPackages ?? []);
+        status.indexFiles = counts.index;
+        status.totalFiles = counts.total;
+        status.deepenedFiles =
+          open.deepener?.getStats().filesDeepened ?? 0;
       }
     } catch (error) {
       console.error("Error checking project status:", error);
