@@ -2317,6 +2317,10 @@ export class FileDB {
       this.applyTypeResolution(typeData, resolution, {
         ...resolutionOptions,
       });
+    } else if (this.isExternalTypeRef(typeData, file)) {
+      // External types keep their generic arguments untouched: resolving them
+      // would rewrite local aliases (e.g. `Parameters<func>`) into ids.
+      return true;
     } else {
       return false;
     }
@@ -2328,6 +2332,27 @@ export class FileDB {
     }
 
     return true;
+  }
+
+  /**
+   * A type reference rooted in an external import (`React.ReactNode`,
+   * `@tanstack/react-query`) can never resolve inside this workspace. Treat it
+   * as external rather than failing the whole type, which would drop every
+   * property of a props or state type that mentions it.
+   */
+  private isExternalTypeRef(typeData: TypeDataRef, file: File): boolean {
+    const rootName =
+      typeData.refType === "qualified" ? typeData.names[0] : typeData.name;
+    if (!rootName) return false;
+
+    const importData = file.import.get(rootName);
+    if (!importData) return true;
+
+    return (
+      !importData.source.startsWith(".") &&
+      importData.resolvedId == null &&
+      !this.isWorkspaceDependencyImport(importData.source, file.path)
+    );
   }
 
   private static TYPE_DATA_HANDLERS: {
