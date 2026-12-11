@@ -28,13 +28,13 @@
     "ink-spinner": "^5.0.0",
     "meow": "^13.2.0",
     "react": "^18.3.1",
-    "ws": "^8.20.0"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
-    "@types/node": "^25.5.0",
-    "@types/react": "^18.3.23",
+    "@types/node": "^25.9.13",
+    "@types/react": "^18.3.32",
     "tsup": "^8.5.1",
-    "typescript": "^5.7.3"
+    "typescript": "^5.9.3"
   },
   "private": false,
   "files": [

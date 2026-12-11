@@ -36,9 +36,9 @@
   "devDependencies": {
     "@napi-rs/cli": "^2.18.4",
     "@types/better-sqlite3": "^7.6.13",
-    "@types/node": "^25.5.0",
-    "better-sqlite3": "^12.8.0",
-    "typescript": "^5.7.3",
-    "vitest": "^4.1.2"
+    "@types/node": "^25.9.13",
+    "better-sqlite3": "^12.11.1",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
   }
 }
