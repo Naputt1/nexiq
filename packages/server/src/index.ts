@@ -3,6 +3,11 @@ import { ProjectManager } from "./projectManager.js";
 import { BackendServer } from "./server.js";
 
 export { ProjectManager, BackendServer };
+export {
+  getFileTraceSummary,
+  resetFileTrace,
+  writeFileTrace,
+} from "./fileTrace.js";
 
 // If this file is run directly (e.g., pnpm start)
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -36,6 +36,7 @@ import {
   type MatchTier,
 } from "./entityMatcher.js";
 import { isTestFile } from "./testFile.js";
+import { instrumentDatabase, recordFile } from "./fileTrace.js";
 import {
   computeChangeImpact,
   resolveChangeImpactSeed,
@@ -595,6 +596,12 @@ export class ProjectManager {
           subProjects,
         );
         result.lastUsedAt = Date.now();
+        // Measure file coverage against the package DB `project.db` points at:
+        // its file paths are relative to that package's analysis root.
+        const subProjectPrefix = effectiveSubProject
+          ? this.relativeTracePrefix(projectPath, effectiveSubProject)
+          : "";
+        instrumentDatabase(result.db!.db, subProjectPrefix);
         this.projects.set(key, result);
         await this.evictIdleProjects(key);
         return result;
@@ -2291,6 +2298,7 @@ export class ProjectManager {
     const project = await this.openProject(projectPath, subProject);
 
     const normalizedPath = filePath.startsWith("/") ? filePath : `/${filePath}`;
+    this.traceFileAccess(projectPath, subProject, normalizedPath);
 
     const rows = project
       .db!.db.prepare(
@@ -2342,6 +2350,7 @@ export class ProjectManager {
   private packageDbHandle(
     project: ProjectInfo,
     dbPath: string,
+    packagePath?: string,
   ): Database.Database | null {
     if (!dbPath || !fs.existsSync(dbPath)) return null;
     const handles =
@@ -2351,11 +2360,66 @@ export class ProjectManager {
     if (cached) return cached;
     try {
       const db = new Database(dbPath, { readonly: true });
+      instrumentDatabase(db, this.packageTracePrefix(project, packagePath));
       handles.set(dbPath, db);
       return db;
     } catch {
       return null;
     }
+  }
+
+  /** Repo-relative prefix for a package DB's file paths. */
+  private packageTracePrefix(
+    project: ProjectInfo,
+    packagePath?: string,
+  ): string {
+    return packagePath
+      ? this.relativeTracePrefix(project.projectPath, packagePath)
+      : "";
+  }
+
+  /** Repo-relative prefix for a subProject, or "" when it escapes the root. */
+  private relativeTracePrefix(
+    projectPath: string,
+    subProject: string,
+  ): string {
+    const relative = path
+      .relative(projectPath, path.resolve(projectPath, subProject))
+      .replace(/\\/g, "/");
+    if (!relative || relative.startsWith("..")) return "";
+    return `/${relative}`;
+  }
+
+  /** Record a caller-supplied file path against the project's analysis root. */
+  private traceFileAccess(
+    projectPath: string,
+    subProject: string | undefined,
+    filePath: string,
+  ): void {
+    let file = filePath.replace(/\\/g, "/");
+    // Analysis paths are slash-relative ("/src/x"), so only a path under the
+    // project root is a real filesystem path that needs shortening.
+    const resolvedProject = path.resolve(projectPath);
+    if (
+      path.isAbsolute(file) &&
+      (file === resolvedProject || file.startsWith(`${resolvedProject}/`))
+    ) {
+      file = path.relative(resolvedProject, file).replace(/\\/g, "/");
+    }
+    let prefix = subProject
+      ? this.relativeTracePrefix(projectPath, subProject)
+      : "";
+    const bare = file.replace(/^\/+/, "");
+    const packagePath = prefix.slice(1);
+    if (
+      prefix &&
+      (bare === packagePath || bare.startsWith(`${packagePath}/`))
+    ) {
+      // A workspace-relative path already names the package.
+      file = bare.slice(prefix.length);
+      prefix = "";
+    }
+    recordFile(file, prefix);
   }
 
   /** Close cached package DB handles when a project leaves the cache. */
@@ -2396,7 +2460,11 @@ export class ProjectManager {
       const db =
         owningPackage.dbPath === project.sqlitePath
           ? project.db!.db
-          : this.packageDbHandle(project, owningPackage.dbPath);
+          : this.packageDbHandle(
+              project,
+              owningPackage.dbPath,
+              owningPackage.packagePath,
+            );
       if (db) {
         add({
           db,
@@ -2418,7 +2486,7 @@ export class ProjectManager {
       if (!pkg.db_path) continue;
       if (pkg.path === owningPackage?.packagePath) continue;
       if (pkg.db_path === project.sqlitePath || seen.has(pkg.db_path)) continue;
-      const db = this.packageDbHandle(project, pkg.db_path);
+      const db = this.packageDbHandle(project, pkg.db_path, pkg.path);
       if (!db) continue;
       add({
         db,
@@ -2467,7 +2535,7 @@ export class ProjectManager {
       for (const match of matches) {
         const pkg = packages.find((row) => row.name === match.package_name);
         if (!pkg || !pkg.db_path) continue;
-        const db = this.packageDbHandle(project, pkg.db_path);
+        const db = this.packageDbHandle(project, pkg.db_path, pkg.path);
         if (!db) continue;
         const rows = this.queryStartComponents(db, componentName);
         if (rows.length > 0) {
@@ -3463,7 +3531,7 @@ export class ProjectManager {
     const seenDbPaths = new Set<string>([project.sqlitePath]);
     for (const pkg of project.workspacePackageRows ?? []) {
       if (!pkg.db_path || seenDbPaths.has(pkg.db_path)) continue;
-      const db = this.packageDbHandle(project, pkg.db_path);
+      const db = this.packageDbHandle(project, pkg.db_path, pkg.path);
       if (!db) continue;
       seenDbPaths.add(pkg.db_path);
       sources.push({
@@ -3544,7 +3612,7 @@ export class ProjectManager {
     const seenDbPaths = new Set<string>([project.sqlitePath]);
     for (const pkg of project.workspacePackageRows ?? []) {
       if (!pkg.db_path || seenDbPaths.has(pkg.db_path)) continue;
-      const db = this.packageDbHandle(project, pkg.db_path);
+      const db = this.packageDbHandle(project, pkg.db_path, pkg.path);
       if (!db) continue;
       seenDbPaths.add(pkg.db_path);
       sources.push({
@@ -3873,6 +3941,7 @@ export class ProjectManager {
   ) {
     const project = await this.openProject(projectPath, subProject);
     const workspaceDbPath = this._findWorkspaceDb(projectPath, subProject);
+    this.traceFileAccess(projectPath, subProject, filePath);
 
     // Get local imports from the per-package DB
     const localImports = project
@@ -4216,6 +4285,7 @@ export class ProjectManager {
   ) {
     const project = await this.openProject(projectPath, subProject);
     const normalizedPath = filePath.startsWith("/") ? filePath : `/${filePath}`;
+    this.traceFileAccess(projectPath, subProject, normalizedPath);
 
     const rows = project
       .db!.db.prepare(
@@ -4276,6 +4346,7 @@ export class ProjectManager {
     );
     if (!fs.existsSync(fullPath))
       throw new Error(`File not found: ${filePath}`);
+    this.traceFileAccess(projectPath, subProject, filePath);
     const content = fs.readFileSync(fullPath, "utf-8");
     if (startLine != null) {
       const lines = content.split("\n");

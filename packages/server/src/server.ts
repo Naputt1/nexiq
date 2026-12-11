@@ -17,6 +17,7 @@ import {
 import { WebSocketServer, WebSocket } from "ws";
 import { minimatch } from "minimatch";
 import path from "node:path";
+import { withToolTrace } from "./fileTrace.js";
 
 export interface GetSymbolInfoArgs {
   projectPath: string;
@@ -893,6 +894,10 @@ export class BackendServer {
   }
 
   public async handleCallTool(toolCall: ToolCall) {
+    return withToolTrace(toolCall.name, () => this.dispatchToolCall(toolCall));
+  }
+
+  private async dispatchToolCall(toolCall: ToolCall) {
     // Handle extension tools
     const extensions = this.projectManager.getAllExtensions();
     for (const ext of extensions) {
