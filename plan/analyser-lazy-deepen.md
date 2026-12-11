@@ -70,7 +70,44 @@ package that is 0.8–1.2 s per call — more than the query. Deepening is there
 only viable with a resident package cache in the server, which is why the
 resident work is part of the substrate and not an optimisation.
 
+## Server wiring (this branch)
+
+`"analysisTier": "index"` in `nexiq.config.json` now reaches the analysis
+worker, so a cold open stores index rows and answers queries by deepening the
+files they are about.
+
+- `ProjectDeepener` (`packages/server/src/deepen.ts`) holds every package
+  database open, resolves a file path to its package, and deepens with
+  `deepenFiles` in resident mode. Its outcome reports packages touched, files
+  deepened and files that failed.
+- `ProjectInfo` carries the resolved package list, the tier read from the rows
+  (once, on first query, so opening costs no extra connection) and the lazily
+  created deepener. A watcher re-analysis disposes the deepener and clears the
+  cached tier, because it rewrote the databases under them.
+- `findSymbol` deepens the files that declare the queried symbol (capped at 20
+  per query) and re-reads, so props and declaration data come from full rows.
+  Usage answers stay labelled `completeness: "partial"` with a reason, because
+  render edges are stored by the *consumer* files.
+- A full-tier project is untouched: no deepener, `completeness: "verified"`.
+
+Measured on the deepened OpenChamber cache: a warm `analyzeProject` over it
+returns in 1.12 s (0.80 s on the second run), so re-running analysis after
+deepening is cheap; the resident deepener is still what keeps single queries at
+query cost.
+
+### What the index tier cannot answer yet
+
+`relations` is empty at the index tier — render, hook and re-export edges are
+all derived during the full traversal. So graph-wide tools (`get_relations`,
+`get_change_impact`, `trace_data_flow`, `find_unused_exports`,
+`get_component_hierarchy`) are not wired to the deepener and must not be served
+from index rows. Import entities do carry the resolved `source` path, so
+deepening a symbol's direct importers (and their importers, capped) is the next
+step for complete usage answers; that is a follow-up PR.
+
 ## Next
 
-Land the hardened deepen PR (steps above through tests), then server wiring, then
-the OpenChamber numbers.
+1. Deepen importers for usage queries (depth 2, capped) so `get_symbol_info`
+   can report verified usages at the index tier.
+2. Run the OpenChamber scripted session at the index tier and record first-query
+   latency and total server work.

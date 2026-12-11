@@ -4,8 +4,17 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { minimatch } from "minimatch";
 import * as watcher from "@parcel/watcher";
-import { analyzeProject, readMemoryBudget } from "@nexiq/analyser";
+import {
+  analyzeProject,
+  readMemoryBudget,
+  type AnalyserTier,
+} from "@nexiq/analyser";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
+import {
+  ProjectDeepener,
+  type DeepenOutcome,
+  type DeepenPackage,
+} from "./deepen.js";
 import Database from "better-sqlite3";
 import {
   type JsonData,
@@ -272,6 +281,13 @@ export interface PackageJson {
   workspaces?: string[] | { packages?: string[] };
 }
 
+/**
+ * Upper bound on how many definition files one symbol query deepens. A name
+ * declared in more files than this stays index-tier for the rest; the answer
+ * reports partial completeness rather than stalling the query.
+ */
+const MAX_DEEPEN_FILES_PER_QUERY = 20;
+
 export interface WorkspacePackageRecord {
   name: string;
   path: string;
@@ -309,6 +325,24 @@ export interface ProjectInfo {
   closed?: boolean;
   /** User labels, mirrored from the `labels` table. */
   labels?: Map<string, string[]>;
+  /**
+   * Completeness of the stored analysis. `"index"` means at least one package
+   * database holds index-only rows: definitions and imports are complete, but
+   * a file's props and renders are only present once it has been deepened.
+   */
+  analysisTier?: AnalyserTier;
+  /**
+   * Package directories and their databases, resolved once at open. Used to
+   * read the stored tier and to build the deepener.
+   */
+  deepenPackages?: DeepenPackage[];
+  /**
+   * Tier of the stored rows, read on the first query that needs it. Undefined
+   * until then, and cleared whenever a re-analysis rewrites the databases.
+   */
+  analysisTierCache?: AnalyserTier;
+  /** Deepens index-tier files on demand; created on first use. */
+  deepener?: ProjectDeepener;
   /**
    * Lazily opened read-only workspace package DB handles. Reused across graph
    * queries and closed when the project is evicted or closed.
@@ -798,6 +832,7 @@ export class ProjectManager {
       sqlitePath?: string;
       analysisPaths?: string[];
       monorepo?: boolean;
+      tier?: AnalyserTier;
     },
   ): Promise<JsonData> {
     if (process.env.VITEST) {
@@ -855,6 +890,7 @@ export class ProjectManager {
       sqlitePath?: string;
       analysisPaths?: string[];
       monorepo?: boolean;
+      tier?: AnalyserTier;
     },
   ): Promise<JsonData> {
     const workerPath = fileURLToPath(
@@ -1064,6 +1100,7 @@ export class ProjectManager {
     // Load config
     const configPath = path.join(cacheRoot, "nexiq.config.json");
     let ignorePatterns: string[] | undefined;
+    let analysisTier: AnalyserTier | undefined;
     let extensionNames: string[] = [];
 
     if (fs.existsSync(configPath)) {
@@ -1072,6 +1109,7 @@ export class ProjectManager {
           fs.readFileSync(configPath, "utf-8"),
         ) as NexiqConfig;
         ignorePatterns = config.ignorePatterns;
+        analysisTier = config.analysisTier;
         extensionNames = config.extensions || [];
       } catch (e: unknown) {
         console.warn("Failed to load config for project", e);
@@ -1120,6 +1158,7 @@ export class ProjectManager {
           path.join(projectPath, p.replace(/^\/+/, "")),
         ),
         monorepo: subProjects && subProjects.length > 0 ? true : undefined,
+        tier: analysisTier,
       },
     );
 
@@ -1184,6 +1223,14 @@ export class ProjectManager {
       // Not a workspace DB, use as-is
     }
 
+    // A cold run can store only the index tier (config `analysisTier`); the
+    // package list lets a later query read the stored tier and deepen files.
+    projectInfo.deepenPackages = this.deepenPackages(
+      projectInfo,
+      analysisPath,
+      cacheRoot,
+    );
+
     // Run router scanners against the cache database after analysis completes.
     await this.runRouteScanners(projectInfo, {
       projectRoot: analysisPath,
@@ -1244,6 +1291,9 @@ export class ProjectManager {
               if (projectInfo.closed) return;
 
               projectInfo.graph = newGraph;
+              // The run rewrote the package databases; the resident deepen
+              // connections and the recorded tier belong to the old rows.
+              this.resetDeepener(projectInfo);
               if (
                 this.graphCacheEnabled() &&
                 process.env.MODE !== "production" &&
@@ -1567,11 +1617,11 @@ export class ProjectManager {
       matchesExclude(filePath) && !isTestFile(filePath);
 
     // 1. Find the symbol's definition(s)
-    let definitions: ExtendedSymbolRow[];
-    if (strict) {
-      definitions = project
-        .db!.db.prepare(
-          `
+    const readDefinitions = (): ExtendedSymbolRow[] =>
+      strict
+        ? (project
+            .db!.db.prepare(
+              `
           SELECT s.*, f.path as file, e.line, e.column, e.kind, e.type, e.data_json 
           FROM symbols s
           JOIN entities e ON s.entity_id = e.id
@@ -1579,12 +1629,11 @@ export class ProjectManager {
           JOIN files f ON sc.file_id = f.id
           WHERE s.name = ? and e.kind != 'import'
         `,
-        )
-        .all(query) as ExtendedSymbolRow[];
-    } else {
-      definitions = project
-        .db!.db.prepare(
-          `
+            )
+            .all(query) as ExtendedSymbolRow[])
+        : (project
+            .db!.db.prepare(
+              `
           SELECT s.*, f.path as file, e.line, e.column, e.kind, e.type, e.data_json 
           FROM symbols s
           JOIN entities e ON s.entity_id = e.id
@@ -1592,8 +1641,26 @@ export class ProjectManager {
           JOIN files f ON sc.file_id = f.id
           WHERE (s.name = ? OR s.name LIKE ?) and e.kind != 'import'
         `,
-        )
-        .all(query, `%${query}%`) as ExtendedSymbolRow[];
+            )
+            .all(query, `%${query}%`) as ExtendedSymbolRow[]);
+
+    let definitions = readDefinitions();
+    // Index-tier rows carry no props and no render edges: deepen the files
+    // that declare the symbol, then re-read so the answer is built from full
+    // data. A failed deepen leaves the partial rows in place and is reported
+    // through `completeness` below.
+    const deepenOutcome =
+      this.projectTier(project) === "index" && definitions.length > 0
+        ? await this.deepenProjectFiles(
+            project,
+            [...new Set(definitions.map((definition) => definition.file))].slice(
+              0,
+              MAX_DEEPEN_FILES_PER_QUERY,
+            ),
+          ).catch(() => undefined)
+        : undefined;
+    if (deepenOutcome && deepenOutcome.filesDeepened > 0) {
+      definitions = readDefinitions();
     }
 
     for (const def of definitions) {
@@ -2008,12 +2075,48 @@ export class ProjectManager {
       };
     }
 
+    const tierReason = this.indexTierPartialReason(
+      project,
+      includeUsages,
+      deepenOutcome,
+    );
     return {
       definitions: definitions_results,
       externalUsages,
       references,
-      completeness: "verified",
+      completeness: tierReason ? "partial" : "verified",
+      ...(tierReason ? { partialReason: tierReason } : {}),
     };
+  }
+
+  /**
+   * Why an index-tier answer cannot be called verified, or undefined when the
+   * project holds full rows. Deepening recovers the definition files (props,
+   * declarations), but render usages are stored by the consumer files, so a
+   * usage query stays partial until those files are deepened too.
+   */
+  private indexTierPartialReason(
+    project: ProjectInfo,
+    includeUsages: boolean,
+    deepenOutcome: DeepenOutcome | undefined,
+  ): string | undefined {
+    if (this.projectTier(project) !== "index") return undefined;
+    if (deepenOutcome && deepenOutcome.filesFailed > 0) {
+      return (
+        `${deepenOutcome.filesFailed} file(s) holding this symbol could not be ` +
+        `deepened, so their props and edges are missing. ` +
+        `Re-run the analysis with \`"analysisTier": "full"\` if the answer must be exact.`
+      );
+    }
+    if (includeUsages) {
+      return (
+        "This project is analysed at the index tier: definitions and props are " +
+        "complete for the queried files, but render usages are recorded in the " +
+        "consumer files, which have not been deepened. Treat the usage list as " +
+        "a lower bound."
+      );
+    }
+    return undefined;
   }
 
   async getSymbolUsagesWithContext(
@@ -2358,8 +2461,116 @@ export class ProjectManager {
     }
   }
 
+  private deepenPackages(
+    project: ProjectInfo,
+    analysisPath: string,
+    cacheRoot: string,
+  ): DeepenPackage[] {
+    // Rows written before `db_path` existed, and test fixtures, can lack it;
+    // such a package cannot be deepened, so the single-package entry covers
+    // the root database instead.
+    const rows = (project.workspacePackageRows ?? []).filter(
+      (row) => typeof row.path === "string" && typeof row.db_path === "string",
+    );
+    if (rows.length > 0) {
+      return rows.map((row) => ({
+        srcDir: path.isAbsolute(row.path)
+          ? row.path
+          : path.resolve(cacheRoot, row.path),
+        packageDbPath: path.isAbsolute(row.db_path)
+          ? row.db_path
+          : path.resolve(cacheRoot, row.db_path),
+      }));
+    }
+    return [{ srcDir: analysisPath, packageDbPath: project.sqlitePath }];
+  }
+
+  /**
+   * The tier is a property of the stored rows, not of the config: a package
+   * database written before the setting changed keeps its rows, and a single
+   * index-tier package makes the project's answers partial. Read on first use
+   * so opening a project costs no extra database connection.
+   */
+  private projectTier(project: ProjectInfo): AnalyserTier {
+    if (!project.analysisTierCache) {
+      project.analysisTierCache = this.readAnalysisTier(
+        project.deepenPackages ?? [],
+      );
+    }
+    return project.analysisTierCache;
+  }
+
+  /** The deepener for an index-tier project, created on first use. */
+  private projectDeepener(project: ProjectInfo): ProjectDeepener | undefined {
+    if (this.projectTier(project) !== "index") return undefined;
+    if (!project.deepener) {
+      project.deepener = new ProjectDeepener(project.deepenPackages ?? []);
+    }
+    return project.deepener;
+  }
+
+  /**
+   * Drop the deepener and the recorded tier after a re-analysis rewrote the
+   * package databases under it. The next query re-reads the tier.
+   */
+  private resetDeepener(project: ProjectInfo): void {
+    project.deepener?.dispose();
+    project.deepener = undefined;
+    project.analysisTierCache = undefined;
+  }
+
+  private readAnalysisTier(packages: readonly DeepenPackage[]): AnalyserTier {
+    for (const pkg of packages) {
+      let db: SqliteDB | undefined;
+      try {
+        db = new SqliteDB(pkg.packageDbPath, { readonly: true });
+        if (db.getAnalysisTierSummary().index > 0) return "index";
+      } catch {
+        // Unreadable package database: no tier to report, the next run
+        // rewrites it.
+      } finally {
+        db?.close();
+      }
+    }
+    return "full";
+  }
+
+  /**
+   * Deepen index-tier files so a query sees their full analysis (props,
+   * renders, usage edges). Returns undefined for a full-tier project, which
+   * needs no work, and never deepens a file twice.
+   */
+  async deepenFilesForProject(
+    projectPath: string,
+    subProject: string | undefined,
+    filePaths: readonly string[],
+  ): Promise<DeepenOutcome | undefined> {
+    if (filePaths.length === 0) return undefined;
+    const project = await this.openProject(projectPath, subProject);
+    return this.deepenProjectFiles(project, filePaths);
+  }
+
+  /** Deepen `filePaths` inside an already-open project record. */
+  private async deepenProjectFiles(
+    project: ProjectInfo,
+    filePaths: readonly string[],
+  ): Promise<DeepenOutcome | undefined> {
+    const deepener = this.projectDeepener(project);
+    if (!deepener || filePaths.length === 0) return undefined;
+    const outcome = await deepener.ensureDeepened(filePaths);
+    // Node details embed the file's full data; drop them so the next read
+    // rebuilds from the deepened rows.
+    project.nodeDetailCache.clear();
+    return outcome;
+  }
+
   /** Close cached package DB handles when a project leaves the cache. */
   private closePackageDbHandles(project: ProjectInfo) {
+    // Resident deepen connections are tied to the same lifetime as the cached
+    // package handles: both hold the package DBs open and both go stale when a
+    // watcher re-analysis rewrites them.
+    project.deepener?.dispose();
+    project.deepener = undefined;
     const handles = project.packageDbHandles;
     if (!handles) return;
     for (const db of handles.values()) {
