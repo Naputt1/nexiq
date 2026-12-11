@@ -1,0 +1,76 @@
+# Analyser two-tier: index + deepen on read
+
+Status: in progress. Branch `perf/analyser-lazy-deepen` (based on `282dd97`, the
+merged index tier #227).
+
+## Why
+
+Cold analysis of a large workspace (OpenChamber, 8,586 files) takes ~60–86 s
+while a warm open is ~1 s. Measurement showed a session touches ~2.6 % of files
+(226/8,586 over 34 scripted calls), so building only an index tier first and
+refilling files on demand can cut the first answer to ~28 s.
+
+The index tier alone is merged (#227, off by default). It is not user-facing:
+nothing wires it yet.
+
+## Steps
+
+- [x] Index-only tier (imports/exports/top-level declarations/TS types).
+- [x] Deepen path that refills one file's full analysis into an index DB,
+      proven byte-identical to a full run (8,586 files, 0 diffs).
+- [x] Resident reuse across deepen calls (package loaded once).
+- [x] Reviewable deepen PR: rebased onto main, resident-reuse corrections.
+- [x] Per-file tier marker in the schema (`files.analysis_tier`, schema v18) so
+      tools can report completeness instead of silently answering from a
+      partial graph. A full run re-analyses index rows instead of skipping them.
+- [x] Replace `saveEdges` ghost-edge behaviour: delete the deepened files' old
+      edges before upserting the new ones (`SqliteDB.deleteEdgesForFiles`).
+      The same delete now runs on every full re-analysis (#233), so a warm run
+      no longer keeps a render edge the new tree dropped.
+- [x] Explicit `tier` option through `analyzeProject` (no env-var selection).
+- [x] Tests: reuse, refresh, mismatch errors, busy refusal, failed file, imports
+      context incl. ghost edges, stale context rows, empty targets, and a warm
+      re-analysis (full path) matching a cold one after a render is removed.
+- [ ] Server integration (follow-up PR): per-package resident in
+      `projectManager`, tier-0 fast path on cold cache + large project,
+      deepen-on-read for tools that need deep data, completeness in responses.
+      This PR is analyser-only: the index graph must not reach MCP answers
+      before on-demand deepening and graph patching exist.
+- [x] Evidence: `gate` rerun on OpenChamber after the rebase (numbers below).
+- [ ] Multi-session coverage data (not one scripted session).
+
+Scripts `bench.ts`, `gate.ts`, `resident.ts` used for these numbers ship under
+`packages/analyser/scripts/lazy/`. They default to `benchmarks/projects/large`
+and take `--root` for a bigger corpus.
+
+## Measurements so far
+
+| | value |
+|---|---|
+| index cold (OpenChamber, load 3.6) | 28.1 s, 471 MB |
+| full cold (same run) | 80.6 s |
+| deepen everything (same run) | 78.9 s (9.2 ms/file, 5.2 ms traverse-only) |
+| index + deepen everything | 107 s — worse than one full run, as designed |
+| exactness (last run, after the ghost-edge fix) | 8,598 files, 0 diffs, 0 pointers |
+| resident narrow query | 77–237 ms (1–12 files) |
+| per-call package load | +0.72–1.1 s per call |
+| break-even coverage | ~48 % of files |
+| scripted session coverage | 2.63 % (226/8,586, 34 calls) |
+| gate re-run after rebasing onto #231 (load 7.4) | index 28.9 s / 471 MB, full 82.7 s, deepen-all 80.0 s, 0 diffs |
+
+The 59.7 s full run measured before the rebase is not comparable; the numbers
+above come from one gate run each and are internally comparable (index is
+2.9× faster than full). Deepen-all being slower
+than one full run is the reason deepen is per-query, not per-project.
+
+## Correction that matters
+
+A deepen call re-loads the package into `ComponentDB` today. Without a resident
+package that is 0.8–1.2 s per call — more than the query. Deepening is therefore
+only viable with a resident package cache in the server, which is why the
+resident work is part of the substrate and not an optimisation.
+
+## Next
+
+Land the hardened deepen PR (steps above through tests), then server wiring, then
+the OpenChamber numbers.

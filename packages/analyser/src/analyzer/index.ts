@@ -2,6 +2,7 @@ import type { JsonData } from "@nexiq/shared";
 import type { PackageJson } from "../db/packageJson.ts";
 import type { SqliteDB } from "../db/sqlite.ts";
 import type {
+  AnalyserTier,
   GraphOutputMode,
   PackageAnalysisSummary,
   PhaseCallback,
@@ -22,6 +23,7 @@ async function analyzeFiles(
     outFile?: string | undefined;
     pretty?: boolean | undefined;
     filesSkippedLarge?: number | undefined;
+    tier?: AnalyserTier | undefined;
   },
 ) {
   const master = new PackageMaster({
@@ -32,6 +34,7 @@ async function analyzeFiles(
     cacheData,
     sqlite,
     threads,
+    tier: output?.tier ?? "full",
     onPhase,
     graphOutput: output?.graphOutput,
     outFile: output?.outFile,

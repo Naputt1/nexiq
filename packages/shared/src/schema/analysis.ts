@@ -8,7 +8,7 @@ import type { Database } from "better-sqlite3";
  * cached database from a different version instead of silently reading a
  * partial schema.
  */
-export const ANALYSIS_SCHEMA_VERSION = 17; // v17: aliased JSX render trees stored once in file_blobs.
+export const ANALYSIS_SCHEMA_VERSION = 18; // v18: files.analysis_tier records index vs full completeness.
 
 /** Source tables every graph view consumer must be able to read. */
 export const ANALYSIS_SOURCE_TABLES = [
@@ -39,6 +39,7 @@ export const ANALYSIS_SOURCE_COLUMNS = {
     "default_export",
     "star_exports_json",
     "entry_point",
+    "analysis_tier",
   ],
   scopes: [
     "id",
@@ -119,6 +120,7 @@ export const ANALYSIS_SOURCE_DDL = `
     default_export TEXT,
     star_exports_json TEXT,
     entry_point TEXT,
+    analysis_tier TEXT NOT NULL DEFAULT 'full',
     FOREIGN KEY (package_id) REFERENCES packages (id) ON DELETE SET NULL
   );
 

@@ -1125,6 +1125,10 @@ export class ComponentDB {
     this.files.replace(file, data);
   }
 
+  public removeFile(file: string) {
+    this.files.remove(file);
+  }
+
   public hasMatchingContent(fileName: string, hash: string) {
     return this.files.hasMatchingContent(fileName, hash);
   }

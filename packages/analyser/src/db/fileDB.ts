@@ -1755,6 +1755,14 @@ export class FileDB {
     this.files.set(filename, file);
   }
 
+  /**
+   * Drops a file from the live set. Used after a failed traversal: the empty
+   * File `add()` installed must not stay behind for later resolution passes.
+   */
+  public remove(filename: string) {
+    this.files.delete(filename);
+  }
+
   public getBlockedVars(fileName: string) {
     const file = this.files.get(fileName);
     return file?.getBlockedVars();

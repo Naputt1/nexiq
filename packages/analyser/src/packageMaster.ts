@@ -24,6 +24,7 @@ import { buildVisitors } from "./analyzer/visitors.ts";
 import { classifyFile } from "./analyzer/fileKind.ts";
 import { createUsageCollector } from "./analyzer/usageCollector.ts";
 import type {
+  AnalyserTier,
   DeferredResolveTask,
   FileTaskMessage,
   FileRunStatus,
@@ -292,6 +293,8 @@ export interface PackageMasterOptions {
   cacheData: JsonData | undefined;
   sqlite: SqliteDB | undefined;
   threads: number | undefined;
+  /** Per-file analysis tier. Defaults to "full". */
+  tier?: AnalyserTier | undefined;
   onPhase?: PhaseCallback | undefined;
   /** Output mode for the package graph's files (see AnalyzeProjectOptions). */
   graphOutput?: GraphOutputMode | undefined;
@@ -320,6 +323,7 @@ export class PackageMaster {
   private readonly cacheData: JsonData | undefined;
   private readonly sqlite: SqliteDB | undefined;
   private readonly threads: number;
+  private readonly tier: AnalyserTier;
   private readonly gcState = { n: 0 };
   private readonly onPhase: PhaseCallback | undefined;
   private readonly graphOutput: GraphOutputMode | undefined;
@@ -349,6 +353,7 @@ export class PackageMaster {
     this.packageJson = options.packageJson;
     this.cacheData = options.cacheData;
     this.sqlite = options.sqlite;
+    this.tier = options.tier ?? "full";
     this.onPhase = options.onPhase;
     this.graphOutput = options.graphOutput;
     this.outFile = options.outFile;
@@ -567,7 +572,10 @@ export class PackageMaster {
 
     const usage = createUsageCollector(this.componentDB, fileName);
 
-    traverseFn(ast, buildVisitors(this.componentDB, fileName, kind, usage));
+    traverseFn(
+      ast,
+      buildVisitors(this.componentDB, fileName, kind, usage, this.tier),
+    );
 
     this.componentDB.clearStack();
 
@@ -816,6 +824,13 @@ export class PackageMaster {
                 fileNameWithSlash,
                 stamp.hash,
               );
+            // A full run must not skip a file that only has the index tier:
+            // the blob exists and hashes match, but it lacks the deep data
+            // this run is meant to produce. The reverse is fine — an index
+            // run keeps a full blob rather than downgrading it.
+            if (unchanged && this.tier === "full" && stamp.tier === "index") {
+              unchanged = false;
+            }
           }
           if (unchanged) {
             fileCache = this.sqlite.getLatestSuccessfulFileResult(
@@ -934,6 +949,7 @@ export class PackageMaster {
           viteAliases: this.viteAliases,
           packageJsonData: this.packageJson.rawData,
           runId: this.runId,
+          tier: this.tier,
           tsConfigMap: this.tsConfigManager.toJSON(),
           tsConfigBaseUrl: this.tsConfigBaseUrl,
           knownFilePaths: [...this.knownFilePaths],
@@ -1132,9 +1148,15 @@ export class PackageMaster {
         persistFiles,
         this.runId,
         this.packageRow?.id,
+        this.tier,
       );
       this.sqliteWriteMs = performance.now() - sqliteWriteStart;
       this.onPhase?.("sqliteWrite", this.sqliteWriteMs);
+      // A re-analysis replaces the files' rows, but saveEdges only upserts:
+      // an edge the new tree no longer derives (a removed JSX child, a hook
+      // that stops resolving) would otherwise survive as a ghost. Drop the
+      // re-analysed files' edges first, then write the final set.
+      this.sqlite.deleteEdgesForFiles(succeededFiles);
       this.sqlite.saveEdges(edges);
 
       const packages = this.packageJson.getAllLoadedPackages();
