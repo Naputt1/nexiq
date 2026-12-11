@@ -101,7 +101,11 @@ export default function VariableDeclarator(
           type: "context";
           extra: { context: string | undefined };
         }
-      | { type: "hook"; extra: { call: { id: string; name: string } } }
+      | {
+          type: "hook";
+          extra: { call: { id: string; name: string } };
+          isReact?: boolean;
+        }
       | null,
   ): string | undefined => {
     const init = nodePath.node.init;
@@ -168,12 +172,17 @@ export default function VariableDeclarator(
       } else if (special.type === "hook") {
         const parent = getVariableComponentName(nodePath);
         if (parent != null) {
-          currentId = componentDB.comAddCallHook(pLoc, fileName, {
-            name: pattern,
-            loc: pLoc,
-            dependencies: {},
-            ...special.extra,
-          });
+          currentId = componentDB.comAddCallHook(
+            pLoc,
+            fileName,
+            {
+              name: pattern,
+              loc: pLoc,
+              dependencies: {},
+              ...special.extra,
+            },
+            special.isReact,
+          );
         }
       } else if (special.type === "context") {
         const parent = getVariableComponentName(nodePath);
@@ -888,6 +897,7 @@ export default function VariableDeclarator(
         } else if (hookInfo) {
           processPattern(nodePath, id, undefined, {
             type: "hook",
+            isReact: hookInfo.isReact,
             extra: {
               call: {
                 id: getDeterministicId(hookInfo.name),
