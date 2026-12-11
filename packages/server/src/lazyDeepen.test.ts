@@ -122,6 +122,31 @@ describe("ProjectDeepener", () => {
     }
   });
 
+  it("deepens every remaining index file once and tracks stats", async () => {
+    const total = tierSummary(dbPath).total;
+    const deepener = new ProjectDeepener([
+      { srcDir: tmpRoot, packageDbPath: dbPath },
+    ]);
+    try {
+      const outcome = await deepener.ensureAllDeepened();
+      expect(outcome.filesDeepened).toBe(total);
+      expect(outcome.filesFailed).toBe(0);
+      const summary = tierSummary(dbPath);
+      expect(summary.index).toBe(0);
+      expect(summary.full).toBe(summary.total);
+
+      // Idempotent: nothing left to do, and the counters do not move.
+      const second = await deepener.ensureAllDeepened();
+      expect(second.filesDeepened).toBe(0);
+      expect(deepener.getStats()).toEqual({
+        filesDeepened: total,
+        calls: 1,
+      });
+    } finally {
+      deepener.dispose();
+    }
+  });
+
   it("does not deepen a file twice", async () => {
     const deepener = new ProjectDeepener([
       { srcDir: tmpRoot, packageDbPath: dbPath },
@@ -249,10 +274,94 @@ describe("ProjectManager lazy tier", () => {
     expect(result.definitions.length).toBe(1);
     // Props live in the entity data the index tier never wrote.
     expect(result.definitions[0]!.props?.length).toBeGreaterThan(0);
-    expect(tierSummary(projectDbPath(root)).full).toBe(1);
-    // Render usages are recorded by the consumer files, which stay indexed.
-    expect(result.completeness).toBe("partial");
-    expect(result.partialReason).toContain("index tier");
+    // The definition file and its importer (App.tsx, found through the
+    // import entities the index tier did write) are both deepened, so the
+    // usage list is complete and the answer is verified.
+    expect(tierSummary(projectDbPath(root)).full).toBe(2);
+    expect(result.completeness).toBe("verified");
+    const usages = result.definitions[0]!.usages ?? [];
+    expect(usages.length).toBeGreaterThan(0);
+    expect(JSON.stringify(usages)).toContain("App.tsx");
+  });
+
+  it("surfaces the stored tier and deepen counters in the project status", async () => {
+    const root = path.join(tmpRoot, "app");
+    createProject(root);
+    writeConfig(root, "index");
+    await manager.openProject(root);
+
+    const before = await manager.checkProjectStatus(root);
+    expect(before.analysisTier).toBe("index");
+    expect(before.indexFiles).toBeGreaterThan(0);
+    expect(before.totalFiles).toBe(before.indexFiles);
+    expect(before.deepenedFiles).toBe(0);
+
+    await manager.findSymbol(root, "Button", undefined, true, true, true);
+
+    const after = await manager.checkProjectStatus(root);
+    expect(after.deepenedFiles).toBe(2);
+    expect(after.indexFiles).toBe(after.totalFiles! - 2);
+  });
+
+  it("deepens the whole project for graph-wide tools instead of answering from index rows", async () => {
+    const root = path.join(tmpRoot, "app");
+    createProject(root);
+    writeConfig(root, "index");
+    await manager.openProject(root);
+
+    // Hierarchy: App renders Button; at the index tier the render edge does
+    // not exist, so this must deepen before answering.
+    const hierarchy = await manager.getComponentHierarchy(root, "App");
+    expect("hierarchies" in hierarchy).toBe(true);
+    if ("hierarchies" in hierarchy) {
+      expect(hierarchy.completeness).toBe("verified");
+      expect(JSON.stringify(hierarchy.hierarchies)).toContain("Button");
+    }
+    expect(tierSummary(projectDbPath(root)).index).toBe(0);
+
+    // Relations for Button: the App -> Button render edge is incoming.
+    const db = new SqliteDB(projectDbPath(root), { readonly: true });
+    const symbolId = (
+      db.db.prepare("SELECT id FROM symbols WHERE name = 'Button'").get() as
+        | { id: string }
+        | undefined
+    )?.id;
+    db.close();
+    expect(symbolId).toBeTruthy();
+    const relations = await manager.getRelations(root, symbolId!);
+    expect("error" in relations).toBe(false);
+    if (!("error" in relations)) {
+      expect(relations.completeness).toBe("verified");
+      expect(
+        relations.totalIncoming + relations.totalOutgoing,
+      ).toBeGreaterThan(0);
+    }
+
+    // Change impact of Button includes App.
+    const impact = await manager.getChangeImpact(root, {
+      symbolId: symbolId!,
+    });
+    expect("affected" in impact).toBe(true);
+    if ("affected" in impact) {
+      // Change impact is partial by construction (HOC/string references), but
+      // the App -> Button render edge must be present and the reason must not
+      // blame the tier: deepening ran before the traversal.
+      expect(JSON.stringify(impact.affected)).toContain("App.tsx");
+      expect(impact.partialReason ?? "").not.toContain("index tier");
+    }
+
+    // Data-flow trace from Button reaches App.
+    const trace = await manager.traceDataFlow(root, "Button", "label");
+    expect(trace.completeness).toBe("verified");
+    expect(JSON.stringify(trace.chain)).toContain("App");
+
+    // Unused exports: Button is used by App, so it must not be a candidate.
+    // (The result stays `partial` by construction; the candidate list is
+    // what deepening fixes.)
+    const unused = await manager.findUnusedExports(root);
+    expect(
+      unused.candidates.some((c) => c.exportName === "Button"),
+    ).toBe(false);
   });
 
   it("stays verified for a full-tier project", async () => {

@@ -13,9 +13,56 @@ export interface ProjectStatus {
   projectType: "vite" | "next" | "unknown";
   config: NexiqConfig | null;
   subProjects: SubProject[];
+  /**
+   * Stored analysis tier of an already-open project ("index" when only the
+   * index tier was built). Absent when the project is not open.
+   */
+  analysisTier?: "index" | "full";
+  /** Files still stored at the index tier (open projects only). */
+  indexFiles?: number;
+  /** All analysed files of the open project. */
+  totalFiles?: number;
+  /** Files deepened on demand since the project was opened. */
+  deepenedFiles?: number;
 }
 
 export type GraphViewType = "component" | "file" | "router" | "package";
+
+export interface AppSelectionState {
+  type: "node" | "edge";
+  id: string;
+}
+
+/**
+ * Persisted UI app state, exchanged over IPC between the nexiq-ui
+ * renderer and main process. Restored after commit 22b3f82 removed it
+ * as "dead" while the UI still depends on it.
+ */
+export interface AppStateData {
+  selectedSubProjects: string[];
+  centeredItemId: string | null;
+  selectedId: string | null;
+  selectedEdgeId?: string | null;
+  selectedItemType?: "node" | "edge" | null;
+  selected?: AppSelectionState | null;
+  isSidebarOpen: boolean;
+  activeTab: "projects" | "git";
+  selectedCommit: string | null;
+  gitComparisonEnabled?: boolean;
+  locked?: boolean;
+  viewport?: { x: number; y: number; zoom: number } | null;
+  view?: GraphViewType;
+  sidebar: {
+    right: {
+      width?: number;
+      height?: number;
+    };
+    bottom?: {
+      isOpen?: boolean;
+      height?: number;
+    };
+  };
+}
 
 export interface TypeDataParam {
   name: string;

@@ -23,6 +23,14 @@ export interface DeepenOutcome {
   packages: number;
 }
 
+/** Cumulative deepen activity of one `ProjectDeepener` (one open project). */
+export interface DeepenStats {
+  /** Files deepened since the deepener was created. */
+  filesDeepened: number;
+  /** `ensureDeepened`/`ensureAllDeepened` calls that ran a pass. */
+  calls: number;
+}
+
 /**
  * Deepens files of a project that was analysed at the index tier, on demand.
  *
@@ -41,10 +49,17 @@ export class ProjectDeepener {
   private readonly residents = new Map<string, DeepenReuse>();
   private readonly fileToPackage = new Map<string, DeepenPackage>();
   private readonly deepenablePackages = new Set<string>();
+  /**
+   * Files already deepened, keyed by package database + path: two packages
+   * can hold the same relative path (`/src/App.tsx`) and deepening one must
+   * not mark the other's file as done.
+   */
   private readonly deepened = new Set<string>();
   private readonly discoveredPackages = new Set<string>();
   private chain: Promise<void> = Promise.resolve();
   private disposed = false;
+  private statsFilesDeepened = 0;
+  private statsCalls = 0;
 
   constructor(packages: readonly DeepenPackage[]) {
     this.packages = packages;
@@ -64,6 +79,31 @@ export class ProjectDeepener {
       () => undefined,
     );
     return run;
+  }
+
+  /**
+   * Deepen every remaining index-tier file of every package. Graph-wide tools
+   * (hierarchy, relations, change impact, …) need the resolved graph of the
+   * whole project, which the index tier never built; answering them from
+   * index rows would silently return missing edges. Grouping is per package
+   * (not by path resolution) so two packages holding the same relative path
+   * are both deepened.
+   */
+  async ensureAllDeepened(): Promise<DeepenOutcome> {
+    const run = this.chain.then(() => this.runEnsureAll());
+    this.chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /** Cumulative deepen activity, for status surfaces and the tier decision. */
+  getStats(): DeepenStats {
+    return {
+      filesDeepened: this.statsFilesDeepened,
+      calls: this.statsCalls,
+    };
   }
 
   /** Close every resident package database. */
@@ -95,14 +135,65 @@ export class ProjectDeepener {
     const byPackage = new Map<DeepenPackage, string[]>();
     for (const filePath of filePaths) {
       const key = filePath.startsWith("/") ? filePath : `/${filePath}`;
-      if (this.deepened.has(key)) continue;
       const target = this.resolvePackage(key);
       if (!target) continue;
+      if (this.deepened.has(this.deepenedKey(target, key))) continue;
       const group = byPackage.get(target);
-      if (group) group.push(key);
-      else byPackage.set(target, [key]);
+      if (group) {
+        if (!group.includes(key)) group.push(key);
+      } else byPackage.set(target, [key]);
     }
 
+    await this.runGroups(byPackage, outcome);
+    return outcome;
+  }
+
+  private async runEnsureAll(): Promise<DeepenOutcome> {
+    if (this.disposed) {
+      throw new Error("ProjectDeepener was disposed");
+    }
+    const outcome: DeepenOutcome = {
+      filesDeepened: 0,
+      filesFailed: 0,
+      packages: 0,
+    };
+    const byPackage = new Map<DeepenPackage, string[]>();
+    for (const pkg of this.packages) {
+      this.discoveredPackages.add(pkg.packageDbPath);
+      let db: SqliteDB | undefined;
+      try {
+        db = new SqliteDB(pkg.packageDbPath, { readonly: true });
+        const tiers = db.getFileTiers();
+        let hasIndex = false;
+        for (const [filePath, tier] of tiers) {
+          if (!this.fileToPackage.has(filePath)) {
+            this.fileToPackage.set(filePath, pkg);
+          }
+          if (tier !== "index") continue;
+          hasIndex = true;
+          if (this.deepened.has(this.deepenedKey(pkg, filePath))) continue;
+          const group = byPackage.get(pkg);
+          if (group) group.push(filePath);
+          else byPackage.set(pkg, [filePath]);
+        }
+        if (hasIndex) this.deepenablePackages.add(pkg.packageDbPath);
+      } catch {
+        // A missing or unreadable package database cannot be deepened; the
+        // caller reports the answer as partial.
+        continue;
+      } finally {
+        db?.close();
+      }
+    }
+
+    await this.runGroups(byPackage, outcome);
+    return outcome;
+  }
+
+  private async runGroups(
+    byPackage: Map<DeepenPackage, string[]>,
+    outcome: DeepenOutcome,
+  ): Promise<void> {
     for (const [target, files] of byPackage) {
       const result = await deepenFiles({
         srcDir: target.srcDir,
@@ -114,9 +205,18 @@ export class ProjectDeepener {
       outcome.packages += 1;
       outcome.filesDeepened += result.filesDeepened;
       outcome.filesFailed += result.filesFailed;
-      for (const file of files) this.deepened.add(file);
+      for (const file of files) {
+        this.deepened.add(this.deepenedKey(target, file));
+      }
     }
-    return outcome;
+    if (outcome.packages > 0) {
+      this.statsCalls += 1;
+      this.statsFilesDeepened += outcome.filesDeepened;
+    }
+  }
+
+  private deepenedKey(pkg: DeepenPackage, filePath: string): string {
+    return `${pkg.packageDbPath}\n${filePath}`;
   }
 
   private residentFor(target: DeepenPackage): DeepenReuse {

@@ -98,16 +98,40 @@ query cost.
 ### What the index tier cannot answer yet
 
 `relations` is empty at the index tier — render, hook and re-export edges are
-all derived during the full traversal. So graph-wide tools (`get_relations`,
-`get_change_impact`, `trace_data_flow`, `find_unused_exports`,
-`get_component_hierarchy`) are not wired to the deepener and must not be served
-from index rows. Import entities do carry the resolved `source` path, so
-deepening a symbol's direct importers (and their importers, capped) is the next
-step for complete usage answers; that is a follow-up PR.
+all derived during the full traversal. Graph-wide tools therefore deepen every
+remaining index file before answering (see the follow-ups below) rather than
+serving missing edges from index rows.
+
+## Follow-ups landed after the server wiring
+
+- **`findSymbol` deepens importers.** The index tier stores import entities
+  with the resolved `source` path, so the files that import a definition file
+  are found from the root DB and deepened too (depth 1, capped at 200 per
+  query). Usage answers are `verified` only when every importer was deepened
+  in a single-package project; the 20-file definition cap, importer caps, and
+  failed deepens all flip the answer to `partial` with a reason naming the gap.
+  Multi-package projects keep the partial label for usages, because consumers
+  can hide in another package's database.
+- **Graph-wide tools deepen everything first.** `getComponentHierarchy`,
+  `getRelations` (now carrying `completeness`/`partialReason` like the other
+  tools), `traceDataFlow`, `getChangeImpact`, and `findUnusedExports` deepen
+  all remaining index files before answering, so they never silently return
+  missing edges from index rows. A failed deepen flips those answers to
+  `partial`. This is a once-per-project cost; later calls find nothing left.
+- **Tier state is surfaced.** `check_project_status` reports `analysisTier`,
+  `indexFiles`/`totalFiles`, and `deepenedFiles` for an open project, and the
+  UI shows an "Index analysis" badge with the deepened counts. The deepener
+  also keeps cumulative counters (`getStats()`: files deepened, deepen calls)
+  so the default-on decision below has data to consume.
+
+Still **opt-in** (`"analysisTier": "index"` in `nexiq.config.json`); flipping
+the default waits on multi-session coverage data — how many files real
+sessions touch versus the one scripted session's ~2.6%.
 
 ## Next
 
-1. Deepen importers for usage queries (depth 2, capped) so `get_symbol_info`
-   can report verified usages at the index tier.
+1. Cover multi-package importer discovery (search every package DB, not only
+   the root DB) so usage answers can be verified there too.
 2. Run the OpenChamber scripted session at the index tier and record first-query
-   latency and total server work.
+   latency and total server work; repeat across sessions for the default-on
+   decision.
