@@ -1152,6 +1152,11 @@ export class PackageMaster {
       );
       this.sqliteWriteMs = performance.now() - sqliteWriteStart;
       this.onPhase?.("sqliteWrite", this.sqliteWriteMs);
+      // A re-analysis replaces the files' rows, but saveEdges only upserts:
+      // an edge the new tree no longer derives (a removed JSX child, a hook
+      // that stops resolving) would otherwise survive as a ghost. Drop the
+      // re-analysed files' edges first, then write the final set.
+      this.sqlite.deleteEdgesForFiles(succeededFiles);
       this.sqlite.saveEdges(edges);
 
       const packages = this.packageJson.getAllLoadedPackages();

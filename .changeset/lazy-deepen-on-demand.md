@@ -20,9 +20,10 @@ scripted coverage) instead of the whole corpus.
   full row rather than downgrading it. Existing caches are dropped and rebuilt
   once on upgrade.
 - `deepenFiles` deletes the edges owned by the files it re-traverses before
-  writing new ones. Edges are keyed by content and written with an upsert, so
-  before this a component that stopped rendering another one kept a stale
-  `render` edge forever.
+  writing new ones, and a full re-analysis does the same for the files it
+  re-analysed. Edges are keyed by content and written with an upsert, so before
+  this a component that stopped rendering another one kept a stale `render`
+  edge in the stored graph forever (#233).
 - A resident (`reuse`) package now refreshes the fingerprint it deepened each
   file at, so a changed file is traversed again on the next call, and refuses
   concurrent use instead of interleaving two traversals on one `ComponentDB`.

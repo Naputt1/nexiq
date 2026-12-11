@@ -2015,6 +2015,19 @@ export class SqliteDB extends BaseSqliteDB {
    * file through the `from` side (entity/symbol declared in that file), which
    * is exactly how `File.getEdges()` produces them.
    */
+  /**
+   * Delete the edges a set of files' own analysis derived, so a re-run can
+   * replace them instead of upserting over them. `saveEdges` has no delete and
+   * edges carry `file_id = NULL`, so an edge the new tree no longer derives
+   * (a removed JSX child, a hook that stops resolving) would survive forever.
+   *
+   * An edge is anchored at the file whose tree produced it, but not always by
+   * the same endpoint: a hook edge is `from: the calling variable` (the walked
+   * file) and `to: the hook`, while a render edge is
+   * `from: rendered entity (possibly defined elsewhere)` and
+   * `to: the containing component`. So hook edges are owned by `from_id`, and a
+   * render edge belongs to a file if either endpoint is one of its entities.
+   */
   public deleteEdgesForFiles(filePaths: readonly string[]): number {
     if (filePaths.length === 0) return 0;
 
@@ -2023,24 +2036,33 @@ export class SqliteDB extends BaseSqliteDB {
     for (let i = 0; i < filePaths.length; i += chunkSize) {
       const chunk = filePaths.slice(i, i + chunkSize);
       const placeholders = chunk.map(() => "?").join(", ");
+      const ownedIds = `
+        SELECT e.id FROM entities e
+        JOIN scopes s ON e.scope_id = s.id
+        JOIN files f ON s.file_id = f.id
+        WHERE f.path IN (${placeholders})
+        UNION
+        SELECT sy.id FROM symbols sy
+        JOIN scopes s ON sy.scope_id = s.id
+        JOIN files f ON s.file_id = f.id
+        WHERE f.path IN (${placeholders})
+      `;
       const statement = this.db.prepare(`
         DELETE FROM relations
         WHERE file_id IS NULL
-          AND from_id IN (
-            SELECT e.id
-            FROM entities e
-            JOIN scopes s ON e.scope_id = s.id
-            JOIN files f ON s.file_id = f.id
-            WHERE f.path IN (${placeholders})
-            UNION
-            SELECT sy.id
-            FROM symbols sy
-            JOIN scopes s ON sy.scope_id = s.id
-            JOIN files f ON s.file_id = f.id
-            WHERE f.path IN (${placeholders})
+          AND (
+            (kind = 'hook' AND from_id IN (${ownedIds}))
+            OR (
+              kind <> 'hook'
+              AND (
+                from_id IN (${ownedIds})
+                OR to_id IN (${ownedIds})
+              )
+            )
           )
       `);
-      deleted += statement.run(...chunk, ...chunk).changes;
+      const params = [...chunk, ...chunk, ...chunk, ...chunk, ...chunk, ...chunk];
+      deleted += statement.run(...params).changes;
     }
     return deleted;
   }

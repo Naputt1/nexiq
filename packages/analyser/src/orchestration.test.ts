@@ -1966,4 +1966,56 @@ export function ClosureHost() {
       ),
     ).toBe(false);
   });
+
+  it("drops render edges a warm re-analysis no longer derives", async () => {
+    const projectDir = createTempDir("nexiq-ghost-edges-");
+    const sqlitePath = path.join(projectDir, "analysis.sqlite");
+    const coldPath = path.join(projectDir, "cold.sqlite");
+
+    writeJson(path.join(projectDir, "package.json"), {
+      name: "ghost-edge-project",
+      version: "1.0.0",
+      dependencies: { react: "^18.0.0" },
+    });
+    fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, "src", "Button.tsx"),
+      "export function Button() {\n  return <span>hi</span>;\n}\n",
+    );
+    const appPath = path.join(projectDir, "src", "App.tsx");
+    fs.writeFileSync(
+      appPath,
+      'import { Button } from "./Button";\n\nexport function App() {\n  return <div><Button /></div>;\n}\n',
+    );
+
+    const renderEdges = (dbPath: string) => {
+      const db = new Database(dbPath, { readonly: true });
+      try {
+        const rows = db
+          .prepare(
+            "SELECT from_id, to_id, line FROM relations WHERE file_id IS NULL AND kind = 'render' ORDER BY rowid",
+          )
+          .all() as { from_id: string; to_id: string; line: number }[];
+        return rows.map((row) => `${row.from_id}:${row.to_id}:${row.line}`);
+      } finally {
+        db.close();
+      }
+    };
+
+    await analyzeProject(projectDir, { sqlitePath, fileWorkerThreads: 1 });
+    expect(renderEdges(sqlitePath).length).toBeGreaterThan(0);
+
+    // App stops rendering Button: the old edges must not survive the warm run.
+    fs.writeFileSync(
+      appPath,
+      "export function App() {\n  return <div>plain</div>;\n}\n",
+    );
+    await analyzeProject(projectDir, { sqlitePath, fileWorkerThreads: 1 });
+
+    await analyzeProject(projectDir, {
+      sqlitePath: coldPath,
+      fileWorkerThreads: 1,
+    });
+    expect(renderEdges(sqlitePath)).toEqual(renderEdges(coldPath));
+  });
 });
