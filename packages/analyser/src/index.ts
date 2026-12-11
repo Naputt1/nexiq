@@ -6,6 +6,8 @@ export { deepenFiles } from "./deepen.ts";
 export type {
   DeepenFilesOptions,
   DeepenFilesResult,
+  DeepenResident,
+  DeepenReuse,
 } from "./deepen.ts";
 export { CentralMaster } from "./centralMaster.ts";
 export * from "./workspace.ts";

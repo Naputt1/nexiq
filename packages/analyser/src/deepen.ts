@@ -28,6 +28,28 @@ import type { PhaseCallback } from "./types.ts";
  * write path. Running it again on the same files produces the same rows, so
  * the operation is idempotent.
  */
+/**
+ * Live package state a caller can keep across `deepenFiles` calls: the loaded
+ * ComponentDB plus its open connection. Create an empty `DeepenReuse` and pass
+ * the same object to every call; the first call fills `resident`, later calls
+ * resolve against it instead of loading the package again.
+ */
+export interface DeepenResident {
+  srcDir: string;
+  packageDbPath: string;
+  sqlite: SqliteDB;
+  componentDB: ComponentDB;
+  known: Set<string>;
+  packageJson: PackageJson;
+  packageId: string | undefined;
+  /** Files whose rows are live in `componentDB` (context-loaded or traversed). */
+  loaded: Set<string>;
+}
+
+export interface DeepenReuse {
+  resident?: DeepenResident | undefined;
+}
+
 export interface DeepenFilesOptions {
   /** Package source directory (the analyser `srcDir`). */
   srcDir: string;
@@ -49,6 +71,13 @@ export interface DeepenFilesOptions {
    * Only valid because every other file's rows are already in the database.
    */
   context?: "package" | "imports" | undefined;
+  /**
+   * Keep the loaded package state between calls. With a reused resident the
+   * package is loaded once; every later call only traverses its targets,
+   * re-resolves and persists. Omit for a one-shot call that opens, loads and
+   * closes the package itself.
+   */
+  reuse?: DeepenReuse | undefined;
   onPhase?: PhaseCallback | undefined;
 }
 
@@ -85,10 +114,24 @@ export async function deepenFiles(
     return result;
   };
 
-  const sqlite = new SqliteDB(options.packageDbPath);
+  const resident = options.reuse?.resident;
+  if (resident) {
+    if (path.resolve(resident.srcDir) !== srcDir) {
+      throw new Error(
+        `reuse: srcDir mismatch (${resident.srcDir} vs ${srcDir})`,
+      );
+    }
+    if (path.resolve(resident.packageDbPath) !== path.resolve(options.packageDbPath)) {
+      throw new Error(
+        `reuse: packageDbPath mismatch (${resident.packageDbPath} vs ${options.packageDbPath})`,
+      );
+    }
+  }
+
+  const sqlite = resident?.sqlite ?? new SqliteDB(options.packageDbPath);
   try {
     const allPaths = sqlite.getPackageFilePaths();
-    const known = new Set(allPaths);
+    const known = resident?.known ?? new Set(allPaths);
     const targets =
       options.filePaths === undefined
         ? allPaths
@@ -99,25 +142,41 @@ export async function deepenFiles(
       }
     }
 
-    const packageJson = new PackageJson(srcDir);
-    const viteAliases = {
-      ...getViteAliases(getViteConfig(srcDir)),
-      ...getTsConfigAliases(srcDir),
-    };
-    const componentDB = new ComponentDB({
-      packageJson,
-      viteAliases,
-      dir: srcDir,
-      sqlite: undefined,
-      tsConfigManager: new TsConfigManager(srcDir),
-      tsConfigBaseUrl: getTsConfigBaseUrl(srcDir),
-      knownFilePaths: known,
-    });
+    const packageJson = resident?.packageJson ?? new PackageJson(srcDir);
+    const componentDB =
+      resident?.componentDB ??
+      new ComponentDB({
+        packageJson,
+        viteAliases: {
+          ...getViteAliases(getViteConfig(srcDir)),
+          ...getTsConfigAliases(srcDir),
+        },
+        dir: srcDir,
+        sqlite: undefined,
+        tsConfigManager: new TsConfigManager(srcDir),
+        tsConfigBaseUrl: getTsConfigBaseUrl(srcDir),
+        knownFilePaths: known,
+      });
 
     const runId =
       options.runId ??
       `deepen:${path.basename(srcDir) || srcDir}:${Date.now().toString()}`;
-    const packageId = packageJson.getPackageIdForFile(srcDir);
+    const packageId = resident
+      ? resident.packageId
+      : (packageJson.getPackageIdForFile(srcDir) ?? undefined);
+    if (options.reuse && !resident) {
+      options.reuse.resident = {
+        srcDir,
+        packageDbPath: path.resolve(options.packageDbPath),
+        sqlite,
+        componentDB,
+        known,
+        packageJson,
+        packageId,
+        loaded: new Set(),
+      };
+    }
+    const loaded = options.reuse?.resident?.loaded;
     sqlite.beginRun({
       id: runId,
       package_id: packageId ?? null,
@@ -134,7 +193,10 @@ export async function deepenFiles(
     // Files whose persisted rows supply resolve() context. The default is the
     // whole package (the same set a full run has in memory); "imports" starts
     // at the targets and follows their imports transitively.
-    const contextPaths = new Set(targets);
+    const contextPaths =
+      (options.context ?? "package") === "imports"
+        ? new Set(targets)
+        : new Set(allPaths);
     if ((options.context ?? "package") === "imports") {
       phase("deepenClosure", () => {
         const expanded = new Set<string>();
@@ -198,6 +260,7 @@ export async function deepenFiles(
           componentDB.replaceFile(fileKey, fileData);
           componentDB.loadBlockedVars(fileKey, blockedVars);
           deepenedKeys.push(fileKey);
+          loaded?.add(fileKey);
         } catch (error) {
           filesFailed++;
           const message =
@@ -227,6 +290,7 @@ export async function deepenFiles(
       // installed wholesale; change detection is not the point of this pass.
       for (const fileKey of contextPaths) {
         if (targetSet.has(fileKey)) continue;
+        if (loaded?.has(fileKey)) continue;
         const cached: ComponentFile | undefined =
           sqlite.getLatestSuccessfulFileResult(fileKey);
         if (!cached) continue;
@@ -235,6 +299,7 @@ export async function deepenFiles(
         if (blockedVars) {
           componentDB.loadBlockedVars(fileKey, blockedVars);
         }
+        loaded?.add(fileKey);
       }
     });
 
@@ -271,6 +336,8 @@ export async function deepenFiles(
       perFileAnalyzeMs,
     };
   } finally {
-    sqlite.close();
+    // A reused resident owns the connection; closing it would break the next
+    // call. The caller that created the resident is responsible for closing.
+    if (!options.reuse?.resident) sqlite.close();
   }
 }
