@@ -817,7 +817,57 @@ export class ComponentDB {
       };
     }
 
+    // A hook read from a dynamically imported module has no static import
+    // entry: `const m = await import("./mod")`, a destructured binding, or an
+    // object spread. The relation records the module, so resolve the name
+    // against its exports when exactly one target provides it.
+    const dynamicExport = this.resolveDynamicHookExport(fileName, hookName);
+    if (dynamicExport) {
+      return {
+        hookId: dynamicExport,
+        resolvedId: undefined,
+        unresolvedWorkspace: undefined,
+      };
+    }
+
     return null;
+  }
+
+  private resolveDynamicHookExport(
+    fileName: string,
+    hookName: string,
+  ): string | undefined {
+    const sourceFile = this.files.get(fileName);
+    const matches = new Set<string>();
+    for (const relation of sourceFile.relations) {
+      if (relation.kind !== "dynamic-import") continue;
+      if (!this.files.has(relation.to_id)) continue;
+      const id = this.files.get(relation.to_id).getExport(
+        {
+          localName: hookName,
+          importedName: hookName,
+          source: relation.to_id,
+          type: "named",
+          importKind: "value",
+        },
+        this.files,
+      );
+      if (id) matches.add(id);
+    }
+    return matches.size === 1 ? [...matches][0] : undefined;
+  }
+
+  /**
+   * Whether a hook call can still resolve. Every file is fully traversed
+   * before resolve() runs, so a name with no import, no binding and no
+   * dynamically imported definition is a value produced by another hook and
+   * will never gain a target.
+   */
+  private hasHookSource(fileName: string, hookName: string): boolean {
+    const file = this.files.get(fileName);
+    if (file.import.get(hookName)) return true;
+    if (file.var.getByName(hookName)) return true;
+    return this.resolveDynamicHookExport(fileName, hookName) !== undefined;
   }
 
   private _getExportId(
@@ -1482,6 +1532,15 @@ export class ComponentDB {
         if (handler) {
           const result = handler(this, task);
           if (result === false) {
+            // A hook read from a local value (`const { store: useX } =
+            // React.useContext(...)`, a hook returning a hook) can never
+            // resolve; nothing can appear after traversal is complete.
+            if (
+              task.type === "comResolveCallHook" &&
+              !this.hasHookSource(task.fileName, task.hook)
+            ) {
+              continue;
+            }
             this.addResolveTask(task);
           }
         }
@@ -1603,17 +1662,17 @@ export class ComponentDB {
   }
 
   /**
-   * Resolve a dynamic `import()` specifier to a project file. Only relative
-   * specifiers are considered: a bare or external package name is left alone
-   * rather than guessed into a bogus project path. The result must exist on
-   * disk (as an exact file, known extension, or directory index), which keeps
-   * the relation pointed at a module the analyser can actually see.
+   * Resolve a dynamic `import()` specifier to a project file. Aliases and
+   * workspace packages resolve like static imports; a bare external package
+   * name is returned unchanged by `getImportFileName` and stays unresolved
+   * rather than being guessed into a bogus project path. The result must exist
+   * on disk (as an exact file, known extension, or directory index), which
+   * keeps the relation pointed at a module the analyser can actually see.
    */
   public resolveDynamicImportTarget(
     name: string,
     fileName: string,
   ): string | undefined {
-    if (!name.startsWith(".")) return undefined;
     const resolved = this.getImportFileName(name, fileName);
     if (!resolved.startsWith("/") || resolved === name) return undefined;
     return this.projectPathExists(resolved) ? resolved : undefined;
@@ -1739,10 +1798,13 @@ export class ComponentDB {
       }
     }
 
-    // 2. Strip existing extension and try all known extensions
+    // 2. Strip a module extension and try all known extensions. A specifier
+    // like `./descriptor.fixture` has an extension-looking suffix that is part
+    // of the file name, so only real module extensions are stripped.
     const knownExts = [".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs"];
     const sourceExt = path.extname(source);
-    const sourceBase = sourceExt ? source.slice(0, -sourceExt.length) : source;
+    const isModuleExt = knownExts.includes(sourceExt) || sourceExt === ".json";
+    const sourceBase = isModuleExt ? source.slice(0, -sourceExt.length) : source;
 
     // If allowImportingTsExtensions is true and the source already has
     // a .ts/.tsx extension, don't strip it — the user intended the exact path.

@@ -201,4 +201,15 @@ describe("ComponentDB import target resolution", () => {
       "/src/missing.ts",
     );
   });
+
+  it("keeps a dotted file name instead of stripping it as an extension", () => {
+    // `descriptor.fixture` is a file name, not a module extension; stripping
+    // `.fixture` resolved the import to the unrelated `descriptor.ts`.
+    write("src/descriptor.fixture.ts", "export const fixture = 1;\n");
+    const db = makeDB(["/src/descriptor.fixture.ts"]);
+
+    expect(db.getImportFileName("./descriptor.fixture", "/src/App.tsx")).toBe(
+      "/src/descriptor.fixture.ts",
+    );
+  });
 });
