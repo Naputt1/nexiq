@@ -1819,4 +1819,151 @@ function useCounter() {
     ).toEqual([]);
     appDb?.close();
   });
+
+  it("links a component produced by a dynamic loader", async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "dynamic-loader-"));
+    const appDir = path.join(rootDir, "packages", "app");
+    const srcDir = path.join(appDir, "src");
+    fs.mkdirSync(path.join(srcDir, "hooks"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(rootDir, "package.json"),
+      JSON.stringify({
+        name: "dynamic-loader-root",
+        private: true,
+        workspaces: ["packages/*"],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(appDir, "package.json"),
+      JSON.stringify({ name: "@dynamic/app", version: "1.0.0" }),
+    );
+    fs.writeFileSync(
+      path.join(srcDir, "hooks", "useOnDemandComponent.ts"),
+      `import React from "react";
+
+export function useOnDemandComponent<Props extends object>(
+  needed: boolean,
+  load: () => Promise<React.ComponentType<Props>>,
+  onFailure: () => void,
+): React.ComponentType<Props> | null {
+  void needed;
+  void load;
+  void onFailure;
+  return null;
+}
+`,
+    );
+    fs.writeFileSync(
+      path.join(srcDir, "Dialog.tsx"),
+      `import React from "react";
+
+export function Dialog(props: { label: string }) {
+  return <div>{props.label}</div>;
+}
+`,
+    );
+    fs.writeFileSync(
+      path.join(srcDir, "components.ts"),
+      `export { Dialog } from "./Dialog";
+`,
+    );
+    fs.writeFileSync(
+      path.join(srcDir, "App.tsx"),
+      `import React from "react";
+import { useOnDemandComponent } from "./hooks/useOnDemandComponent";
+
+const loadDialog = () => import("./Dialog").then((module) => module.Dialog);
+const loadViaBarrel = () => import("./components").then((module) => module.Dialog);
+
+function loadClosure() {
+  return loadDialog();
+}
+
+export function Host() {
+  const Dialog = useOnDemandComponent(true, loadDialog, () => {});
+  return Dialog ? <Dialog label="settings" /> : null;
+}
+
+export function BarrelHost() {
+  const Dialog = useOnDemandComponent(true, loadViaBarrel, () => {});
+  return Dialog ? <Dialog label="barrel" /> : null;
+}
+
+export function ClosureHost() {
+  const Dialog = useOnDemandComponent(true, loadClosure, () => {});
+  return Dialog ? <Dialog label="closure" /> : null;
+}
+`,
+    );
+
+    const graph = await analyzeProject(rootDir, {
+      monorepo: true,
+      persist: true,
+      fileWorkerThreads: 1,
+      packageConcurrency: 1,
+      graphOutput: "memory",
+      packageDbDir: path.join(rootDir, ".cache", "packages"),
+      centralSqlitePath: path.join(rootDir, ".cache", "workspace.sqlite"),
+    });
+
+    const fileBySuffix = (suffix: string) =>
+      Object.entries(graph.files).find(([filePath]) =>
+        filePath.endsWith(suffix),
+      )?.[1];
+
+    const appFile = fileBySuffix("/packages/app/src/App.tsx");
+    const dialogFile = fileBySuffix("/packages/app/src/Dialog.tsx");
+    const nameOf = (variable: { name?: unknown }): string | undefined => {
+      const name = variable.name as { type?: string; name?: string } | undefined;
+      return name?.type === "identifier" ? name.name : undefined;
+    };
+    const findHost = (name: string) =>
+      Object.values(appFile!.var).find(
+        (variable) => nameOf(variable) === name,
+      );
+    const host = findHost("Host");
+    const barrelHost = findHost("BarrelHost");
+    const closureHost = findHost("ClosureHost");
+    const dialogExport = Object.values(dialogFile!.export).find(
+      (exported) => exported.name === "Dialog",
+    );
+
+    expect(host).toBeDefined();
+    expect(barrelHost).toBeDefined();
+    expect(closureHost).toBeDefined();
+    expect(dialogExport?.id).toBeTruthy();
+    // Merged file vars carry canonical `workspace:<pkg>:<id>` ids while the
+    // edge list keeps the package-local ids, so compare the bare ids.
+    const bareId = (id: string) => id.slice(id.lastIndexOf(":") + 1);
+    const renderEdges = graph.edges.filter((edge) => edge.label === "render");
+    // The hook variable must not duplicate the loaded-component edge.
+    expect(
+      renderEdges.some(
+        (edge) =>
+          edge.from.includes(":callhook:") && edge.to === bareId(host!.id),
+      ),
+    ).toBe(false);
+    expect(renderEdges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          from: bareId(dialogExport!.id),
+          to: bareId(host!.id),
+        }),
+        // `export { Dialog } from "./Dialog"` re-exports through a module.
+        expect.objectContaining({
+          from: bareId(dialogExport!.id),
+          to: bareId(barrelHost!.id),
+        }),
+      ]),
+    );
+    // A loader reached through a closure is not linked.
+    expect(
+      renderEdges.some(
+        (edge) =>
+          edge.from === bareId(dialogExport!.id) &&
+          edge.to === bareId(closureHost!.id),
+      ),
+    ).toBe(false);
+  });
 });

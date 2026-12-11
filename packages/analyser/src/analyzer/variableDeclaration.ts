@@ -103,7 +103,16 @@ export default function VariableDeclarator(
         }
       | {
           type: "hook";
-          extra: { call: { id: string; name: string } };
+          extra: {
+            call: {
+              id: string;
+              name: string;
+              dynamicComponent?: {
+                filePath: string;
+                exportName: string | null;
+              };
+            };
+          };
           isReact?: boolean;
         }
       | null,
@@ -755,6 +764,137 @@ export default function VariableDeclarator(
     return currentId;
   };
 
+  const getThenExportedName = (
+    callback: t.Node | null | undefined,
+  ): string | null | undefined => {
+    if (
+      !callback ||
+      !(
+        t.isArrowFunctionExpression(callback) ||
+        t.isFunctionExpression(callback)
+      )
+    ) {
+      return undefined;
+    }
+
+    const param = callback.params[0];
+    let body: t.Node | null | undefined = callback.body;
+    if (t.isBlockStatement(body)) {
+      const returned = body.body.find((statement) =>
+        t.isReturnStatement(statement),
+      ) as t.ReturnStatement | undefined;
+      body = returned?.argument;
+    }
+    if (!body) return undefined;
+
+    if (t.isMemberExpression(body) && !body.computed) {
+      if (
+        t.isIdentifier(param) &&
+        t.isIdentifier(body.object, { name: param.name }) &&
+        t.isIdentifier(body.property)
+      ) {
+        return body.property.name === "default" ? null : body.property.name;
+      }
+      return undefined;
+    }
+
+    if (t.isIdentifier(body) && t.isObjectPattern(param)) {
+      for (const property of param.properties) {
+        if (
+          t.isObjectProperty(property) &&
+          !property.computed &&
+          t.isIdentifier(property.value) &&
+          property.value.name === body.name
+        ) {
+          if (!t.isIdentifier(property.key)) return null;
+          return property.key.name === "default" ? null : property.key.name;
+        }
+      }
+    }
+
+    return undefined;
+  };
+
+  /**
+   * Resolve a loader argument to the component it imports. Handles
+   * `() => import("x")`, `() => import("x").then((m) => m.Y)` and the same
+   * function reached through a same-file binding, for `useOnDemandComponent`
+   * and any other hook that takes a component loader.
+   */
+  const getDynamicComponentLoader = (
+    scope: traverse.Scope,
+    argument: t.Node | undefined,
+  ): { filePath: string; exportName: string | null } | undefined => {
+    let fnNode: t.Node | undefined = argument;
+    if (argument && t.isIdentifier(argument)) {
+      const binding = scope.getBinding(argument.name);
+      const declarator = binding?.path.node;
+      fnNode =
+        declarator && t.isVariableDeclarator(declarator)
+          ? (declarator.init ?? undefined)
+          : declarator && t.isFunctionDeclaration(declarator)
+            ? declarator
+            : undefined;
+    }
+
+    if (
+      !fnNode ||
+      !(
+        t.isArrowFunctionExpression(fnNode) ||
+        t.isFunctionExpression(fnNode) ||
+        t.isFunctionDeclaration(fnNode)
+      )
+    ) {
+      return undefined;
+    }
+
+    let body: t.Node | null | undefined = fnNode.body;
+    if (t.isBlockStatement(body)) {
+      const returned = body.body.find((statement) =>
+        t.isReturnStatement(statement),
+      ) as t.ReturnStatement | undefined;
+      body = returned?.argument;
+    }
+    if (!body) return undefined;
+
+    while (
+      t.isParenthesizedExpression(body) ||
+      t.isTSAsExpression(body) ||
+      t.isTSNonNullExpression(body) ||
+      t.isTSSatisfiesExpression(body)
+    ) {
+      body = body.expression;
+    }
+
+    let importCall: t.CallExpression | undefined;
+    let exportName: string | null | undefined;
+
+    if (t.isCallExpression(body) && t.isImport(body.callee)) {
+      importCall = body;
+      exportName = null;
+    } else if (
+      t.isCallExpression(body) &&
+      t.isMemberExpression(body.callee) &&
+      !body.callee.computed &&
+      t.isIdentifier(body.callee.property, { name: "then" }) &&
+      t.isCallExpression(body.callee.object) &&
+      t.isImport(body.callee.object.callee)
+    ) {
+      importCall = body.callee.object;
+      exportName = getThenExportedName(body.arguments[0]);
+    }
+
+    if (!importCall || exportName === undefined) return undefined;
+
+    const specifier = importCall.arguments[0];
+    if (!specifier || !t.isStringLiteral(specifier)) return undefined;
+
+    const filePath = componentDB.getImportFileName(specifier.value, fileName);
+    if (!filePath.startsWith("/")) return undefined;
+
+    return { filePath, exportName };
+  };
+
   return {
     enter(nodePath) {
       const id = nodePath.node.id;
@@ -895,6 +1035,12 @@ export default function VariableDeclarator(
             extra: { context: contextName },
           });
         } else if (hookInfo) {
+          const dynamicComponent = init.arguments
+            .map((argument) =>
+              getDynamicComponentLoader(nodePath.scope, argument),
+            )
+            .find((target) => target != null);
+
           processPattern(nodePath, id, undefined, {
             type: "hook",
             isReact: hookInfo.isReact,
@@ -902,6 +1048,7 @@ export default function VariableDeclarator(
               call: {
                 id: getDeterministicId(hookInfo.name),
                 name: hookInfo.name,
+                ...(dynamicComponent ? { dynamicComponent } : {}),
               },
             },
           });

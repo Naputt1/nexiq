@@ -1397,7 +1397,36 @@ export class ComponentDB {
       }
     }
 
-    return edges;
+    // A component loaded through `import()` renders through the hook value, so
+    // the hook-variable edge and the loaded-component edge target the same
+    // component. Keep one: drop the hook edge only when the component edge
+    // exists, so no information is lost.
+    const variablesById = new Map<string, Variable>();
+    const indexScope = (scope: { values(): Iterable<Variable> }) => {
+      for (const v of scope.values()) {
+        variablesById.set(v.id, v);
+        if (isBaseFunctionVariable(v)) indexScope(v.var);
+      }
+    };
+    for (const file of this.files.getFiles()) {
+      indexScope(file.var);
+    }
+    const renderTargets = new Set(
+      edges
+        .filter((edge) => edge.label === "render")
+        .map((edge) => `${edge.from}@${edge.to}`),
+    );
+
+    return edges.filter((edge) => {
+      if (edge.label !== "render") return true;
+      const source = variablesById.get(edge.from);
+      if (!source || !isCallHookVariable(source)) return true;
+      const componentId = source.call.componentId;
+      return (
+        componentId == null ||
+        !renderTargets.has(`${componentId}@${edge.to}`)
+      );
+    });
   }
 
   public getData(): JsonData {
@@ -1509,6 +1538,7 @@ export class ComponentDB {
     // file is loaded before resolve() runs, so redirect them before dependency
     // tasks capture export ids — otherwise render targets keep the phantom id.
     this.resolveExports();
+    this.resolveDynamicComponents();
 
     const maxRetries = 1000;
     let retries = 0;
@@ -1627,6 +1657,76 @@ export class ComponentDB {
     }
 
     return file.export[name]?.id ?? null;
+  }
+
+  /**
+   * A hook that loads a component (`useOnDemandComponent`) records its loader
+   * in `call.dynamicComponent` during traversal. Export ids only exist after
+   * `resolveExports`, so the target is resolved here, once, before the task
+   * loop.
+   */
+  private resolveDynamicComponents() {
+    // `resolveExports` rewrites a re-exported id to the declaring file's id,
+    // so the loaded component is not necessarily in the imported file (a
+    // barrel re-export). Index every variable once, then resolve against it.
+    const ownerPathByVarId = new Map<string, string>();
+    for (const file of this.files.getFiles()) {
+      this.indexDynamicComponentVars(
+        file.path,
+        file.var.values(),
+        ownerPathByVarId,
+      );
+    }
+    for (const file of this.files.getFiles()) {
+      this.resolveDynamicComponentVars(file.var.values(), ownerPathByVarId);
+    }
+  }
+
+  private indexDynamicComponentVars(
+    filePath: string,
+    vars: Iterable<Variable>,
+    owners: Map<string, string>,
+  ) {
+    for (const v of vars) {
+      owners.set(v.id, filePath);
+      if (isBaseFunctionVariable(v)) {
+        this.indexDynamicComponentVars(filePath, v.var.values(), owners);
+      }
+    }
+  }
+
+  private resolveDynamicComponentVars(
+    vars: Iterable<Variable>,
+    owners: Map<string, string>,
+  ) {
+    for (const v of vars) {
+      if (isCallHookVariable(v)) {
+        // Recompute on every run: the persisted id goes stale when the loaded
+        // export is renamed, moved or removed while the host file is cached.
+        v.call.componentId = undefined;
+        const spec = v.call.dynamicComponent;
+        if (spec && this.files.has(spec.filePath)) {
+          const target = this.files.get(spec.filePath);
+          const exportName = spec.exportName ?? target.defaultExport;
+          const exported = exportName ? target.export[exportName] : undefined;
+          const resolvedId = exported?.id;
+          const ownerPath =
+            resolvedId != null ? owners.get(resolvedId) : undefined;
+          const ownerFile = ownerPath ? this.files.get(ownerPath) : undefined;
+          const targetVar =
+            ownerFile && resolvedId != null
+              ? ownerFile.var.get(resolvedId, true)
+              : undefined;
+          if (resolvedId && targetVar && isComponentVariable(targetVar)) {
+            v.call.componentId = resolvedId;
+          }
+        }
+      }
+
+      if (isBaseFunctionVariable(v)) {
+        this.resolveDynamicComponentVars(v.var.values(), owners);
+      }
+    }
   }
 
   private resolveExports() {
