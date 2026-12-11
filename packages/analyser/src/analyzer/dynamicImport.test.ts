@@ -103,6 +103,34 @@ describe("dynamic import relations", () => {
     expect(relations[0]!.from_id).not.toBe("scope:module:/src/loader.ts");
   });
 
+  it("records destructured dynamic imports as named imports", async () => {
+    const graph = await analyzeFixture({
+      "loader.ts": `
+        export async function loadState() {
+          const { useCounter, default: fallback } = await import("./store");
+          return [useCounter, fallback];
+        }
+      `,
+      "store.ts": `export const useCounter = () => 1;\nexport default 2;\n`,
+    });
+
+    const imports = graph.files["/src/loader.ts"]!.import;
+    expect(imports["useCounter"]).toMatchObject({
+      localName: "useCounter",
+      importedName: "useCounter",
+      source: "/src/store.ts",
+      type: "named",
+      importKind: "value",
+    });
+    expect(imports["fallback"]).toMatchObject({
+      localName: "fallback",
+      importedName: null,
+      source: "/src/store.ts",
+      type: "default",
+      importKind: "value",
+    });
+  });
+
   it("skips external, unresolved, and non-literal specifiers", async () => {
     const graph = await analyzeFixture({
       "App.ts": `

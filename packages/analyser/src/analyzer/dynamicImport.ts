@@ -36,6 +36,41 @@ export default function DynamicImport(
 
     const loc = getStartLoc(nodePath.node);
     const file = componentDB.getFile(fileName);
+
+    // `const { useX } = await import("./mod")` creates a real binding but no
+    // static import entry, so every consumer that resolves through
+    // `file.import` (hook targets, props types, …) misses it. Record the
+    // destructured names as synthetic named imports; the relation below keeps
+    // the file-level edge for impact analysis.
+    let declarator = parentPath?.parentPath ?? null;
+    while (
+      declarator &&
+      (declarator.isAwaitExpression() || declarator.isParenthesizedExpression())
+    ) {
+      declarator = declarator.parentPath;
+    }
+    if (declarator?.isVariableDeclarator() && t.isObjectPattern(declarator.node.id)) {
+      for (const prop of declarator.node.id.properties) {
+        if (!t.isObjectProperty(prop) || prop.computed) continue;
+        if (!t.isIdentifier(prop.value)) continue;
+        const importedName = t.isIdentifier(prop.key)
+          ? prop.key.name
+          : t.isStringLiteral(prop.key)
+            ? prop.key.value
+            : undefined;
+        if (!importedName) continue;
+        if (file.import.has(prop.value.name)) continue;
+
+        componentDB.fileAddImport(fileName, {
+          localName: prop.value.name,
+          importedName: importedName === "default" ? null : importedName,
+          source: target,
+          type: importedName === "default" ? "default" : "named",
+          importKind: "value",
+        });
+      }
+    }
+
     const owner = file.var.findDeepestVariable(loc);
     const relation: ComponentRelation = {
       from_id: owner?.id ?? `scope:module:${fileName}`,

@@ -1536,4 +1536,74 @@ describe("analyser orchestration", () => {
     packageDb.close();
     expect(resolveErrors).toHaveLength(0);
   });
+
+  it("resolves hooks bound from a dynamic import", async () => {
+    const projectDir = createTempDir("nexiq-dynamic-hook-");
+    const packageDbDir = path.join(projectDir, "packages-db");
+
+    writeJson(path.join(projectDir, "package.json"), {
+      name: "dynamic-hooks-root",
+      version: "1.0.0",
+      workspaces: ["packages/*"],
+    });
+    writeJson(path.join(projectDir, "packages", "app", "package.json"), {
+      name: "@hooks/app",
+      version: "1.0.0",
+    });
+
+    const src = path.join(projectDir, "packages", "app", "src");
+    fs.mkdirSync(path.join(src, "stores"), { recursive: true });
+    fs.writeFileSync(
+      path.join(src, "stores", "useDyn.ts"),
+      "export function useDyn() {\n  return 1;\n}\n",
+    );
+    fs.writeFileSync(
+      path.join(src, "App.tsx"),
+      [
+        'const { useDyn } = await import("./stores/useDyn");',
+        "",
+        "export const App = () => {",
+        "  const value = useDyn();",
+        "  return <div>{value}</div>;",
+        "};",
+        "",
+      ].join("\n"),
+    );
+
+    const graph = await analyzeProject(projectDir, {
+      monorepo: true,
+      packageDbDir,
+      centralSqlitePath: path.join(projectDir, "workspace.sqlite"),
+      graphOutput: "memory",
+      fileWorkerThreads: 1,
+    });
+
+    // A destructured dynamic import produces no `file.import` entry, so the
+    // hook call had no target and stayed unresolved on every retry.
+    expect(
+      graph.resolve.filter(
+        (task) =>
+          task.type === "comResolveCallHook" &&
+          task.fileName === "/src/App.tsx",
+      ),
+    ).toEqual([]);
+
+    const appDb = fs
+      .readdirSync(packageDbDir)
+      .filter((file) => file.endsWith(".sqlite"))
+      .map((file) => new SqliteDB(path.join(packageDbDir, file)))
+      .find((db) =>
+        (
+          db.db.prepare("SELECT path FROM files").all() as { path: string }[]
+        ).some((row) => row.path === "/src/App.tsx"),
+      );
+    expect(appDb).toBeDefined();
+    const hookErrors = appDb?.db
+      .prepare(
+        "SELECT relation_kind FROM resolve_errors WHERE relation_kind = 'comResolveCallHook'",
+      )
+      .all();
+    expect(hookErrors).toEqual([]);
+    appDb?.close();
+  });
 });
