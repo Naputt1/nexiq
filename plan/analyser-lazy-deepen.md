@@ -56,6 +56,7 @@ and take `--root` for a bigger corpus.
 | per-call package load | +0.72–1.1 s per call |
 | break-even coverage | ~48 % of files |
 | scripted session coverage | 2.63 % (226/8,586, 34 calls) |
+| gate re-run after rebasing onto #231 (load 7.4) | index 28.9 s / 471 MB, full 82.7 s, deepen-all 80.0 s, 0 diffs |
 
 The 59.7 s full run measured before the rebase is not comparable; the numbers
 above come from one gate run each and are internally comparable (index is
