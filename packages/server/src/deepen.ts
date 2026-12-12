@@ -12,6 +12,8 @@ import {
 export interface DeepenPackage {
   srcDir: string;
   packageDbPath: string;
+  /** Workspace package name when known; used to resolve bare imports. */
+  name?: string;
 }
 
 export interface DeepenOutcome {
@@ -21,6 +23,16 @@ export interface DeepenOutcome {
   filesFailed: number;
   /** Packages that actually ran a deepen pass. */
   packages: number;
+}
+
+/**
+ * One file to deepen, identified by the package database that holds it and
+ * the path as stored in that database. Two packages can store the same
+ * relative path, so the package is part of the identity.
+ */
+export interface DeepenTarget {
+  packageDbPath: string;
+  filePath: string;
 }
 
 /** Cumulative deepen activity of one `ProjectDeepener` (one open project). */
@@ -91,6 +103,26 @@ export class ProjectDeepener {
    */
   async ensureAllDeepened(): Promise<DeepenOutcome> {
     const run = this.chain.then(() => this.runEnsureAll());
+    this.chain = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /**
+   * Deepen `filePaths` in the one package identified by `packageDbPath`.
+   * Unlike `ensureDeepened`, the caller already knows which package holds
+   * each file (e.g. from the import index), so no path resolution is needed
+   * and same-path files in different packages stay distinct.
+   */
+  async ensureDeepenedInPackage(
+    packageDbPath: string,
+    filePaths: readonly string[],
+  ): Promise<DeepenOutcome> {
+    const run = this.chain.then(() =>
+      this.runDeepenInPackage(packageDbPath, filePaths),
+    );
     this.chain = run.then(
       () => undefined,
       () => undefined,
@@ -187,6 +219,61 @@ export class ProjectDeepener {
     }
 
     await this.runGroups(byPackage, outcome);
+    return outcome;
+  }
+
+  private async runDeepenInPackage(
+    packageDbPath: string,
+    filePaths: readonly string[],
+  ): Promise<DeepenOutcome> {
+    if (this.disposed) {
+      throw new Error("ProjectDeepener was disposed");
+    }
+    const outcome: DeepenOutcome = {
+      filesDeepened: 0,
+      filesFailed: 0,
+      packages: 0,
+    };
+    const pkg = this.packages.find(
+      (candidate) => candidate.packageDbPath === packageDbPath,
+    );
+    if (!pkg) return outcome;
+
+    if (!this.discoveredPackages.has(packageDbPath)) {
+      this.discoveredPackages.add(packageDbPath);
+      let db: SqliteDB | undefined;
+      try {
+        db = new SqliteDB(packageDbPath, { readonly: true });
+        if (db.getAnalysisTierSummary().index > 0) {
+          this.deepenablePackages.add(packageDbPath);
+          for (const storedPath of db.getPackageFilePaths()) {
+            if (!this.fileToPackage.has(storedPath)) {
+              this.fileToPackage.set(storedPath, pkg);
+            }
+          }
+        }
+      } catch {
+        // An unreadable package database cannot be deepened; the caller
+        // reports the answer as partial.
+        outcome.filesFailed = filePaths.length;
+        return outcome;
+      } finally {
+        db?.close();
+      }
+    }
+    // A package with no index rows holds only full files: nothing to do,
+    // and that is not a failure.
+    if (!this.deepenablePackages.has(packageDbPath)) return outcome;
+
+    const files: string[] = [];
+    for (const filePath of filePaths) {
+      const key = filePath.startsWith("/") ? filePath : `/${filePath}`;
+      if (this.deepened.has(this.deepenedKey(pkg, key))) continue;
+      if (!files.includes(key)) files.push(key);
+    }
+    if (files.length === 0) return outcome;
+
+    await this.runGroups(new Map([[pkg, files]]), outcome);
     return outcome;
   }
 
