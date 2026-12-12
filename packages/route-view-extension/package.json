@@ -31,7 +31,7 @@
     "@nexiq/extension-sdk": "workspace:*",
     "@nexiq/shared": "workspace:*",
     "@types/better-sqlite3": "^9.6.0",
-    "@types/node": "^25.9.13",
+    "@types/node": "^26.6.12",
     "better-sqlite3": "^13.2.0",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
