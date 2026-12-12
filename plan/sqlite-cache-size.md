@@ -56,3 +56,33 @@ Branch: `fix/sqlite-cache-bloat`.
 - [x] `pnpm test:analyze`, server + cli tests for touched areas, typecheck.
 - [x] Re-run orphan probe: warm ≈ cold2 (size + row counts).
 - [x] Re-run cold measurement: total DB size before/after.
+
+## Follow-up tranche (2026-12-13, same branch)
+
+- [x] WAL checkpoint at housekeeping points; stale package-DB sweep vs
+      `workspace_packages` registry; dropped `idx_renders_hierarchy` +
+      `idx_file_run_status_file` (grep-proof: nothing filters by
+      `parent_render_id` / `file_path`). Schema stays v20 for those drops.
+- [x] Tried `page_size=16384`: **reverted** — fresh-insert DBs grew +10.6%
+      (analyser pkg) to +130% (small DBs); the −5.1% seen earlier was a
+      VACUUM-rebuilt copy, not a fresh build. Default 4 KiB stays.
+- [x] Tried relations WITHOUT ROWID: **reverted** — fresh golden caches
+      47.8 MB vs 45.3 MB rowid at 4 KiB. Secondary indexes carry the full
+      PK (`idx_relations_file` 272 KB -> 1936 KB), eating the autoindex
+      saving; clustered inserts land in analysis order.
+- [ ] Dictionary compression of `entities`/`relations` `data_json`
+      (measured −17% of package DBs): **deferred** — needs coordinated
+      decode in Rust component-extension (SQL staging copy + parse),
+      desktop `graph-snapshot-db.ts`, and rewrites of the server's 13
+      `json_extract(data_json, ...)` sites (or a `label` column first).
+      Filed as follow-up issue with the full reader inventory.
+
+## Big-project verification (openchamber, 8,322 files / 25 packages)
+
+Cold analysis, before (`368f4bf`) vs after (this branch), same CLI env
+(raised worker heap — stock budgets OOM in a worker on this repo):
+
+- Total cache: 1189.4 MB -> 975.8 MB (−17.9%, 214 MB saved); largest
+  package 702.8 -> 569.6 MB. Runtime ~95 s -> ~82-92 s (no regression).
+- This repo (golden caches): 53.8 -> 45.0 MB (−16%). Probe warm-vs-cold
+  bloat +65% -> +9.3% (residual: +3 `unresolved:*` ghost edges).
