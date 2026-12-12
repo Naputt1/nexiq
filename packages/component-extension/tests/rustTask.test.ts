@@ -5,6 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { OutCombo, OutEdge, OutNode } from "@nexiq/extension-sdk";
+import { encodeRowPayload } from "@nexiq/shared/db";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -122,6 +123,20 @@ describe("Rust Component Task", () => {
             INSERT INTO id_map (n, txt) VALUES (1, 'ent-button'), (2, 'ent-app');
             INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (1, 1, 2, 'render', 1, 0, NULL);
         `);
+    // Dictionary-compressed usage payload (#260): decoding must restore
+    // the JSON so the occurrence label reaches the output edges.
+    v21.prepare(
+      "INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (1, 1, 2, 'usage-read', 2, 0, ?)",
+    ).run(
+      encodeRowPayload(
+        JSON.stringify({
+          usageId: "u1",
+          line: 2,
+          column: 0,
+          displayLabel: "run",
+        }),
+      ),
+    );
     v21.close();
 
     const resultBuffer = runComponentTaskSqlite({
@@ -135,6 +150,7 @@ describe("Rust Component Task", () => {
       (e: OutEdge) => e.label === "render" || e.kind === "render",
     );
     expect(edge).toBeDefined();
+    expect(JSON.stringify(snapshot.edges)).toContain("run");
   });
 
   it("should filter out setState (index 1) for state hooks", () => {

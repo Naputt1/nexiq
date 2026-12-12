@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { SqliteDB } from "./sqlite.ts";
+import { decodeRowPayload } from "@nexiq/shared/db";
 import { File as AnalyserFile } from "./fileDB.ts";
 import type { ComponentRelation } from "@nexiq/shared";
 import path from "node:path";
@@ -71,7 +72,7 @@ describe("multi-row INSERT OR REPLACE duplicate keys", () => {
   });
 
   function rows() {
-    return db.db
+    const raw = db.db
       .prepare(
         "SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id ORDER BY mf.txt, mt.txt",
       )
@@ -81,6 +82,10 @@ describe("multi-row INSERT OR REPLACE duplicate keys", () => {
       kind: string;
       data_json: string;
     }[];
+    return raw.map((row) => ({
+      ...row,
+      data_json: decodeRowPayload(row.data_json),
+    }));
   }
 
   it("keeps the last write for a duplicate primary key in one chunk", () => {

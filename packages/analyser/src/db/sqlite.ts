@@ -23,7 +23,9 @@ import { ANALYSIS_SCHEMA_VERSION } from "@nexiq/shared";
 import {
   SqliteDB as BaseSqliteDB,
   decodeBlobPayload,
+  decodeRowPayload,
   encodeBlobPayload,
+  encodeRowPayload,
 } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import { getDeterministicId } from "../utils/hash.ts";
@@ -1410,7 +1412,7 @@ export class SqliteDB extends BaseSqliteDB {
     >;
     return rows.map(({ row_file_path, ...rel }) => {
       if (rel.data_json) {
-        const parsed = JSON.parse(rel.data_json) as Record<string, unknown>;
+        const parsed = JSON.parse(decodeRowPayload(rel.data_json)) as Record<string, unknown>;
         if (typeof parsed.usageId === "string") {
           const { usageId, ...rest } = parsed;
           rel.data_json = JSON.stringify({
@@ -1554,8 +1556,11 @@ export class SqliteDB extends BaseSqliteDB {
           entity.end_line ?? null,
           entity.end_column ?? null,
           entity.declaration_kind || null,
-          entity.data_json ??
-            (entity.metadata ? JSON.stringify(entity.metadata) : null),
+          entity.data_json
+            ? encodeRowPayload(entity.data_json)
+            : entity.metadata
+              ? encodeRowPayload(JSON.stringify(entity.metadata))
+              : null,
         ]);
       }
       this.runBatchedInsert(
@@ -1681,7 +1686,7 @@ export class SqliteDB extends BaseSqliteDB {
           rel.kind,
           rel.line ?? 0,
           rel.column ?? -1,
-          rel.data_json ?? null,
+          rel.data_json ? encodeRowPayload(rel.data_json) : null,
           this.relationLabel(rel.data_json),
         ]);
       }
@@ -1739,7 +1744,15 @@ export class SqliteDB extends BaseSqliteDB {
       ...(row as Record<string, unknown>),
     };
     for (const col of cols) {
-      if (col in out) out[col] = this.demapIdLocal(out[col]);
+      if (col in out) {
+        out[col] =
+          col === "data_json" && Buffer.isBuffer(out[col])
+            ? decodeRowPayload(out[col] as Buffer)
+            : this.demapIdLocal(out[col]);
+      }
+    }
+    if (Buffer.isBuffer(out.data_json)) {
+      out.data_json = decodeRowPayload(out.data_json as Buffer);
     }
     return out as T;
   }
@@ -2108,7 +2121,7 @@ export class SqliteDB extends BaseSqliteDB {
                 kind: rel.kind,
                 line: rel.line,
                 column: rel.column,
-                data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+                data_json: rel.data_json ? JSON.parse(decodeRowPayload(rel.data_json)) : null,
               }))
             : []
           : cached.relations;
@@ -2185,7 +2198,7 @@ export class SqliteDB extends BaseSqliteDB {
         kind: rel.kind,
         line: rel.line,
         column: rel.column,
-        data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+        data_json: rel.data_json ? JSON.parse(decodeRowPayload(rel.data_json)) : null,
       })),
       ...(fileRow.entry_point
         ? { entryPoint: JSON.parse(fileRow.entry_point) }

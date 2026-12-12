@@ -44,6 +44,7 @@ import {
   type RenderRow,
   type UsageOccurrence,
 } from "@nexiq/shared";
+import { decodeRowPayload } from "@nexiq/shared/db";
 import {
   discoverWorkspacePackages,
   getWorkspacePatterns,
@@ -572,10 +573,14 @@ function buildEntityPrefilter(
 const RECALL_POOL_CAP = 2000;
 
 /** Extract `displayLabel` from an entity row's data_json, if present. */
-function extractEntityDisplayName(dataJson: string | null): string | undefined {
+function extractEntityDisplayName(
+  dataJson: string | Buffer | null,
+): string | undefined {
   if (!dataJson) return undefined;
   try {
-    const data = JSON.parse(dataJson) as { displayLabel?: unknown };
+    const data = JSON.parse(decodeRowPayload(dataJson)) as {
+      displayLabel?: unknown;
+    };
     return typeof data.displayLabel === "string" && data.displayLabel
       ? data.displayLabel
       : undefined;
@@ -1595,7 +1600,7 @@ export class ProjectManager {
         loc: { line: symbolResult.line || 0, column: symbolResult.column || 0 },
         componentType: symbolResult.componentType,
         raw: symbolResult.data_json
-          ? JSON.parse(symbolResult.data_json)
+          ? JSON.parse(decodeRowPayload(symbolResult.data_json))
           : undefined,
       };
       this.cacheNodeDetail(project, nodeId, detail);
@@ -1631,7 +1636,7 @@ export class ProjectManager {
         projectPath: projectPath,
         loc: { line: renderResult.line || 0, column: renderResult.column || 0 },
         raw: renderResult.data_json
-          ? JSON.parse(renderResult.data_json)
+          ? JSON.parse(decodeRowPayload(renderResult.data_json))
           : undefined,
       };
       this.cacheNodeDetail(project, nodeId, detail);
@@ -1816,7 +1821,7 @@ export class ProjectManager {
 
       if (includeProps && def.data_json) {
         try {
-          const data = JSON.parse(def.data_json);
+          const data = JSON.parse(decodeRowPayload(def.data_json));
           definition.props = data.props || [];
         } catch {
           definition.props = [];
@@ -1890,7 +1895,7 @@ export class ProjectManager {
         LEFT JOIN scopes sc ON e.scope_id = sc.id
         LEFT JOIN files tf ON sc.file_id = tf.id
         WHERE rel.kind = 're-export'
-          AND (json_extract(rel.data_json, '$.name') = ? OR e.name = ?)
+          AND (rel.label = ? OR e.name = ?)
       `,
       )
       .all(query, query) as ReExportRow[];
@@ -1906,7 +1911,7 @@ export class ProjectManager {
       let source: string | undefined;
       if (row.data_json) {
         try {
-          const data = JSON.parse(row.data_json) as {
+          const data = JSON.parse(decodeRowPayload(row.data_json)) as {
             name?: unknown;
             source?: unknown;
           };
@@ -2023,7 +2028,7 @@ export class ProjectManager {
         JOIN scopes sc_from ON e_from.scope_id = sc_from.id
         JOIN files f ON sc_from.file_id = f.id
         WHERE rel.kind = 'usage-render-call'
-          AND json_extract(rel.data_json, '$.displayLabel') IN (${labelPlaceholders})
+          AND rel.label IN (${labelPlaceholders})
           AND (
             mt.txt LIKE 'symbol:import:%'
             OR EXISTS (
@@ -2050,7 +2055,7 @@ export class ProjectManager {
         let tag = query;
         if (usage.data_json) {
           try {
-            const data = JSON.parse(usage.data_json);
+            const data = JSON.parse(decodeRowPayload(usage.data_json));
             if (data.displayLabel) tag = data.displayLabel;
           } catch {
             /* empty */
@@ -2080,7 +2085,7 @@ export class ProjectManager {
         FROM relations uc
         JOIN files f ON uc.file_id = f.id
         WHERE uc.kind = 'usage-call'
-          AND json_extract(uc.data_json, '$.displayLabel') IN (${labelPlaceholders})
+          AND uc.label IN (${labelPlaceholders})
       `,
         )
         .all(...familyNames) as {
@@ -2100,7 +2105,7 @@ export class ProjectManager {
         let inName = "unknown";
         if (usage.data_json) {
           try {
-            const data = JSON.parse(usage.data_json);
+            const data = JSON.parse(decodeRowPayload(usage.data_json));
             if (data.displayLabel) tag = data.displayLabel;
             if (data.ownerKind) inName = data.ownerKind;
           } catch {
@@ -2134,7 +2139,7 @@ export class ProjectManager {
         JOIN files f ON ur.file_id = f.id
         WHERE ur.kind = 'usage-read'
           AND mf.txt LIKE 'symbol:import:%'
-          AND json_extract(ur.data_json, '$.displayLabel') IN (${labelPlaceholders})
+          AND ur.label IN (${labelPlaceholders})
       `,
         )
         .all(...familyNames) as {
@@ -2154,7 +2159,7 @@ export class ProjectManager {
         let inName = "unknown";
         if (usage.data_json) {
           try {
-            const data = JSON.parse(usage.data_json);
+            const data = JSON.parse(decodeRowPayload(usage.data_json));
             if (data.displayLabel) tag = data.displayLabel;
             if (data.ownerKind) inName = data.ownerKind;
           } catch {
@@ -2814,8 +2819,8 @@ export class ProjectManager {
       FROM relations r
       JOIN files f ON f.id = r.file_id
       WHERE r.kind = 'usage-read'
-        AND (json_extract(r.data_json, '$.displayLabel') = ?
-             OR json_extract(r.data_json, '$.displayLabel') LIKE ?)
+        AND (r.label = ?
+             OR r.label LIKE ?)
     `,
       )
       .all(fieldPath, suffixPattern) as Array<{
@@ -2841,7 +2846,7 @@ export class ProjectManager {
 
     for (const access of accesses) {
       if (!access.data_json) continue;
-      const data = JSON.parse(access.data_json) as UsageOccurrence;
+      const data = JSON.parse(decodeRowPayload(access.data_json)) as UsageOccurrence;
       const file = access.file;
       if (!file) continue;
 
@@ -3007,7 +3012,7 @@ export class ProjectManager {
       const imports: Record<string, unknown> = {};
       for (const row of rows) {
         if (row.name) {
-          imports[row.name] = JSON.parse(row.data_json || "{}");
+          imports[row.name] = JSON.parse(decodeRowPayload(row.data_json || "{}"));
         }
       }
       return imports;
@@ -3690,7 +3695,7 @@ export class ProjectManager {
         JOIN id_map mf ON mf.n = rel.from_id
         JOIN files f ON rel.file_id = f.id
         WHERE rel.kind = 'usage-render-call'
-          AND json_extract(rel.data_json, '$.displayLabel') = ?
+          AND rel.label = ?
       `);
       const resolveOwnerStmt = source.db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL);
       const directOwnerStmt = source.db.prepare(DIRECT_COMPONENT_SQL);
@@ -3962,7 +3967,7 @@ export class ProjectManager {
       resolveFile: (file: string) => string,
     ): UsageSource => ({
       owners: db.prepare(
-        `SELECT DISTINCT mf.txt AS from_id FROM relations r JOIN id_map mf ON mf.n = r.from_id WHERE r.kind = 'usage-render-call' AND json_extract(r.data_json, '$.displayLabel') = ?`,
+        `SELECT DISTINCT mf.txt AS from_id FROM relations r JOIN id_map mf ON mf.n = r.from_id WHERE r.kind = 'usage-render-call' AND r.label = ?`,
       ) as unknown as UsageSource["owners"],
       resolve: db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL) as unknown as UsageSource["resolve"],
       mapFile: resolveFile,
@@ -4098,7 +4103,7 @@ export class ProjectManager {
         let nextField = currentField;
         if (render?.data_json) {
           try {
-            const data = JSON.parse(render.data_json) as {
+            const data = JSON.parse(decodeRowPayload(render.data_json)) as {
               dependencies?: Array<{
                 name: string;
                 value: { type: string; name: string; refType?: string };
@@ -4926,7 +4931,7 @@ export class ProjectManager {
     }>;
 
     const imports = localImports.map((imp) => {
-      const data = imp.data_json ? JSON.parse(imp.data_json) : {};
+      const data = imp.data_json ? JSON.parse(decodeRowPayload(imp.data_json)) : {};
       return {
         localName: imp.name,
         importedName: data.importedName || null,

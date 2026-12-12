@@ -1,6 +1,6 @@
 import path from "node:path";
 import type Database from "better-sqlite3";
-import { decodeBlobPayload } from "@nexiq/shared/db";
+import { decodeBlobPayload, decodeRowPayload } from "@nexiq/shared/db";
 
 import { isTestFile as isTestFilePath } from "./testFile.js";
 
@@ -470,7 +470,7 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
     }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(row.data);
+      parsed = JSON.parse(decodeRowPayload(row.data));
     } catch {
       bindingCache.set(key, null);
       return null;
@@ -543,7 +543,7 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
          JOIN files f ON r.file_id = f.id
          WHERE r.kind = 're-export'
            AND f.path = ?
-           AND json_extract(r.data_json, '$.name') = ?
+           AND r.label = ?
          LIMIT 1`,
       )
       .get(rawPath, exportName) as { id: string } | undefined;
@@ -688,7 +688,7 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
                FROM relations r
                JOIN id_map mf ON mf.n = r.from_id
                JOIN id_map mt ON mt.n = r.to_id
-               WHERE json_extract(r.data_json, '$.displayLabel') IN (${placeholders})
+               WHERE r.label IN (${placeholders})
                  AND (mf.txt LIKE '${IMPORT_SYMBOL_PREFIX}%'
                       OR mt.txt LIKE '${IMPORT_SYMBOL_PREFIX}%')`,
             )

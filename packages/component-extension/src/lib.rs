@@ -7,6 +7,38 @@ use rust_core::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+// Dictionary for row-payload deflate (entities/relations data_json).
+// MUST match ROW_PAYLOAD_DICTIONARY in @nexiq/shared db/sqlite.ts.
+const ROW_PAYLOAD_DICTIONARY: &[u8] = b"{\"usageId\":\"\",\"ownerId\":\"\",\"ownerKind\":\"component\",\"accessPath\":[],\"isOptional\":false,\"isComputed\":false,\"displayLabel\":\"\"}{\"name\":\"\",\"hash\":\"\",\"dependencies\":{},\"loc\":{\"line\":0,\"column\":0},\"parentId\":\"\",\"scopeId\":\"\",\"isStatic\":false,\"memberKind\":\"\",\"declarationKind\":\"const\",\"type\":\"function\",\"kind\":\"variable\",\"file\":\"\",\"id\":\"\",\"var\":{},\"children\":{},\"render\":null,\"__childrenIds\":[],\"__renderId\":null}{\"type\":\"identifier\",\"refType\":\"named\",\"symbol_id\":\"\",\"entity_id\":\"\",\"instanceId\":\"\",\"srcId\":\"\",\"tag\":\"\",\"kind\":\"normal\",\"data\":null,\"value\":null}";
+
+fn decode_row_payload(bytes: &[u8]) -> String {
+    if bytes.first() == Some(&1) {
+        // flate2's Decompress has no preset-dictionary API, so prime the
+        // window with a leading stored block holding the dictionary:
+        // BFINAL=0, BTYPE=00 (one header byte), LEN/NLEN, then the bytes.
+        let mut primed: Vec<u8> = Vec::with_capacity(bytes.len() + ROW_PAYLOAD_DICTIONARY.len() + 5);
+        primed.push(0);
+        let len = ROW_PAYLOAD_DICTIONARY.len() as u16;
+        primed.extend_from_slice(&len.to_le_bytes());
+        primed.extend_from_slice(&(!len).to_le_bytes());
+        primed.extend_from_slice(ROW_PAYLOAD_DICTIONARY);
+        primed.extend_from_slice(&bytes[1..]);
+        let mut out: Vec<u8> = Vec::new();
+        {
+            use std::io::Read;
+            let mut decoder = flate2::read::DeflateDecoder::new(&primed[..]);
+            if decoder.read_to_end(&mut out).is_err() {
+                return String::from_utf8_lossy(bytes).into_owned();
+            }
+        }
+        // Strip the primed dictionary bytes from the front of the output.
+        let skip = ROW_PAYLOAD_DICTIONARY.len().min(out.len());
+        let decoded = String::from_utf8_lossy(&out[skip..]).into_owned();
+        return decoded;
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 #[napi(object)]
 pub struct TaskContext {
     pub project_root: String,
@@ -720,7 +752,13 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 item_type: row.get(4)?,
                 line: row.get(5)?,
                 column: row.get(6)?,
-                data_json: row.get(7)?,
+                data_json: match row.get_ref(7)? {
+                    rusqlite::types::ValueRef::Blob(b) => Some(decode_row_payload(b)),
+                    rusqlite::types::ValueRef::Text(t) => {
+                        Some(String::from_utf8_lossy(t).into_owned())
+                    }
+                    _ => None,
+                },
             })
         })
         .unwrap()
@@ -774,7 +812,13 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 from_id: row.get(0)?,
                 to_id: row.get(1)?,
                 kind: row.get(2)?,
-                data_json: row.get(3)?,
+                data_json: match row.get_ref(3)? {
+                    rusqlite::types::ValueRef::Blob(b) => Some(decode_row_payload(b)),
+                    rusqlite::types::ValueRef::Text(t) => {
+                        Some(String::from_utf8_lossy(t).into_owned())
+                    }
+                    _ => None,
+                },
             })
         })
         .unwrap()

@@ -5,6 +5,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import Database from "better-sqlite3";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
+import { encodeRowPayload } from "@nexiq/shared/db";
 import { ProjectManager } from "./projectManager.js";
 import {
   computeChangeImpact,
@@ -174,8 +175,8 @@ function seedFixture(
     const from = entityIds.get(rel.from) ?? rel.from;
     const to = entityIds.get(rel.to) ?? rel.to;
     db.prepare(
-      `INSERT INTO relations (file_id, from_id, to_id, kind, line, "column", data_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO relations (file_id, from_id, to_id, kind, line, "column", data_json, label)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       rel.file ? ensureFile(rel.file).fileId : null,
       internId(db, from),
@@ -183,7 +184,12 @@ function seedFixture(
       rel.kind,
       rel.line ?? 1,
       rel.column ?? 1,
-      rel.data ? JSON.stringify(rel.data) : null,
+      rel.data ? encodeRowPayload(JSON.stringify(rel.data)) : null,
+      typeof rel.data?.displayLabel === "string"
+        ? rel.data.displayLabel
+        : typeof rel.data?.name === "string"
+          ? rel.data.name
+          : null,
     );
   }
   db.close();

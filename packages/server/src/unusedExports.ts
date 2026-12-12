@@ -299,10 +299,10 @@ function readUsedNames(source: UnusedExportSource, into: Set<string>): void {
   const rows = source.db
     .prepare(
       `
-      SELECT DISTINCT json_extract(data_json, '$.displayLabel') AS name
+      SELECT DISTINCT label AS name
       FROM relations
       WHERE kind IN (${USAGE_KINDS_SQL})
-        AND json_extract(data_json, '$.displayLabel') IS NOT NULL
+        AND label IS NOT NULL
     `,
     )
     .all() as Array<{ name: string }>;

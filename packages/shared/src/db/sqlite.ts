@@ -1,5 +1,5 @@
 import type { Database, Statement } from "better-sqlite3";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { gzipSync, gunzipSync, deflateRawSync, inflateRawSync } from "node:zlib";
 
 /**
  * Blob payloads (analyser file_blobs/file_blocked_vars, workspace
@@ -14,6 +14,42 @@ export function encodeBlobPayload(text: string): Buffer {
 
 export function decodeBlobPayload(value: string | Buffer): string {
   return Buffer.isBuffer(value) ? gunzipSync(value).toString("utf8") : value;
+}
+
+/**
+ * Row payload codec for the many small per-row JSON texts
+ * (entities/relations `data_json`): raw deflate with a fixed preset
+ * dictionary (the repeated JSON key shapes), marker-prefixed so plain
+ * legacy text is unambiguous. Measured at build time: relations
+ * 3.31MB -> 1.61MB, entities 2.32MB -> 1.17MB on a 17MB package DB.
+ *
+ * The dictionary bytes MUST stay identical in the Rust
+ * component-extension and the desktop snapshot reader, which decode
+ * without importing this module.
+ */
+const ROW_PAYLOAD_DICTIONARY = Buffer.from(
+  '{"usageId":"","ownerId":"","ownerKind":"component","accessPath":[],"isOptional":false,"isComputed":false,"displayLabel":""}' +
+    '{"name":"","hash":"","dependencies":{},"loc":{"line":0,"column":0},"parentId":"","scopeId":"","isStatic":false,"memberKind":"","declarationKind":"const","type":"function","kind":"variable","file":"","id":"","var":{},"children":{},"render":null,"__childrenIds":[],"__renderId":null}' +
+    '{"type":"identifier","refType":"named","symbol_id":"","entity_id":"","instanceId":"","srcId":"","tag":"","kind":"normal","data":null,"value":null}',
+  "utf8",
+);
+const ROW_PAYLOAD_MARKER = 1;
+
+export function encodeRowPayload(text: string): Buffer {
+  return Buffer.concat([
+    Buffer.from([ROW_PAYLOAD_MARKER]),
+    deflateRawSync(text, { level: 6, dictionary: ROW_PAYLOAD_DICTIONARY }),
+  ]);
+}
+
+export function decodeRowPayload(value: string | Buffer): string {
+  if (typeof value === "string") return value;
+  if (value.length > 0 && value[0] === ROW_PAYLOAD_MARKER) {
+    return inflateRawSync(value.subarray(1), {
+      dictionary: ROW_PAYLOAD_DICTIONARY,
+    }).toString("utf8");
+  }
+  return value.toString("utf8");
 }
 import type {
   AnalysisRunRow,
@@ -119,7 +155,15 @@ export class SqliteDB {
       ...(row as Record<string, unknown>),
     };
     for (const col of cols) {
-      if (col in out) out[col] = this.demapId(out[col]);
+      if (col in out) {
+        out[col] =
+          col === "data_json" && Buffer.isBuffer(out[col])
+            ? decodeRowPayload(out[col] as Buffer)
+            : this.demapId(out[col]);
+      }
+    }
+    if (Buffer.isBuffer(out.data_json)) {
+      out.data_json = decodeRowPayload(out.data_json as Buffer);
     }
     return out as T;
   }
@@ -175,6 +219,11 @@ export class SqliteDB {
          FROM relations r`,
       )
       .all() as RelationRow[];
+    for (const rel of relations) {
+      if (Buffer.isBuffer(rel.data_json)) {
+        rel.data_json = decodeRowPayload(rel.data_json);
+      }
+    }
     const analysis_runs = this.db
       .prepare("SELECT * FROM analysis_runs")
       .all() as AnalysisRunRow[];

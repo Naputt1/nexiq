@@ -5,6 +5,7 @@ import os from "node:os";
 import Database from "better-sqlite3";
 import { analyzeProject } from "./lib.ts";
 import { SqliteDB } from "./db/sqlite.ts";
+import { decodeRowPayload } from "@nexiq/shared/db";
 
 type EntityRow = { id: string; kind: string; name: string };
 type RenderRow = {
@@ -123,12 +124,12 @@ describe("analyser corner fixtures", () => {
 
   function deps(row: RenderRow): Dep[] {
     return (
-      JSON.parse(row.data_json) as { dependencies?: Dep[] }
+      JSON.parse(decodeRowPayload(row.data_json)) as { dependencies?: Dep[] }
     ).dependencies ?? [];
   }
 
   function renderSrcId(row: RenderRow): string | undefined {
-    return (JSON.parse(row.data_json) as { srcId?: string }).srcId;
+    return (JSON.parse(decodeRowPayload(row.data_json)) as { srcId?: string }).srcId;
   }
 
   function propId(db: SqliteDB, component: string, prop: string): string {
@@ -563,7 +564,7 @@ describe("analyser corner fixtures", () => {
       profileReads.every((relation) => relation.to_id === profile.id),
     ).toBe(true);
     const profileData = profileReads.map((relation) =>
-      JSON.parse(relation.data_json) as {
+      JSON.parse(decodeRowPayload(relation.data_json)) as {
         accessPath?: string[];
         isOptional?: boolean;
         displayLabel?: string;
@@ -587,7 +588,7 @@ describe("analyser corner fixtures", () => {
       .get(optionalUser) as RelationRow | undefined;
     expect(read?.to_id).toBe(optionalProps.id);
 
-    const data = JSON.parse(read!.data_json) as {
+    const data = JSON.parse(decodeRowPayload(read!.data_json)) as {
       accessPath?: string[];
       isOptional?: boolean;
       displayLabel?: string;
@@ -615,7 +616,7 @@ describe("analyser corner fixtures", () => {
     const db = await analyze();
     const relation = db.db
       .prepare(
-        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-call' AND r.data_json LIKE '%\"displayLabel\":\"connect\"%'",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-call' AND r.label = 'connect'",
       )
       .get() as RelationRow | undefined;
 
@@ -624,7 +625,7 @@ describe("analyser corner fixtures", () => {
     expect(relation!.line).toBe(7);
     // v15 keeps `filePath`/`line`/`column` in the row columns instead of
     // repeating them in the occurrence JSON; loadFileResults replays them.
-    const stored = JSON.parse(relation!.data_json) as Record<string, unknown>;
+    const stored = JSON.parse(decodeRowPayload(relation!.data_json)) as Record<string, unknown>;
     expect(stored).toMatchObject({
       displayLabel: "connect",
       ownerKind: "module",
@@ -792,7 +793,7 @@ describe("analyser corner fixtures", () => {
 
       const usage = appDb
         .prepare(
-          "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-render-call' AND r.data_json LIKE '%\"displayLabel\":\"GenericModal\"%'",
+          "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-render-call' AND r.label = 'GenericModal'",
         )
         .get() as RelationRow | undefined;
       expect(usage).toBeDefined();

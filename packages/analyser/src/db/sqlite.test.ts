@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { SqliteDB } from "./sqlite.ts";
-import { decodeBlobPayload } from "@nexiq/shared/db";
+import { decodeBlobPayload, decodeRowPayload } from "@nexiq/shared/db";
 import { File as AnalyserFile } from "./fileDB.ts";
 import {
   assertAnalysisSourceSchema,
@@ -923,7 +923,7 @@ describe("SqliteDB Recovery", () => {
         .all() as { name: string; data_json: string; scope_id: string }[]
     ).map((row) => slimDb.demapRowIds(row, ["scope_id"]));
     expect(importRows.map((row) => row.name)).toEqual(Object.keys(imports));
-    expect(importRows.map((row) => JSON.parse(row.data_json))).toEqual(
+    expect(importRows.map((row) => JSON.parse(decodeRowPayload(row.data_json)))).toEqual(
       Object.values(imports),
     );
     expect(importRows.every((row) => row.scope_id === "scope:module:/slim.ts")).
@@ -935,7 +935,7 @@ describe("SqliteDB Recovery", () => {
       )
       .all() as { name: string; data_json: string }[];
     expect(typeRows.map((row) => row.name)).toEqual(Object.keys(tsTypes));
-    expect(typeRows.map((row) => JSON.parse(row.data_json))).toEqual(
+    expect(typeRows.map((row) => JSON.parse(decodeRowPayload(row.data_json)))).toEqual(
       Object.values(tsTypes),
     );
 

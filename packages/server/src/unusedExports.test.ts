@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
+import { encodeRowPayload } from "@nexiq/shared/db";
 import {
   findUnusedExportCandidates,
   type UnusedExportSource,
@@ -145,8 +146,8 @@ describe("findUnusedExportCandidates", () => {
     let relationCounter = 0;
     for (const relation of fixture.relations ?? []) {
       db.prepare(
-        `INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json, label)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         fileIds.get(relation.filePath) ?? null,
         internId(db, relation.from),
@@ -154,7 +155,12 @@ describe("findUnusedExportCandidates", () => {
         relation.kind,
         relation.line ?? relationCounter,
         relation.column ?? 0,
-        relation.data ? JSON.stringify(relation.data) : null,
+        relation.data ? encodeRowPayload(JSON.stringify(relation.data)) : null,
+        typeof relation.data?.displayLabel === "string"
+          ? relation.data.displayLabel
+          : typeof relation.data?.name === "string"
+            ? relation.data.name
+            : null,
       );
       relationCounter += 1;
     }

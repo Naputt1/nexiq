@@ -1,4 +1,5 @@
 import type { Database } from "better-sqlite3";
+import { decodeRowPayload } from "@nexiq/shared/db";
 import fs from "node:fs";
 import path from "node:path";
 import type {
@@ -728,6 +729,11 @@ export function getTaskData(context: TaskContext): DatabaseData {
             JOIN id_map m_scope ON m_scope.n = e.scope_id`,
           )
           .all() as EntityRow[];
+        for (const row of eRows) {
+          if (Buffer.isBuffer(row.data_json)) {
+            row.data_json = decodeRowPayload(row.data_json);
+          }
+        }
         aggregated.entities.push(...eRows);
 
         // 5. Symbols
@@ -804,6 +810,11 @@ export function getTaskData(context: TaskContext): DatabaseData {
             FROM relations r`,
           )
           .all() as RelationRow[];
+        for (const row of relRows) {
+          if (Buffer.isBuffer(row.data_json)) {
+            row.data_json = decodeRowPayload(row.data_json);
+          }
+        }
         aggregated.relations.push(...relRows);
 
         // 9. Routes & route links
@@ -874,7 +885,11 @@ export function getTaskData(context: TaskContext): DatabaseData {
       };
       for (const col of cols) {
         const v = out[col];
-        if (typeof v === "number") out[col] = idText.get(v) ?? v;
+        if (col === "data_json" && Buffer.isBuffer(v)) {
+          out[col] = decodeRowPayload(v);
+        } else if (typeof v === "number") {
+          out[col] = idText.get(v) ?? v;
+        }
       }
       return out as T;
     });
@@ -891,7 +906,7 @@ export function getTaskData(context: TaskContext): DatabaseData {
     files: db.prepare("SELECT * FROM files").all() as FileRow[],
     entities: demapRows(
       db.prepare("SELECT * FROM entities").all() as EntityRow[],
-      ["id", "scope_id"],
+      ["id", "scope_id", "data_json"],
     ),
     scopes: demapRows(db.prepare("SELECT * FROM scopes").all() as ScopeRow[], [
       "id",
