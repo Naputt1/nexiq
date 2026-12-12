@@ -29,6 +29,19 @@ export interface BackendNodeDetail extends CompletenessFields {
   [key: string]: unknown;
 }
 
+/** Outcome of a `deepen_all` backend request (UI "Deepen all" action). */
+export interface DeepenAllResponse {
+  filesDeepened: number;
+  filesFailed: number;
+  /** True when the run stopped early (cancelled) instead of finishing. */
+  aborted?: boolean;
+  analysisTier: "index" | "full";
+  indexFiles: number;
+  totalFiles: number;
+  /** Cumulative on-demand deepen count (persisted telemetry + session). */
+  deepenedFiles: number;
+}
+
 export interface BackendRequestMap {
   check_project_status: {
     payload: { projectPath: string };
@@ -76,6 +89,10 @@ export interface BackendRequestMap {
       subProjects?: string[];
     };
     response: { sqlitePath: string };
+  };
+  deepen_all: {
+    payload: { projectPath: string; subProject?: string };
+    response: DeepenAllResponse;
   };
   call_tool: {
     payload: { name: string; arguments: Record<string, unknown> };

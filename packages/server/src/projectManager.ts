@@ -35,6 +35,7 @@ import {
   type GitCommit,
   type GitFileDiff,
   type NexiqConfig,
+  type DeepenAllResponse,
   type SubProject,
   getDisplayName,
   parseRawDiff,
@@ -3182,6 +3183,31 @@ export class ProjectManager {
   ): Promise<{ cancelled: boolean }> {
     const project = await this.openProject(projectPath, subProject);
     return { cancelled: project.deepener?.cancelActive() ?? false };
+  }
+
+  /**
+   * Deepen every remaining index-tier file (the UI's "Deepen all" action).
+   * Counts in the response reflect the stored rows after the run, so the
+   * caller can refresh tier surfaces without a separate status round-trip.
+   */
+  async deepenAll(
+    projectPath: string,
+    subProject?: string,
+  ): Promise<DeepenAllResponse> {
+    const project = await this.openProject(projectPath, subProject);
+    const outcome = await this.ensureProjectFullyDeepened(project);
+    const counts = this.analysisTierCounts(project.deepenPackages ?? []);
+    return {
+      filesDeepened: outcome?.filesDeepened ?? 0,
+      filesFailed: outcome?.filesFailed ?? 0,
+      ...(outcome?.aborted ? { aborted: true } : {}),
+      analysisTier: counts.index > 0 ? "index" : "full",
+      indexFiles: counts.index,
+      totalFiles: counts.total,
+      deepenedFiles:
+        project.deepener?.getStats().filesDeepened ??
+        counts.total - counts.index,
+    };
   }
 
   /**
