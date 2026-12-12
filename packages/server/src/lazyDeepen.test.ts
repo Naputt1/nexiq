@@ -10,7 +10,9 @@ import {
   buildImportIndex,
   fileRefKey,
   stripModuleExtension,
+  type FileRef,
 } from "./importIndex.js";
+import { deepenClosure } from "./closureDeepen.js";
 import { ProjectManager } from "./projectManager.js";
 
 /**
@@ -55,6 +57,55 @@ export function App() {
       <Button label="hi" primary />
     </div>
   );
+}
+`,
+  );
+}
+
+/** Render chain Top -> Mid -> Leaf, plus an unrelated file nothing imports. */
+function createChainProject(root: string): void {
+  fs.mkdirSync(path.join(root, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "package.json"),
+    JSON.stringify(
+      {
+        name: "lazy-chain-app",
+        version: "1.0.0",
+        dependencies: { react: "^18.0.0" },
+      },
+      null,
+      2,
+    ),
+  );
+  fs.writeFileSync(
+    path.join(root, "src", "Leaf.tsx"),
+    `export function Leaf() {
+  return <span>leaf</span>;
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(root, "src", "Mid.tsx"),
+    `import { Leaf } from "./Leaf";
+
+export function Mid() {
+  return <Leaf />;
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(root, "src", "Top.tsx"),
+    `import { Mid } from "./Mid";
+
+export function Top() {
+  return <Mid />;
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(root, "src", "Other.tsx"),
+    `export function Other() {
+  return <p>other</p>;
 }
 `,
   );
@@ -429,6 +480,120 @@ describe("buildImportIndex", () => {
   });
 });
 
+describe("deepenClosure", () => {
+  const ref = (filePath: string): FileRef => ({
+    packageDbPath: "/pkg/db.sqlite",
+    filePath,
+  });
+
+  interface FakeOptions {
+    indexFiles: string[];
+    edges: Record<string, string[]>;
+    deepenThrows?: boolean;
+    neighborsThrows?: boolean;
+  }
+
+  function fakeDeps(options: FakeOptions): {
+    batches: string[][];
+    deps: Parameters<typeof deepenClosure>[1];
+  } {
+    const batches: string[][] = [];
+    const indexSet = new Set(options.indexFiles);
+    return {
+      batches,
+      deps: {
+        deepen: async (batch) => {
+          batches.push(batch.map((r) => r.filePath));
+          if (options.deepenThrows) throw new Error("deepen failed");
+          return {
+            filesDeepened: batch.length,
+            filesFailed: 0,
+            packages: 1,
+          };
+        },
+        neighbors: async (batch) => {
+          if (options.neighborsThrows) throw new Error("read failed");
+          const out: FileRef[] = [];
+          for (const r of batch) {
+            for (const next of options.edges[r.filePath] ?? []) {
+              out.push(ref(next));
+            }
+          }
+          return out;
+        },
+        isIndexFile: (r) => indexSet.has(r.filePath),
+      },
+    };
+  }
+
+  it("walks a chain batch by batch and completes", async () => {
+    const { batches, deps } = fakeDeps({
+      indexFiles: ["/A.tsx", "/B.tsx", "/C.tsx"],
+      edges: { "/A.tsx": ["/B.tsx"], "/B.tsx": ["/C.tsx"], "/C.tsx": [] },
+    });
+    const outcome = await deepenClosure([ref("/A.tsx")], deps, 500);
+    expect(batches).toEqual([["/A.tsx"], ["/B.tsx"], ["/C.tsx"]]);
+    expect(outcome).toMatchObject({
+      filesDeepened: 3,
+      filesFailed: 0,
+      filesAttempted: 3,
+      budgetHit: false,
+      readFailed: false,
+      completed: true,
+    });
+  });
+
+  it("stops at the budget with index files still queued", async () => {
+    const { batches, deps } = fakeDeps({
+      indexFiles: ["/A.tsx", "/B.tsx", "/C.tsx", "/D.tsx"],
+      edges: {
+        "/A.tsx": ["/B.tsx"],
+        "/B.tsx": ["/C.tsx"],
+        "/C.tsx": ["/D.tsx"],
+        "/D.tsx": [],
+      },
+    });
+    const outcome = await deepenClosure([ref("/A.tsx")], deps, 2);
+    expect(batches).toEqual([["/A.tsx"], ["/B.tsx"]]);
+    expect(outcome.budgetHit).toBe(true);
+    expect(outcome.completed).toBe(false);
+    expect(outcome.filesAttempted).toBe(2);
+  });
+
+  it("reports a failed adjacency read instead of throwing", async () => {
+    const { deps } = fakeDeps({
+      indexFiles: ["/A.tsx"],
+      edges: {},
+      neighborsThrows: true,
+    });
+    const outcome = await deepenClosure([ref("/A.tsx")], deps, 500);
+    expect(outcome.readFailed).toBe(true);
+    expect(outcome.completed).toBe(false);
+  });
+
+  it("counts a throwing batch as failed files", async () => {
+    const { deps } = fakeDeps({
+      indexFiles: ["/A.tsx"],
+      edges: { "/A.tsx": [] },
+      deepenThrows: true,
+    });
+    const outcome = await deepenClosure([ref("/A.tsx")], deps, 500);
+    expect(outcome.filesFailed).toBe(1);
+    expect(outcome.filesDeepened).toBe(0);
+    expect(outcome.completed).toBe(false);
+  });
+
+  it("expands through full-tier seeds without deepening them", async () => {
+    const { batches, deps } = fakeDeps({
+      indexFiles: ["/B.tsx"],
+      edges: { "/A.tsx": ["/B.tsx"], "/B.tsx": [] },
+    });
+    const outcome = await deepenClosure([ref("/A.tsx")], deps, 500);
+    expect(batches).toEqual([["/B.tsx"]]);
+    expect(outcome.completed).toBe(true);
+  });
+});
+
 describe("ProjectManager lazy tier", () => {
   let tmpRoot: string;
   let manager: ProjectManager;
@@ -511,7 +676,7 @@ describe("ProjectManager lazy tier", () => {
     expect(after.indexFiles).toBe(after.totalFiles! - 2);
   });
 
-  it("deepens the whole project for graph-wide tools instead of answering from index rows", async () => {
+  it("deepens the graph closure for graph-wide tools instead of answering from index rows", async () => {
     const root = path.join(tmpRoot, "app");
     createProject(root);
     writeConfig(root, "index");
@@ -570,6 +735,44 @@ describe("ProjectManager lazy tier", () => {
     expect(
       unused.candidates.some((c) => c.exportName === "Button"),
     ).toBe(false);
+  });
+
+  it("deepens only the reachable closure, leaving unrelated files at the index tier", async () => {
+    const root = path.join(tmpRoot, "chain");
+    createChainProject(root);
+    writeConfig(root, "index");
+    await manager.openProject(root);
+
+    const hierarchy = await manager.getComponentHierarchy(root, "Top");
+    expect("hierarchies" in hierarchy).toBe(true);
+    if ("hierarchies" in hierarchy) {
+      expect(hierarchy.completeness).toBe("verified");
+      const rendered = JSON.stringify(hierarchy.hierarchies);
+      expect(rendered).toContain("Mid");
+      expect(rendered).toContain("Leaf");
+    }
+    // Top, Mid and Leaf were deepened; Other.tsx is not reachable from Top
+    // and must still be at the index tier.
+    const summary = tierSummary(projectDbPath(root));
+    expect(summary).toEqual({ total: 4, index: 1, full: 3 });
+  });
+
+  it("reports partial when a closure file can no longer be deepened", async () => {
+    const root = path.join(tmpRoot, "chain");
+    createChainProject(root);
+    writeConfig(root, "index");
+    await manager.openProject(root);
+    // The file's index rows survive, but deepening re-reads it from disk.
+    fs.rmSync(path.join(root, "src", "Mid.tsx"));
+
+    const hierarchy = await manager.getComponentHierarchy(root, "Top");
+    expect("hierarchies" in hierarchy).toBe(true);
+    if ("hierarchies" in hierarchy) {
+      expect(hierarchy.completeness).toBe("partial");
+      expect(hierarchy.partialReason ?? "").toContain(
+        "could not be deepened",
+      );
+    }
   });
 
   it("stays verified for a full-tier project", async () => {

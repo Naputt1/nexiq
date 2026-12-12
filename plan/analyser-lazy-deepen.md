@@ -110,14 +110,21 @@ serving missing edges from index rows.
   query). Usage answers are `verified` only when every importer was deepened
   in a single-package project; the 20-file definition cap, importer caps, and
   failed deepens all flip the answer to `partial` with a reason naming the gap.
-  Multi-package projects keep the partial label for usages, because consumers
-  can hide in another package's database.
-- **Graph-wide tools deepen everything first.** `getComponentHierarchy`,
-  `getRelations` (now carrying `completeness`/`partialReason` like the other
-  tools), `traceDataFlow`, `getChangeImpact`, and `findUnusedExports` deepen
-  all remaining index files before answering, so they never silently return
-  missing edges from index rows. A failed deepen flips those answers to
-  `partial`. This is a once-per-project cost; later calls find nothing left.
+  A per-package import index (built from every package DB's import entities,
+  resolved against the known-file universe) later extended discovery to
+  monorepos: consumers are found across packages, and usages are `verified`
+  when discovery scanned every package DB completely.
+- **Graph-wide tools deepen the reachable closure first.**
+  `getComponentHierarchy`, `getRelations` (carrying
+  `completeness`/`partialReason` like the other tools), `traceDataFlow`, and
+  `getChangeImpact` deepen only the index-tier files reachable from their
+  seeds — relation edges plus import hops in both directions, budgeted per
+  query — instead of the whole project, so they never silently return missing
+  edges from index rows and never pay a full deepening for a local question.
+  Budget exhaustion, failed files, or unreadable package DBs flip the answer
+  to `partial` with a reason naming the gap; unlocatable seeds fall back to
+  deepening everything. `findUnusedExports` keeps deepen-everything because
+  its candidates are global by construction.
 - **Tier state is surfaced.** `check_project_status` reports `analysisTier`,
   `indexFiles`/`totalFiles`, and `deepenedFiles` for an open project, and the
   UI shows an "Index analysis" badge with the deepened counts. The deepener
@@ -130,8 +137,10 @@ sessions touch versus the one scripted session's ~2.6%.
 
 ## Next
 
-1. Cover multi-package importer discovery (search every package DB, not only
-   the root DB) so usage answers can be verified there too.
-2. Run the OpenChamber scripted session at the index tier and record first-query
+1. Run the OpenChamber scripted session at the index tier and record first-query
    latency and total server work; repeat across sessions for the default-on
    decision.
+2. MCP progress notifications for long deepens, a `get_analysis_status` tool,
+   and chunked deepening so a large closure cannot stall past client timeouts.
+3. Persisted deepen telemetry (the in-memory `getStats()` counters do not
+   survive restarts) and the `fileTrace` coverage probe behind an opt-in flag.
