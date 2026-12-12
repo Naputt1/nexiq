@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import * as parser from "@babel/parser";
-import traverse from "@babel/traverse";
+import type { NodePath } from "@babel/traverse";
 import type { CallExpression, ObjectProperty } from "@babel/types";
 import { traverseFn } from "./utils/babel.ts";
 
@@ -16,13 +16,13 @@ export function getViteAliases(
 
   const ast = parser.parse(code, {
     sourceType: "module",
-    plugins: ["typescript", "jsx", "decorators", "importAttributes"],
+    plugins: ["typescript", "jsx", "decorators"],
   });
 
   const aliases: Record<string, string> = {};
 
   traverseFn(ast, {
-    ObjectProperty(path: traverse.NodePath<ObjectProperty>) {
+    ObjectProperty(path: NodePath<ObjectProperty>) {
       const key = path.node.key;
       if (
         (key.type === "Identifier" && key.name === "alias") ||

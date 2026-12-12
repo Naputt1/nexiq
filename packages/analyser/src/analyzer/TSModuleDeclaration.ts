@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { getPattern } from "./pattern.ts";
 import type { ComponentFileVar, DistributiveOmit } from "@nexiq/shared";
@@ -7,7 +7,7 @@ import type { ComponentFileVar, DistributiveOmit } from "@nexiq/shared";
 export default function TSModuleDeclaration(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.TSModuleDeclaration> {
+): TraverseNodeVisitor<t.TSModuleDeclaration> {
   return {
     enter(nodePath) {
       const node = nodePath.node;

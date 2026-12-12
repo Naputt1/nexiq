@@ -550,14 +550,14 @@
             "type": "literal-type",
             "literal": {
               "type": "template",
+              "quasis": [
+                "on",
+                ""
+              ],
               "expression": [
                 {
                   "type": "string"
                 }
-              ],
-              "quasis": [
-                "on",
-                ""
               ]
             }
           },

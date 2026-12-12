@@ -1,4 +1,5 @@
-import type { NodePath, Node } from "@babel/traverse";
+import type { NodePath } from "@babel/traverse";
+import type { Node } from "@babel/types";
 import * as t from "@babel/types";
 import type { ComponentDB } from "./db/componentDB.ts";
 

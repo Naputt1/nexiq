@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import type { ComponentFileExport } from "@nexiq/shared";
 import assert from "assert";
@@ -9,7 +9,7 @@ export default function ExportNamedDeclaration(
   componentDB: ComponentDB,
   fileName: string,
   scanReact = true,
-): traverse.VisitNode<traverse.Node, t.ExportNamedDeclaration> {
+): TraverseNodeVisitor<t.ExportNamedDeclaration> {
   return {
     exit(nodePath) {
       const decl = nodePath.node.declaration;
@@ -46,7 +46,14 @@ export default function ExportNamedDeclaration(
           name = decl.id?.name;
         } else if (decl.type === "TSModuleDeclaration") {
           exportKind = "value";
-          name = decl.id.type === "Identifier" ? decl.id.name : decl.id.value;
+          name =
+            decl.id.type === "Identifier"
+              ? decl.id.name
+              : decl.id.type === "StringLiteral"
+                ? decl.id.value
+                : decl.id.type === "ThisExpression"
+                  ? "this"
+                  : decl.id.right.name;
         } else if (decl.type === "VariableDeclaration") {
           decl.declarations.forEach((declarator) => {
             const pattern = getPattern(declarator.id);

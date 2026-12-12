@@ -260,10 +260,7 @@
             "id": "21e830e9f705ddfd"
           },
           "body": {
-            "type": "parenthesis",
-            "members": {
-              "type": "string"
-            }
+            "type": "string"
           },
           "loc": {
             "line": 3,
@@ -286,59 +283,56 @@
             "type": "union",
             "members": [
               {
-                "type": "parenthesis",
-                "members": {
-                  "type": "intersection",
-                  "members": [
-                    {
-                      "type": "type-literal",
-                      "members": [
-                        {
-                          "signatureType": "property",
-                          "name": "title",
-                          "type": {
-                            "type": "string"
-                          },
-                          "loc": {
-                            "line": 7,
-                            "column": 6
-                          },
-                          "optional": true
+                "type": "intersection",
+                "members": [
+                  {
+                    "type": "type-literal",
+                    "members": [
+                      {
+                        "signatureType": "property",
+                        "name": "title",
+                        "type": {
+                          "type": "string"
                         },
-                        {
-                          "signatureType": "property",
-                          "name": "items",
-                          "type": {
-                            "type": "array",
-                            "element": {
-                              "type": "string"
-                            }
-                          },
-                          "loc": {
-                            "line": 8,
-                            "column": 6
-                          }
-                        }
-                      ]
-                    },
-                    {
-                      "type": "type-literal",
-                      "members": [
-                        {
-                          "signatureType": "property",
-                          "name": "title",
-                          "type": {
+                        "loc": {
+                          "line": 7,
+                          "column": 6
+                        },
+                        "optional": true
+                      },
+                      {
+                        "signatureType": "property",
+                        "name": "items",
+                        "type": {
+                          "type": "array",
+                          "element": {
                             "type": "string"
-                          },
-                          "loc": {
-                            "line": 10,
-                            "column": 6
                           }
+                        },
+                        "loc": {
+                          "line": 8,
+                          "column": 6
                         }
-                      ]
-                    }
-                  ]
-                }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "type-literal",
+                    "members": [
+                      {
+                        "signatureType": "property",
+                        "name": "title",
+                        "type": {
+                          "type": "string"
+                        },
+                        "loc": {
+                          "line": 10,
+                          "column": 6
+                        }
+                      }
+                    ]
+                  }
+                ]
               },
               {
                 "type": "type-literal",
@@ -517,59 +511,56 @@
             "type": "union",
             "members": [
               {
-                "type": "parenthesis",
-                "members": {
-                  "type": "intersection",
-                  "members": [
-                    {
-                      "type": "type-literal",
-                      "members": [
-                        {
-                          "signatureType": "property",
-                          "name": "title",
-                          "type": {
-                            "type": "string"
-                          },
-                          "loc": {
-                            "line": 9,
-                            "column": 6
-                          },
-                          "optional": true
+                "type": "intersection",
+                "members": [
+                  {
+                    "type": "type-literal",
+                    "members": [
+                      {
+                        "signatureType": "property",
+                        "name": "title",
+                        "type": {
+                          "type": "string"
                         },
-                        {
-                          "signatureType": "property",
-                          "name": "items",
-                          "type": {
-                            "type": "array",
-                            "element": {
-                              "type": "string"
-                            }
-                          },
-                          "loc": {
-                            "line": 10,
-                            "column": 6
-                          }
-                        }
-                      ]
-                    },
-                    {
-                      "type": "type-literal",
-                      "members": [
-                        {
-                          "signatureType": "property",
-                          "name": "title",
-                          "type": {
+                        "loc": {
+                          "line": 9,
+                          "column": 6
+                        },
+                        "optional": true
+                      },
+                      {
+                        "signatureType": "property",
+                        "name": "items",
+                        "type": {
+                          "type": "array",
+                          "element": {
                             "type": "string"
-                          },
-                          "loc": {
-                            "line": 12,
-                            "column": 6
                           }
+                        },
+                        "loc": {
+                          "line": 10,
+                          "column": 6
                         }
-                      ]
-                    }
-                  ]
-                }
+                      }
+                    ]
+                  },
+                  {
+                    "type": "type-literal",
+                    "members": [
+                      {
+                        "signatureType": "property",
+                        "name": "title",
+                        "type": {
+                          "type": "string"
+                        },
+                        "loc": {
+                          "line": 12,
+                          "column": 6
+                        }
+                      }
+                    ]
+                  }
+                ]
               },
               {
                 "type": "type-literal",
@@ -988,14 +979,14 @@
                 "type": "literal-type",
                 "literal": {
                   "type": "template",
+                  "quasis": [
+                    "foo-",
+                    ""
+                  ],
                   "expression": [
                     {
                       "type": "string"
                     }
-                  ],
-                  "quasis": [
-                    "foo-",
-                    ""
                   ]
                 }
               },
@@ -1011,16 +1002,16 @@
                 "type": "literal-type",
                 "literal": {
                   "type": "template",
+                  "quasis": [
+                    "foo-",
+                    ""
+                  ],
                   "expression": [
                     {
                       "type": "ref",
                       "refType": "named",
                       "name": "TStr"
                     }
-                  ],
-                  "quasis": [
-                    "foo-",
-                    ""
                   ]
                 }
               },

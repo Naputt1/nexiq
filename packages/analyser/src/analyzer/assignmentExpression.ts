@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import { ComponentDB } from "../db/componentDB.ts";
 import { extractStateKeys, getStartLoc } from "./classDeclaration.ts";
 import {
@@ -13,7 +13,7 @@ import { Scope } from "../db/variable/scope.ts";
 export default function AssignmentExpression(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.AssignmentExpression> {
+): TraverseNodeVisitor<t.AssignmentExpression> {
   return {
     enter(nodePath) {
       const { left, right } = nodePath.node;

@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { NodePath, Visitor } from "@babel/traverse";
 import type { ComponentDB } from "../db/componentDB.ts";
 import type { PropData, VariableLoc } from "@nexiq/shared";
 import { isComponentVariable } from "../db/variable/type.ts";
@@ -10,7 +10,7 @@ import { extractAccessedProps } from "./propExtractor.ts";
 export default function MemberExpression(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.Visitor {
+): Visitor {
   const file = componentDB.getFile(fileName);
 
   const report = (
@@ -35,7 +35,7 @@ export default function MemberExpression(
     });
   };
 
-  const visitMember = (nodePath: traverse.NodePath<t.MemberExpression | t.OptionalMemberExpression>): void => {
+  const visitMember = (nodePath: NodePath<t.MemberExpression | t.OptionalMemberExpression>): void => {
     const loc = getStartLoc(nodePath.node);
     if (!loc) return;
 
@@ -107,12 +107,12 @@ export default function MemberExpression(
       enter: visitMember,
     },
     VariableDeclarator: {
-      enter(nodePath: traverse.NodePath<t.VariableDeclarator>) {
+      enter(nodePath: NodePath<t.VariableDeclarator>) {
         visitDestructuring(nodePath.node.id, nodePath.node.init);
       },
     },
     AssignmentExpression: {
-      enter(nodePath: traverse.NodePath<t.AssignmentExpression>) {
+      enter(nodePath: NodePath<t.AssignmentExpression>) {
         visitDestructuring(nodePath.node.left, nodePath.node.right);
       },
     },

@@ -1,8 +1,8 @@
 import generate from "@babel/generator";
 import traverse, { visitors as traverseVisitors } from "@babel/traverse";
 
-export const traverseFn: typeof traverse.default = traverse.default || traverse;
-export const generateFn: typeof generate.default = generate.default || generate;
+export const traverseFn: typeof traverse = traverse;
+export const generateFn: typeof generate = generate;
 
 /**
  * Merge several visitor maps into one. Unlike a plain object spread, this

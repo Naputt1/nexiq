@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { NodePath } from "@babel/traverse";
 import type { File } from "@babel/types";
 import type {
   ComponentRelation,
@@ -31,7 +31,7 @@ function getStartLoc(node: t.Node): VariableLoc | null {
 }
 
 function getOwnerVariable(
-  path: traverse.NodePath,
+  path: NodePath,
   fileDb: import("../db/fileDB.ts").File,
 ): Variable | undefined {
   // Compute the ancestor chain once and scan it for the different node types
@@ -162,7 +162,7 @@ function getOwnerVariable(
  * component/hook declaration instead for render-call ownership.
  */
 function getEnclosingReactOwner(
-  path: traverse.NodePath,
+  path: NodePath,
   fileDb: import("../db/fileDB.ts").File,
 ): Variable | undefined {
   for (const candidate of path.getAncestry()) {
@@ -216,7 +216,7 @@ function findReactStateTarget(owner: Variable | undefined, name: string) {
 }
 
 function findClassMemberTarget(
-  path: traverse.NodePath,
+  path: NodePath,
   fileDb: import("../db/fileDB.ts").File,
   propertyName: string,
 ) {
@@ -345,7 +345,7 @@ function getMemberReadLabel(
 
 function resolveMemberTarget(
   member: t.MemberExpression | t.OptionalMemberExpression,
-  path: traverse.NodePath,
+  path: NodePath,
   fileDb: import("../db/fileDB.ts").File,
 ) {
   const accessPath: string[] = [];
@@ -412,7 +412,7 @@ function getMemberAccessPath(
   };
 }
 
-function shouldSkipReferencedIdentifier(path: traverse.NodePath<t.Identifier>) {
+function shouldSkipReferencedIdentifier(path: NodePath<t.Identifier>) {
   const parent = path.parentPath;
 
   if (
@@ -461,7 +461,7 @@ export function createUsageCollector(
   componentDB: ComponentDB,
   fileName: string,
 ): {
-  visitors: Record<string, (path: traverse.NodePath) => void>;
+  visitors: Record<string, (path: NodePath) => void>;
   flush: () => void;
 } {
   const fileDb = componentDB.getFile(fileName);
@@ -523,7 +523,7 @@ export function createUsageCollector(
   };
 
   const processCallLike = (
-    path: traverse.NodePath<t.CallExpression | t.OptionalCallExpression>,
+    path: NodePath<t.CallExpression | t.OptionalCallExpression>,
   ) => {
     const loc = getStartLoc(path.node);
     if (!loc) return;
@@ -691,9 +691,9 @@ export function createUsageCollector(
   // NodePaths are buffered during the (single) traversal and processed at
   // Program exit, once every variable/scope is registered — matching the old
   // two-pass behavior while eliminating the second full Babel traversal.
-  const pending: traverse.NodePath[] = [];
+  const pending: NodePath[] = [];
 
-  const handleIdentifier = (path: traverse.NodePath<t.Identifier>) => {
+  const handleIdentifier = (path: NodePath<t.Identifier>) => {
       // Compute before isReferencedIdentifier narrows the type
       const isShorthandProp =
         path.parentPath.isObjectProperty() && path.parentPath.node.shorthand;
@@ -787,7 +787,7 @@ export function createUsageCollector(
   };
 
   const handleJSXOpeningElement = (
-    path: traverse.NodePath<t.JSXOpeningElement>,
+    path: NodePath<t.JSXOpeningElement>,
   ) => {
       const nameNode = path.node.name;
       if (!t.isJSXIdentifier(nameNode)) return;
@@ -821,7 +821,7 @@ export function createUsageCollector(
       );
   };
 
-  const handleNewExpression = (path: traverse.NodePath<t.NewExpression>) => {
+  const handleNewExpression = (path: NodePath<t.NewExpression>) => {
       const loc = getStartLoc(path.node);
       if (!loc) return;
 
@@ -843,7 +843,7 @@ export function createUsageCollector(
   // file does reference the imported binding: `get_symbol_info` impact sets
   // must include re-export files (e.g. a constants/ barrel).
   const handleReExport = (
-    path: traverse.NodePath<t.ExportNamedDeclaration>,
+    path: NodePath<t.ExportNamedDeclaration>,
   ) => {
     if (!path.node.source) return;
 
@@ -871,7 +871,7 @@ export function createUsageCollector(
   };
 
   const handleAssignment = (
-    path: traverse.NodePath<t.AssignmentExpression>,
+    path: NodePath<t.AssignmentExpression>,
   ) => {
       const loc = getStartLoc(path.node.left);
       if (!loc) return;
@@ -914,7 +914,7 @@ export function createUsageCollector(
       });
   };
 
-  const handleUpdate = (path: traverse.NodePath<t.UpdateExpression>) => {
+  const handleUpdate = (path: NodePath<t.UpdateExpression>) => {
       const loc = getStartLoc(path.node.argument);
       if (!loc || !t.isIdentifier(path.node.argument)) return;
 
@@ -936,28 +936,28 @@ export function createUsageCollector(
   };
 
   const visitors = {
-    Identifier(path: traverse.NodePath) {
+    Identifier(path: NodePath) {
       pending.push(path);
     },
-    JSXOpeningElement(path: traverse.NodePath) {
+    JSXOpeningElement(path: NodePath) {
       pending.push(path);
     },
-    CallExpression(path: traverse.NodePath) {
+    CallExpression(path: NodePath) {
       pending.push(path);
     },
-    OptionalCallExpression(path: traverse.NodePath) {
+    OptionalCallExpression(path: NodePath) {
       pending.push(path);
     },
-    NewExpression(path: traverse.NodePath) {
+    NewExpression(path: NodePath) {
       pending.push(path);
     },
-    AssignmentExpression(path: traverse.NodePath) {
+    AssignmentExpression(path: NodePath) {
       pending.push(path);
     },
-    UpdateExpression(path: traverse.NodePath) {
+    UpdateExpression(path: NodePath) {
       pending.push(path);
     },
-    ExportNamedDeclaration(path: traverse.NodePath) {
+    ExportNamedDeclaration(path: NodePath) {
       pending.push(path);
     },
   };
@@ -969,7 +969,7 @@ export function createUsageCollector(
       } else if (path.isJSXOpeningElement()) {
         handleJSXOpeningElement(path);
       } else if (path.isCallExpression() || path.isOptionalCallExpression()) {
-        processCallLike(path as traverse.NodePath<
+        processCallLike(path as NodePath<
           t.CallExpression | t.OptionalCallExpression
         >);
       } else if (path.isNewExpression()) {

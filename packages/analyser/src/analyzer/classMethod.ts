@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import assert from "assert";
 import { getPattern } from "./pattern.ts";
@@ -10,7 +10,7 @@ import { isReactFunctionVariable } from "../db/variable/type.ts";
 export default function ClassMethod(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.ClassMethod | t.ClassPrivateMethod> {
+): TraverseNodeVisitor<t.ClassMethod | t.ClassPrivateMethod> {
   return {
     enter(nodePath) {
       const node = nodePath.node;

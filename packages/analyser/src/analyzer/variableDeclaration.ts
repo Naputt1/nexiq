@@ -1,5 +1,6 @@
 import * as t from "@babel/types";
-import type * as traverse from "@babel/traverse";
+import type { NodePath, Scope } from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import type {
   ComponentFileVarFunctionComponent,
@@ -33,7 +34,7 @@ export default function VariableDeclarator(
   componentDB: ComponentDB,
   fileName: string,
   scanReact = true,
-): traverse.VisitNode<traverse.Node, t.VariableDeclarator> {
+): TraverseNodeVisitor<t.VariableDeclarator> {
   const extractDependencies = (
     init: t.Expression | null | undefined,
   ): Record<string, ComponentFileVarDependency> => {
@@ -75,7 +76,7 @@ export default function VariableDeclarator(
   };
 
   const processPattern = (
-    nodePath: traverse.NodePath<t.VariableDeclarator>,
+    nodePath: NodePath<t.VariableDeclarator>,
     pId: t.LVal | null,
     pParentId?: string,
     special?:
@@ -214,11 +215,12 @@ export default function VariableDeclarator(
           init &&
           t.isCallExpression(init) &&
           isForwardRefCall(init, componentDB, fileName);
+        const initPath = nodePath.get("init") as NodePath<t.CallExpression>;
         const innerFnPath = isForwardRef
-          ? (nodePath.get("init").get("arguments")[0] as traverse.NodePath<
+          ? (initPath.get("arguments")[0] as NodePath<
               t.ArrowFunctionExpression | t.FunctionExpression
             >)
-          : (nodePath.get("init") as traverse.NodePath<
+          : (initPath as unknown as NodePath<
               t.ArrowFunctionExpression | t.FunctionExpression
             >);
         const innerFn = innerFnPath?.node;
@@ -285,11 +287,14 @@ export default function VariableDeclarator(
               init?.type === "ArrowFunctionExpression" ||
               init?.type === "FunctionExpression"
             ) {
-              if (init.typeParameters && init.typeParameters.type !== "Noop") {
+              if (init.typeParameters) {
                 component.typeParams = [];
                 for (const param of init.typeParameters.params) {
                   component.typeParams.push({
-                    name: param.name,
+                    name:
+                      typeof param.name === "string"
+                        ? param.name
+                        : param.name.name,
                   });
                 }
               }
@@ -351,7 +356,7 @@ export default function VariableDeclarator(
 
         if (init?.type === "CallExpression") {
           const wrappedFnPath = getNestedFunctionArgumentPath(
-            nodePath.get("init") as traverse.NodePath<t.CallExpression>,
+            nodePath.get("init") as NodePath<t.CallExpression>,
           );
 
           if (wrappedFnPath) {
@@ -486,7 +491,7 @@ export default function VariableDeclarator(
 
             if (scanReact && returnJSX(init)) {
               const { props, propName } = getProps(
-                nodePath.get("init") as traverse.NodePath<
+                nodePath.get("init") as NodePath<
                   t.ArrowFunctionExpression | t.FunctionExpression
                 >,
                 pId,
@@ -511,7 +516,7 @@ export default function VariableDeclarator(
                   async: init.async,
                   effects: {},
                   forwardRef: isRefUsed(
-                    nodePath.get("init") as traverse.NodePath<
+                    nodePath.get("init") as NodePath<
                       | t.FunctionDeclaration
                       | t.ArrowFunctionExpression
                       | t.FunctionExpression
@@ -529,7 +534,7 @@ export default function VariableDeclarator(
               isHook(pattern.type === "identifier" ? pattern.name : "")
             ) {
               const { props, propName } = getProps(
-                nodePath.get("init") as traverse.NodePath<
+                nodePath.get("init") as NodePath<
                   t.ArrowFunctionExpression | t.FunctionExpression
                 >,
                 pId,
@@ -600,7 +605,7 @@ export default function VariableDeclarator(
           }
         } else if (init?.type === "CallExpression") {
           const wrappedFnPath = getNestedFunctionArgumentPath(
-            nodePath.get("init") as traverse.NodePath<t.CallExpression>,
+            nodePath.get("init") as NodePath<t.CallExpression>,
           );
 
           if (wrappedFnPath) {
@@ -822,7 +827,7 @@ export default function VariableDeclarator(
    * and any other hook that takes a component loader.
    */
   const getDynamicComponentLoader = (
-    scope: traverse.Scope,
+    scope: Scope,
     argument: t.Node | undefined,
   ): { filePath: string; exportName: string | null } | undefined => {
     let fnNode: t.Node | undefined = argument;
@@ -866,10 +871,10 @@ export default function VariableDeclarator(
       body = body.expression;
     }
 
-    let importCall: t.CallExpression | undefined;
+    let importCall: t.ImportExpression | undefined;
     let exportName: string | null | undefined;
 
-    if (t.isCallExpression(body) && t.isImport(body.callee)) {
+    if (t.isImportExpression(body)) {
       importCall = body;
       exportName = null;
     } else if (
@@ -877,8 +882,7 @@ export default function VariableDeclarator(
       t.isMemberExpression(body.callee) &&
       !body.callee.computed &&
       t.isIdentifier(body.callee.property, { name: "then" }) &&
-      t.isCallExpression(body.callee.object) &&
-      t.isImport(body.callee.object.callee)
+      t.isImportExpression(body.callee.object)
     ) {
       importCall = body.callee.object;
       exportName = getThenExportedName(body.arguments[0]);
@@ -886,7 +890,7 @@ export default function VariableDeclarator(
 
     if (!importCall || exportName === undefined) return undefined;
 
-    const specifier = importCall.arguments[0];
+    const specifier = importCall.source;
     if (!specifier || !t.isStringLiteral(specifier)) return undefined;
 
     const filePath = componentDB.getImportFileName(specifier.value, fileName);
@@ -903,7 +907,8 @@ export default function VariableDeclarator(
       assert(nodePath.node.id?.loc?.start != null);
 
       if (t.isCallExpression(init)) {
-        const firstArgPath = nodePath.get("init").get("arguments")[0];
+        const initPath = nodePath.get("init") as NodePath<t.CallExpression>;
+        const firstArgPath = initPath.get("arguments")[0] as unknown as NodePath<t.Node>;
         const hookInfo = getReactHookInfo(init, componentDB, fileName);
 
         if (
@@ -919,7 +924,7 @@ export default function VariableDeclarator(
           (hookInfo.name === "useMemo" || hookInfo.name === "useCallback")
         ) {
           let targetFnPath:
-            | traverse.NodePath<
+            | NodePath<
                 t.ArrowFunctionExpression | t.FunctionExpression
               >
             | undefined;
@@ -929,7 +934,7 @@ export default function VariableDeclarator(
             (firstArgPath.isArrowFunctionExpression() ||
               firstArgPath.isFunctionExpression())
           ) {
-            targetFnPath = firstArgPath as traverse.NodePath<
+            targetFnPath = firstArgPath as NodePath<
               t.ArrowFunctionExpression | t.FunctionExpression
             >;
           } else if (firstArgPath && firstArgPath.isCallExpression()) {
@@ -939,7 +944,7 @@ export default function VariableDeclarator(
                 arg.isArrowFunctionExpression() ||
                 arg.isFunctionExpression()
               ) {
-                targetFnPath = arg as traverse.NodePath<
+                targetFnPath = arg as NodePath<
                   t.ArrowFunctionExpression | t.FunctionExpression
                 >;
                 break;

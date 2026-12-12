@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { ComponentFileVarBaseTypeFunction } from "@nexiq/shared";
 import { getAssignedCallWrapperInfo, getStateUpdaterName } from "../utils.ts";
@@ -8,7 +8,7 @@ import { getDeterministicId } from "../utils/hash.ts";
 export default function FunctionExpression(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.FunctionExpression> {
+): TraverseNodeVisitor<t.FunctionExpression> {
   return {
     enter(nodePath) {
       if (nodePath.parentPath.isVariableDeclarator()) return;

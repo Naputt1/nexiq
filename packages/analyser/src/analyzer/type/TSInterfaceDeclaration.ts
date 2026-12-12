@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "../traverseTypes.ts";
 import type { TypeDataDeclareInterface, TypeDataParam } from "@nexiq/shared";
 import assert from "assert";
 import type { ComponentDB } from "../../db/componentDB.ts";
@@ -10,7 +10,7 @@ import { getPattern } from "../pattern.ts";
 export default function TSInterfaceDeclaration(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.TSInterfaceDeclaration> {
+): TraverseNodeVisitor<t.TSInterfaceDeclaration> {
   return (nodePath) => {
     const pattern = getPattern(nodePath.node.id);
     assert(nodePath.node.id.loc != null);
@@ -39,10 +39,10 @@ export default function TSInterfaceDeclaration(
     if (nodePath.node.extends) {
       typeData.extends = [];
       for (const ex of nodePath.node.extends) {
-        const expr = ex.expression;
+        const expr: t.TSEntityName | t.Expression = ex.expression;
         if (expr.type === "Identifier") {
           typeData.extends.push(expr.name);
-        } else if (expr.type === "TSQualifiedName") {
+        } else if (t.isTSQualifiedName(expr)) {
           const names: string[] = [];
           let current: t.TSEntityName = expr;
           while (current.type === "TSQualifiedName") {
@@ -61,7 +61,7 @@ export default function TSInterfaceDeclaration(
       typeData.params = {};
       for (const param of nodePath.node.typeParameters.params) {
         const dataParam: TypeDataParam = {
-          name: param.name,
+          name: param.name.name,
         };
 
         if (param.constraint) {

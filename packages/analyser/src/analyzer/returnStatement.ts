@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { isJSXVariable } from "../db/variable/type.ts";
 import { getExpressionData } from "./type/helper.ts";
@@ -7,7 +7,7 @@ import { getExpressionData } from "./type/helper.ts";
 export default function ReturnStatement(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.ReturnStatement> {
+): TraverseNodeVisitor<t.ReturnStatement> {
   return {
     exit(nodePath) {
       const arg = nodePath.node.argument;

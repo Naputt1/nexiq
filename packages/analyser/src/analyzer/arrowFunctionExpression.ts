@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { isJSXVariable } from "../db/variable/type.ts";
 import { getExpressionData } from "./type/helper.ts";
@@ -10,7 +10,7 @@ import { getDeterministicId } from "../utils/hash.ts";
 export default function ArrowFunctionExpression(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.ArrowFunctionExpression> {
+): TraverseNodeVisitor<t.ArrowFunctionExpression> {
   return {
     enter(nodePath) {
       if (nodePath.parentPath.isVariableDeclarator()) return;

@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { getPattern } from "./pattern.ts";
 import type { ComponentFileVar, DistributiveOmit } from "@nexiq/shared";
@@ -7,7 +7,7 @@ import type { ComponentFileVar, DistributiveOmit } from "@nexiq/shared";
 export default function TSEnumDeclaration(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.TSEnumDeclaration> {
+): TraverseNodeVisitor<t.TSEnumDeclaration> {
   return {
     enter(nodePath) {
       const node = nodePath.node;
@@ -33,7 +33,7 @@ export default function TSEnumDeclaration(
         "normal",
       );
 
-      for (const member of node.members) {
+      for (const member of node.body.members) {
         if (t.isIdentifier(member.id)) {
           const memberLoc = {
             line: member.id.loc!.start.line,

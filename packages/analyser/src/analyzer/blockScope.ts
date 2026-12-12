@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { NodePath } from "@babel/traverse";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { getPattern } from "./pattern.ts";
 
@@ -50,7 +50,7 @@ export default function BlockScope(componentDB: ComponentDB, fileName: string) {
 
   return {
     BlockStatement: {
-      enter(nodePath: traverse.NodePath<t.BlockStatement>) {
+      enter(nodePath: NodePath<t.BlockStatement>) {
         const parent = nodePath.parentPath;
         if (
           parent.isFunctionDeclaration() ||
@@ -68,37 +68,37 @@ export default function BlockScope(componentDB: ComponentDB, fileName: string) {
       },
     },
     SwitchStatement: {
-      enter(nodePath: traverse.NodePath<t.SwitchStatement>) {
+      enter(nodePath: NodePath<t.SwitchStatement>) {
         addScope(nodePath.node);
       },
     },
     ForStatement: {
-      enter(nodePath: traverse.NodePath<t.ForStatement>) {
+      enter(nodePath: NodePath<t.ForStatement>) {
         addScope(nodePath.node);
       },
     },
     ForInStatement: {
-      enter(nodePath: traverse.NodePath<t.ForInStatement>) {
+      enter(nodePath: NodePath<t.ForInStatement>) {
         addScope(nodePath.node);
       },
     },
     ForOfStatement: {
-      enter(nodePath: traverse.NodePath<t.ForOfStatement>) {
+      enter(nodePath: NodePath<t.ForOfStatement>) {
         addScope(nodePath.node);
       },
     },
     WhileStatement: {
-      enter(nodePath: traverse.NodePath<t.WhileStatement>) {
+      enter(nodePath: NodePath<t.WhileStatement>) {
         addScope(nodePath.node);
       },
     },
     DoWhileStatement: {
-      enter(nodePath: traverse.NodePath<t.DoWhileStatement>) {
+      enter(nodePath: NodePath<t.DoWhileStatement>) {
         addScope(nodePath.node);
       },
     },
     CatchClause: {
-      enter(nodePath: traverse.NodePath<t.CatchClause>) {
+      enter(nodePath: NodePath<t.CatchClause>) {
         addScope(nodePath.node);
 
         const param = nodePath.node.param;
@@ -139,7 +139,7 @@ export default function BlockScope(componentDB: ComponentDB, fileName: string) {
       },
     },
     StaticBlock: {
-      enter(nodePath: traverse.NodePath<t.StaticBlock>) {
+      enter(nodePath: NodePath<t.StaticBlock>) {
         addScope(nodePath.node);
       },
     },

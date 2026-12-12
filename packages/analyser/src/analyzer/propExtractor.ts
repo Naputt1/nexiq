@@ -1,24 +1,23 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { NodePath, Scope } from "@babel/traverse";
 import generate from "@babel/generator";
 import type { PropData, PropDataType } from "@nexiq/shared";
 import { getDeterministicId } from "../utils/hash.ts";
 import { getExpressionData } from "./type/helper.ts";
 
-const generateFn: typeof generate.default = generate.default || generate;
+const generateFn: typeof generate = generate;
 
 type TypeAnnotationHolder = {
   typeAnnotation?:
     | t.TSTypeAnnotation
     | t.TypeAnnotation
-    | t.Noop
     | null
     | undefined;
 };
 
 function getAnnotatedType(node: TypeAnnotationHolder): string {
   const annotation = node.typeAnnotation;
-  if (!annotation || annotation.type === "Noop") return "any";
+  if (!annotation) return "any";
   return annotation.typeAnnotation.type;
 }
 
@@ -36,7 +35,7 @@ function getPropHash(prop: Omit<PropData, "id" | "hash">): string {
 
 function resolveTypeMembers(
   typeLiteral: t.TSTypeLiteral | t.TSInterfaceBody,
-  _scope: traverse.Scope,
+  _scope: Scope,
   componentId?: string,
 ): PropData[] {
   const props: PropData[] = [];
@@ -74,7 +73,7 @@ function resolveTypeMembers(
 
 function resolveType(
   typeAnnotation: t.TSType,
-  scope: traverse.Scope,
+  scope: Scope,
   depth = 0,
   componentId?: string,
 ): PropData[] {
@@ -87,8 +86,8 @@ function resolveType(
   if (t.isTSTypeReference(typeAnnotation)) {
     if (t.isIdentifier(typeAnnotation.typeName)) {
       const name = typeAnnotation.typeName.name;
-      let currentScope: traverse.Scope | null = scope;
-      let binding: ReturnType<traverse.Scope["getBinding"]> | undefined;
+      let currentScope: Scope | null | undefined = scope;
+      let binding: ReturnType<Scope["getBinding"]> | undefined;
 
       while (currentScope && !binding) {
         binding = currentScope.getBinding(name);
@@ -145,7 +144,7 @@ function resolveType(
 }
 
 export function extractFromPattern(
-  pattern: t.LVal,
+  pattern: t.LVal | t.AssignmentPattern | t.RestElement,
   componentId?: string,
 ): PropData[] {
   const props: PropData[] = [];
@@ -159,12 +158,12 @@ export function extractFromPattern(
       if (t.isObjectProperty(property)) {
         if (t.isIdentifier(property.key)) {
           const propName = property.key.name;
-          let value: t.LVal = property.value as t.LVal;
+          let value: t.LVal | t.AssignmentPattern = property.value as t.LVal | t.AssignmentPattern;
           let defaultValue: PropDataType | undefined;
 
           if (t.isAssignmentPattern(value)) {
             defaultValue = getExpressionData(value.right) ?? undefined;
-            value = value.left;
+            value = value.left as t.LVal | t.AssignmentPattern;
           }
 
           if (t.isIdentifier(value)) {
@@ -274,7 +273,7 @@ export function extractFromPattern(
  * by parameter extraction, so both paths feed the same persistence machinery.
  */
 export function extractAccessedProps(
-  pattern: t.LVal,
+  pattern: t.LVal | t.AssignmentPattern | t.RestElement,
   componentId?: string,
 ): PropData[] {
   if (t.isAssignmentPattern(pattern)) {
@@ -299,7 +298,7 @@ export function extractAccessedProps(
         let defaultValue: PropDataType | undefined;
         if (t.isAssignmentPattern(value)) {
           defaultValue = getExpressionData(value.right) ?? undefined;
-          value = value.left;
+          value = value.left as t.LVal | t.AssignmentPattern;
         }
 
         const nested =
@@ -353,7 +352,7 @@ export function extractAccessedProps(
 }
 
 export function getProps(
-  path: traverse.NodePath<
+  path: NodePath<
     t.ArrowFunctionExpression | t.FunctionExpression | t.FunctionDeclaration
   >,
   variableDeclaratorId?: t.Identifier,
@@ -413,10 +412,10 @@ export function getProps(
 
         if (
           isFC &&
-          typeRef.typeParameters &&
-          typeRef.typeParameters.params.length > 0
+          typeRef.typeArguments &&
+          typeRef.typeArguments.params.length > 0
         ) {
-          const propsType = typeRef.typeParameters.params[0];
+          const propsType = typeRef.typeArguments.params[0];
           resolvedFromType = resolveType(
             propsType as t.TSType,
             path.scope,
@@ -431,9 +430,9 @@ export function getProps(
   // 2b. Check inline type on function params if not resolved yet
   if (resolvedFromType.length === 0) {
     for (const propsParams of paramsArray) {
-      let node: t.LVal = propsParams.node as t.LVal;
+      let node: t.LVal | t.AssignmentPattern = propsParams.node as t.LVal | t.AssignmentPattern;
       if (t.isAssignmentPattern(node)) {
-        node = node.left;
+        node = node.left as t.LVal | t.AssignmentPattern;
       }
 
       if (

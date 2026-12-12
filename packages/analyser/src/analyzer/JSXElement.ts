@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { NodePath, Visitor } from "@babel/traverse";
 import type { ComponentDB } from "../db/componentDB.ts";
 import type { ReactFunctionVariable } from "../db/variable/reactFunctionVariable.ts";
 import type {
@@ -19,7 +19,7 @@ import {
   isBaseFunctionVariable,
 } from "../db/variable/type.ts";
 
-const generateFn: typeof generate.default = generate.default || generate;
+const generateFn: typeof generate = generate;
 
 function findProp(
   props: PropData[],
@@ -299,10 +299,10 @@ function getJSXMemberExpressionNames(
 export default function JSXElement(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.Visitor {
+): Visitor {
   return {
     JSXElement: {
-      enter(nodePath: traverse.NodePath<t.JSXElement>) {
+      enter(nodePath: NodePath<t.JSXElement>) {
         const opening = nodePath.node.openingElement.name;
         let tag = "";
         if (opening.type === "JSXIdentifier") {
@@ -467,7 +467,7 @@ export default function JSXElement(
       },
     },
     JSXFragment: {
-      enter(nodePath: traverse.NodePath<t.JSXFragment>) {
+      enter(nodePath: NodePath<t.JSXFragment>) {
         assert(nodePath.node.loc?.start != null);
         const loc = {
           line: nodePath.node.loc.start.line,
@@ -553,7 +553,7 @@ export default function JSXElement(
       },
     },
     JSXExpressionContainer(
-      nodePath: traverse.NodePath<t.JSXExpressionContainer>,
+      nodePath: NodePath<t.JSXExpressionContainer>,
     ) {
       const currentJSX = componentDB.getCurrentJSX();
       if (!currentJSX) return;
@@ -633,7 +633,7 @@ export default function JSXElement(
       }
     },
     ConditionalExpression: {
-      enter(nodePath: traverse.NodePath<t.ConditionalExpression>) {
+      enter(nodePath: NodePath<t.ConditionalExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
         assert(nodePath.node.loc?.start != null);
         const loc = {
@@ -650,13 +650,13 @@ export default function JSXElement(
         );
         componentDB.pushRenderInstance(id);
       },
-      exit(nodePath: traverse.NodePath<t.ConditionalExpression>) {
+      exit(nodePath: NodePath<t.ConditionalExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
         componentDB.popRenderInstance();
       },
     },
     LogicalExpression: {
-      enter(nodePath: traverse.NodePath<t.LogicalExpression>) {
+      enter(nodePath: NodePath<t.LogicalExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
         assert(nodePath.node.loc?.start != null);
         const loc = {
@@ -673,13 +673,13 @@ export default function JSXElement(
         );
         componentDB.pushRenderInstance(id);
       },
-      exit(nodePath: traverse.NodePath<t.LogicalExpression>) {
+      exit(nodePath: NodePath<t.LogicalExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
         componentDB.popRenderInstance();
       },
     },
     CallExpression: {
-      enter(nodePath: traverse.NodePath<t.CallExpression>) {
+      enter(nodePath: NodePath<t.CallExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
         if (
           !t.isMemberExpression(nodePath.node.callee) ||
@@ -727,7 +727,7 @@ export default function JSXElement(
             : new Map(),
         );
       },
-      exit(nodePath: traverse.NodePath<t.CallExpression>) {
+      exit(nodePath: NodePath<t.CallExpression>) {
         if (!nodePath.parentPath.isJSXExpressionContainer()) return;
         if (
           t.isMemberExpression(nodePath.node.callee) &&
