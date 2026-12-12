@@ -91,13 +91,22 @@ describe("analyser corner fixtures", () => {
       )
       .get(name) as EntityRow | undefined;
     expect(row?.id, `component entity ${name}`).toBeTruthy();
-    return row!;
+    return db.demapRowIds(row!, ["id"]);
   }
 
   function renderRows(db: SqliteDB, tag: string): RenderRow[] {
-    return db.db
-      .prepare("SELECT * FROM renders WHERE tag = ? ORDER BY line, column")
-      .all(tag) as RenderRow[];
+    return (
+      db.db
+        .prepare("SELECT * FROM renders WHERE tag = ? ORDER BY line, column")
+        .all(tag) as RenderRow[]
+    ).map((row) =>
+      db.demapRowIds(row, [
+        "id",
+        "parent_entity_id",
+        "parent_render_id",
+        "symbol_id",
+      ]),
+    );
   }
 
   function renderEdge(
@@ -132,7 +141,7 @@ describe("analyser corner fixtures", () => {
       )
       .get(prop, component) as { id: string } | undefined;
     expect(row?.id, `prop ${component}.${prop}`).toBeTruthy();
-    return row!.id;
+    return db.demapId(row!.id) as string;
   }
 
   it("1. FC renders FC (baseline)", async () => {
@@ -253,6 +262,7 @@ describe("analyser corner fixtures", () => {
           WHERE f.path LIKE '%Connected.tsx' AND e.is_default = 1`,
       )
       .get() as ExportRow | undefined;
+    if (exported) Object.assign(exported, db.demapRowIds(exported, ["id", "scope_id", "symbol_id", "entity_id"]));
 
     expect(exported?.id).toBe(connected.id);
     expect(exported?.entity_id).toBe(connected.id);
@@ -296,6 +306,7 @@ describe("analyser corner fixtures", () => {
           WHERE f.path LIKE '%Wrapped.tsx' AND e.is_default = 1`,
       )
       .get() as ExportRow | undefined;
+    if (exported) Object.assign(exported, db.demapRowIds(exported, ["id", "scope_id", "symbol_id", "entity_id"]));
 
     expect(exported?.id).toBe(inner.id);
     expect(exported?.entity_id).toBe(inner.id);
@@ -331,6 +342,7 @@ describe("analyser corner fixtures", () => {
           WHERE f.path LIKE '%barrel.ts' AND e.name = 'Real'`,
       )
       .get() as ExportRow | undefined;
+    if (exported) Object.assign(exported, db.demapRowIds(exported, ["id", "scope_id", "symbol_id", "entity_id"]));
 
     expect(exported?.entity_id).toBe(real.id);
     expect(renderEdge(db, real.id, consumer.id)).toBeDefined();
@@ -369,6 +381,7 @@ describe("analyser corner fixtures", () => {
           WHERE f.path LIKE '%barrel.ts' AND e.is_default = 1`,
       )
       .get() as ExportRow | undefined;
+    if (exported) Object.assign(exported, db.demapRowIds(exported, ["id", "scope_id", "symbol_id", "entity_id"]));
 
     expect(exported?.entity_id).toBe(thing.id);
     expect(renderEdge(db, thing.id, consumer.id)).toBeDefined();
@@ -409,6 +422,7 @@ describe("analyser corner fixtures", () => {
           WHERE f.path LIKE '%README.tsx' AND e.is_default = 1`,
       )
       .get() as ExportRow | undefined;
+    if (exported) Object.assign(exported, db.demapRowIds(exported, ["id", "scope_id", "symbol_id", "entity_id"]));
 
     expect(exported?.entity_id).toBe(imported.id);
     expect(renderEdge(db, imported.id, consumer.id)).toBeDefined();
@@ -444,6 +458,7 @@ describe("analyser corner fixtures", () => {
           WHERE f.path LIKE '%/a.ts' AND e.name = 'Deep'`,
       )
       .get() as ExportRow | undefined;
+    if (exported) Object.assign(exported, db.demapRowIds(exported, ["id", "scope_id", "symbol_id", "entity_id"]));
 
     expect(exported?.entity_id).toBe(deep.id);
     expect(renderEdge(db, deep.id, consumer.id)).toBeDefined();
@@ -706,7 +721,19 @@ describe("analyser corner fixtures", () => {
               "SELECT id, kind, name FROM entities WHERE name = ? AND kind = 'component'",
             )
             .get(name) as EntityRow | undefined;
-          if (row) return row;
+          if (row) {
+            const idMap = new Map(
+              (
+                db
+                  .prepare("SELECT n, txt FROM id_map")
+                  .all() as { n: number; txt: string }[]
+              ).map((r) => [r.n, r.txt]),
+            );
+            return {
+              ...row,
+              id: idMap.get(row.id as unknown as number) ?? row.id,
+            };
+          }
         }
         return undefined;
       };
@@ -754,7 +781,9 @@ describe("analyser corner fixtures", () => {
       // index (the GenericModal fallback path in the server).
       const appDb = findAppDb();
       const render = appDb
-        .prepare("SELECT * FROM renders WHERE tag = 'GenericModal'")
+        .prepare(
+          "SELECT mf.txt AS id, r.file_id, mt.txt AS parent_entity_id, mp.txt AS parent_render_id, r.render_index, r.tag, ms.txt AS symbol_id, r.line, r.column, r.kind, r.data_json FROM renders r JOIN id_map mf ON mf.n = r.id JOIN id_map mt ON mt.n = r.parent_entity_id LEFT JOIN id_map mp ON mp.n = r.parent_render_id LEFT JOIN id_map ms ON ms.n = r.symbol_id WHERE r.tag = 'GenericModal'",
+        )
         .get() as RenderRow | undefined;
       expect(render?.parent_entity_id).toBe(app!.id);
       expect(render?.tag).toBe("GenericModal");

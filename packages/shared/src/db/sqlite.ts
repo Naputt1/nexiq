@@ -92,6 +92,38 @@ export class SqliteDB {
     return rows;
   }
 
+  private idTextByN: Map<number, string> | undefined;
+
+  /**
+   * Integer id -> text id (schema v21+ interned ids). Text values pass
+   * through (pre-interning rows / staging copies). Public so server and
+   * extension readers of raw rows can reconstruct logical ids the same
+   * way `getAllData` does.
+   */
+  public demapId(value: unknown): unknown {
+    if (typeof value !== "number") return value;
+    if (!this.idTextByN) {
+      this.idTextByN = new Map();
+      if (this.tableExists("id_map")) {
+        const rows = this.db
+          .prepare("SELECT n, txt FROM id_map")
+          .all() as { n: number; txt: string }[];
+        for (const row of rows) this.idTextByN.set(row.n, row.txt);
+      }
+    }
+    return this.idTextByN.get(value) ?? value;
+  }
+
+  public demapRowIds<T extends object>(row: T, cols: readonly string[]): T {
+    const out: Record<string, unknown> = {
+      ...(row as Record<string, unknown>),
+    };
+    for (const col of cols) {
+      if (col in out) out[col] = this.demapId(out[col]);
+    }
+    return out as T;
+  }
+
   public getAllData() {
     const packages = this.db
       .prepare("SELECT * FROM packages")
@@ -100,19 +132,32 @@ export class SqliteDB {
       .prepare("SELECT * FROM package_dependencies")
       .all() as PackageDependencyRow[];
     const files = this.db.prepare("SELECT * FROM files").all() as FileRow[];
-    const entities = this.db
-      .prepare("SELECT * FROM entities")
-      .all() as EntityRow[];
-    const scopes = this.db.prepare("SELECT * FROM scopes").all() as ScopeRow[];
-    const symbols = this.db
-      .prepare("SELECT * FROM symbols")
-      .all() as SymbolRow[];
-    const renders = this.db
-      .prepare("SELECT * FROM renders")
-      .all() as RenderRow[];
-    const exports = this.db
-      .prepare("SELECT * FROM exports")
-      .all() as ExportRow[];
+    const entities = (
+      this.db.prepare("SELECT * FROM entities").all() as EntityRow[]
+    ).map((row) => this.demapRowIds(row, ["id", "scope_id"]));
+    const scopes = (
+      this.db.prepare("SELECT * FROM scopes").all() as ScopeRow[]
+    ).map((row) =>
+      this.demapRowIds(row, ["id", "parent_id", "parent_ref", "entity_id"]),
+    );
+    const symbols = (
+      this.db.prepare("SELECT * FROM symbols").all() as SymbolRow[]
+    ).map((row) => this.demapRowIds(row, ["id", "entity_id", "scope_id"]));
+    const renders = (
+      this.db.prepare("SELECT * FROM renders").all() as RenderRow[]
+    ).map((row) =>
+      this.demapRowIds(row, [
+        "id",
+        "parent_entity_id",
+        "parent_render_id",
+        "symbol_id",
+      ]),
+    );
+    const exports = (
+      this.db.prepare("SELECT * FROM exports").all() as ExportRow[]
+    ).map((row) =>
+      this.demapRowIds(row, ["id", "scope_id", "symbol_id", "entity_id"]),
+    );
     // line/column use the storage sentinels 0/-1 for "absent"; map back to
     // NULL here (0 is never a real Babel line, -1 never a real column).
     const relations = this.db
@@ -120,7 +165,7 @@ export class SqliteDB {
         this.tableExists("id_map")
           ? `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                r.data_json
+                r.data_json, r.label
          FROM relations r
          JOIN id_map mf ON mf.n = r.from_id
          JOIN id_map mt ON mt.n = r.to_id`

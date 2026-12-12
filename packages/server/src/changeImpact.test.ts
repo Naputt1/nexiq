@@ -110,10 +110,10 @@ function seedFixture(
   `);
 
   const fileIds = new Map<string, number>();
-  const scopeIds = new Map<string, string>();
+  const scopeIds = new Map<string, number>();
   const entityIds = new Map<string, string>();
 
-  const ensureFile = (file: string): { fileId: number; scopeId: string } => {
+  const ensureFile = (file: string): { fileId: number; scopeId: number } => {
     const existing = fileIds.get(file);
     if (existing !== undefined) {
       return { fileId: existing, scopeId: scopeIds.get(file)! };
@@ -121,7 +121,7 @@ function seedFixture(
     const info = db
       .prepare("INSERT INTO files (path, hash, fingerprint) VALUES (?, '', '')")
       .run(file);
-    const scopeId = `scope:${file}`;
+    const scopeId = internId(db, `scope:${file}`);
     db.prepare(
       "INSERT INTO scopes (id, file_id, kind) VALUES (?, ?, 'module')",
     ).run(scopeId, Number(info.lastInsertRowid));
@@ -136,7 +136,7 @@ function seedFixture(
       `INSERT INTO entities (id, scope_id, kind, name, line, "column", data_json)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).run(
-      spec.entityId,
+      internId(db, spec.entityId),
       scopeId,
       spec.kind,
       spec.name,
@@ -147,7 +147,12 @@ function seedFixture(
     if (spec.symbolId) {
       db.prepare(
         "INSERT INTO symbols (id, entity_id, scope_id, name) VALUES (?, ?, ?, ?)",
-      ).run(spec.symbolId, spec.entityId, scopeId, spec.name);
+      ).run(
+        internId(db, spec.symbolId),
+        internId(db, spec.entityId),
+        scopeId,
+        spec.name,
+      );
     }
     entityIds.set(spec.name, spec.entityId);
   }
@@ -157,7 +162,12 @@ function seedFixture(
   if (buttonScope) {
     db.prepare(
       "INSERT INTO symbols (id, entity_id, scope_id, name) VALUES (?, ?, ?, ?)",
-    ).run("sym-button-alt", "ent-button", buttonScope, "Button");
+    ).run(
+      internId(db, "sym-button-alt"),
+      internId(db, "ent-button"),
+      buttonScope,
+      "Button",
+    );
   }
 
   for (const rel of relations) {
@@ -198,7 +208,13 @@ function seedExtras(
       `INSERT OR REPLACE INTO exports
          (id, scope_id, symbol_id, entity_id, name, is_default, export_kind)
        VALUES (?, ?, NULL, ?, ?, ?, 'value')`,
-    ).run(spec.exportId, scope.id, spec.exportId, spec.name, spec.isDefault ? 1 : 0);
+    ).run(
+      internId(db, spec.exportId),
+      scope.id,
+      internId(db, spec.exportId),
+      spec.name,
+      spec.isDefault ? 1 : 0,
+    );
   }
   for (const spec of blobs) {
     db.prepare(

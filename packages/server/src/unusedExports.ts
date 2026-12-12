@@ -278,10 +278,12 @@ function readExportRows(source: UnusedExportSource): ExportRow[] {
       `
       SELECT ex.id AS export_id, ex.name AS export_name,
              ex.is_default AS is_default, ex.export_kind AS export_kind,
-             ex.entity_id AS entity_id, ex.symbol_id AS symbol_id,
+             mf.txt AS entity_id, ms.txt AS symbol_id,
              e.kind AS entity_kind, e.line AS line, e."column" AS column,
              f.path AS file, ef.path AS entity_file
       FROM exports ex
+      LEFT JOIN id_map mf ON mf.n = ex.entity_id
+      LEFT JOIN id_map ms ON ms.n = ex.symbol_id
       JOIN scopes sc ON sc.id = ex.scope_id
       JOIN files f ON f.id = sc.file_id
       LEFT JOIN entities e ON e.id = ex.entity_id

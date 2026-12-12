@@ -130,7 +130,9 @@ function exportEntityId(dbPath: string, name: string): string {
   const db = new Database(dbPath, { readonly: true });
   try {
     const row = db
-      .prepare("SELECT entity_id FROM exports WHERE name = ?")
+      .prepare(
+        "SELECT mf.txt AS entity_id FROM exports e JOIN id_map mf ON mf.n = e.entity_id WHERE e.name = ?",
+      )
       .get(name) as { entity_id: string } | undefined;
     expect(row).toBeDefined();
     return row!.entity_id;

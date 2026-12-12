@@ -414,10 +414,10 @@ describe("MCP Tools Integration", () => {
           !sql.includes("rel.kind = 're-export'")
         ) {
           s.all.mockReturnValue([{ id: "root-id", name: "Root", file: "/src/index.tsx" }]);
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           symGetCalls++;
           s.get.mockReturnValue(symGetCalls === 1 ? { id: "app-id", name: "App" } : { id: "btn-id", name: "Button" });
-        } else if (sql.includes("parent_entity_id = (SELECT entity_id FROM symbols WHERE id = ?)")) {
+        } else if (sql.includes("SELECT entity_id FROM symbols WHERE id = (SELECT n FROM id_map")) {
           renderChildrenCalls++;
           s.all.mockReturnValue(renderChildrenCalls === 1 ? [{ tag: "Button", symbol_id: "btn-id", file: "/src/App.tsx" }] : []);
         }

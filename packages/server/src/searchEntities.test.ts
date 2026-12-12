@@ -51,7 +51,15 @@ function seedPackageDb(dbPath: string, entities: SeedEntitySpec[]): void {
   schemaDb.close();
   const db = new Database(dbPath);
 
-  const fileScopeIds = new Map<string, string>();
+  const fileScopeIds = new Map<string, number>();
+  const intern = (txt: string): number => {
+    db.prepare("INSERT OR IGNORE INTO id_map (txt) VALUES (?)").run(txt);
+    return (
+      db.prepare("SELECT n FROM id_map WHERE txt = ?").get(txt) as {
+        n: number;
+      }
+    ).n;
+  };
   let counter = 0;
   for (const spec of entities) {
     let scopeId = fileScopeIds.get(spec.file);
@@ -59,14 +67,14 @@ function seedPackageDb(dbPath: string, entities: SeedEntitySpec[]): void {
       const info = db
         .prepare("INSERT INTO files (path, hash, fingerprint) VALUES (?, '', '')")
         .run(spec.file);
-      scopeId = `scope:${spec.file}`;
+      scopeId = intern(`scope:${spec.file}`);
       db.prepare(
         "INSERT INTO scopes (id, file_id, kind) VALUES (?, ?, 'module')",
       ).run(scopeId, Number(info.lastInsertRowid));
       fileScopeIds.set(spec.file, scopeId);
     }
 
-    const entityId = spec.entityId ?? `ent:${++counter}:${spec.name}`;
+    const entityId = intern(spec.entityId ?? `ent:${++counter}:${spec.name}`);
     db.prepare(
       `INSERT INTO entities (id, scope_id, kind, name, line, "column", data_json)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -81,14 +89,14 @@ function seedPackageDb(dbPath: string, entities: SeedEntitySpec[]): void {
     );
 
     if (spec.exportNames && spec.exportNames.length > 0) {
-      const symbolId = `sym:${entityId}`;
+      const symbolId = intern(`sym:${spec.entityId ?? entityId}`);
       db.prepare(
         "INSERT INTO symbols (id, entity_id, scope_id, name) VALUES (?, ?, ?, ?)",
       ).run(symbolId, entityId, scopeId, spec.name);
       for (const exportName of spec.exportNames) {
         db.prepare(
           "INSERT INTO exports (id, scope_id, symbol_id, name, is_default) VALUES (?, ?, ?, ?, 0)",
-        ).run(`exp:${entityId}:${exportName}`, scopeId, symbolId, exportName);
+        ).run(intern(`exp:${entityId}:${exportName}`), scopeId, symbolId, exportName);
       }
     }
   }

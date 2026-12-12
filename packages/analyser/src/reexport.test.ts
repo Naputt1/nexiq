@@ -78,7 +78,7 @@ describe("re-export relations", () => {
       )
       .get(name, kind) as EntityRow | undefined;
     expect(row).toBeDefined();
-    return row!;
+    return db.demapRowIds(row!, ["id"]);
   }
 
   function reExports(db: SqliteDB): ReExportRow[] {

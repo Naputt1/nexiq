@@ -59,18 +59,20 @@ describe("prop access extraction", () => {
       .prepare("SELECT id FROM entities WHERE name = ? AND kind = 'component'")
       .get(name) as { id: string } | undefined;
     expect(row?.id).toBeTruthy();
-    return row!.id;
+    return db.demapId(row!.id) as string;
   }
 
   function propRows(db: SqliteDB, component: string): PropRow[] {
-    return db.db
-      .prepare(
-        `SELECT e.* FROM entities e
+    return (
+      db.db
+        .prepare(
+          `SELECT e.* FROM entities e
            JOIN scopes s ON s.id = e.scope_id
-          WHERE e.kind = 'prop' AND s.entity_id = ?
+          WHERE e.kind = 'prop' AND s.entity_id = (SELECT n FROM id_map WHERE txt = ?)
           ORDER BY e.name`,
-      )
-      .all(component) as PropRow[];
+        )
+        .all(component) as PropRow[]
+    ).map((row) => db.demapRowIds(row, ["id", "scope_id"]));
   }
 
   it("records destructured function component params as prop entities", async () => {

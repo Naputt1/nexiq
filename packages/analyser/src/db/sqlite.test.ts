@@ -915,11 +915,13 @@ describe("SqliteDB Recovery", () => {
 
     // Imports and types are file-level entities on the module scope, written
     // in Record key order.
-    const importRows = slimDb.db
-      .prepare(
-        "SELECT name, data_json, scope_id FROM entities WHERE kind = 'import' ORDER BY rowid",
-      )
-      .all() as { name: string; data_json: string; scope_id: string }[];
+    const importRows = (
+      slimDb.db
+        .prepare(
+          "SELECT name, data_json, scope_id FROM entities WHERE kind = 'import' ORDER BY rowid",
+        )
+        .all() as { name: string; data_json: string; scope_id: string }[]
+    ).map((row) => slimDb.demapRowIds(row, ["scope_id"]));
     expect(importRows.map((row) => row.name)).toEqual(Object.keys(imports));
     expect(importRows.map((row) => JSON.parse(row.data_json))).toEqual(
       Object.values(imports),
@@ -1181,7 +1183,17 @@ describe("SqliteDB Recovery", () => {
         id: number;
       }
     ).id;
-    const scopeId = "scope:module:/nameless.ts";
+    const intern = (txt: string): number => {
+      db.db
+        .prepare("INSERT OR IGNORE INTO id_map (txt) VALUES (?)")
+        .run(txt);
+      return (
+        db.db.prepare("SELECT n FROM id_map WHERE txt = ?").get(txt) as {
+          n: number;
+        }
+      ).n;
+    };
+    const scopeId = intern("scope:module:/nameless.ts");
     db.db
       .prepare(
         "INSERT INTO scopes (id, file_id, parent_id, kind, entity_id, data_json) VALUES (?, ?, NULL, 'module', NULL, NULL)",
@@ -1190,13 +1202,13 @@ describe("SqliteDB Recovery", () => {
     const insertEntity = db.db.prepare(
       "INSERT INTO entities (id, scope_id, kind, name, data_json) VALUES (?, ?, ?, NULL, '{}')",
     );
-    insertEntity.run("nameless-import", scopeId, "import");
-    insertEntity.run("nameless-type", scopeId, "type");
+    insertEntity.run(intern("nameless-import"), scopeId, "import");
+    insertEntity.run(intern("nameless-type"), scopeId, "type");
     const insertNullData = db.db.prepare(
       "INSERT INTO entities (id, scope_id, kind, name, data_json) VALUES (?, ?, ?, ?, NULL)",
     );
-    insertNullData.run("null-import", scopeId, "import", "ghost-import");
-    insertNullData.run("null-type", scopeId, "type", "ghost-type");
+    insertNullData.run(intern("null-import"), scopeId, "import", "ghost-import");
+    insertNullData.run(intern("null-type"), scopeId, "type", "ghost-type");
 
     const rehydrated = db.loadFileResults("/nameless.ts");
     expect(rehydrated?.import).toEqual({ "ghost-import": {} });

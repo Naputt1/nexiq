@@ -491,39 +491,9 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                     )
                 };
 
-                conn.execute_batch(&format!("
-                    INSERT OR IGNORE INTO main.packages (id, name, version, path) VALUES ('{}', '{}', '{}', '{}');
-
-                    INSERT OR IGNORE INTO main.files (id, path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point)
-                    SELECT id + {}, {}, '{}', hash, fingerprint, default_export, star_exports_json, entry_point FROM {}.files;
-
-                    INSERT OR IGNORE INTO main.scopes (id, file_id, parent_id, kind, entity_id, data_json)
-                    SELECT '{}' || id, file_id + {}, CASE WHEN parent_id IS NOT NULL THEN '{}' || parent_id ELSE NULL END, kind, CASE WHEN entity_id IS NOT NULL THEN '{}' || entity_id ELSE NULL END, data_json FROM {}.scopes;
-
-                    INSERT OR IGNORE INTO main.entities (id, scope_id, kind, name, type, line, column, end_line, end_column, declaration_kind, data_json)
-                    SELECT '{}' || id, '{}' || scope_id, kind, name, type, line, column, end_line, end_column, declaration_kind, data_json FROM {}.entities;
-
-                    INSERT OR IGNORE INTO main.symbols (id, entity_id, scope_id, name, path, is_alias, has_default, data_json)
-                    SELECT '{}' || id, '{}' || entity_id, '{}' || scope_id, name, path, is_alias, has_default, data_json FROM {}.symbols;
-
-                    INSERT OR IGNORE INTO main.renders (id, file_id, parent_entity_id, parent_render_id, tag, symbol_id, line, column, kind, data_json)
-                    SELECT '{}' || id, file_id + {}, '{}' || parent_entity_id, CASE WHEN parent_render_id IS NOT NULL THEN '{}' || parent_render_id ELSE NULL END, tag, CASE WHEN symbol_id IS NOT NULL THEN '{}' || symbol_id ELSE NULL END, line, column, kind, data_json FROM {}.renders;
-
-                    INSERT OR IGNORE INTO main.exports (id, scope_id, symbol_id, entity_id, name, is_default)
-                    SELECT '{}' || id, '{}' || scope_id, CASE WHEN symbol_id IS NOT NULL THEN '{}' || symbol_id ELSE NULL END, CASE WHEN entity_id IS NOT NULL THEN '{}' || entity_id ELSE NULL END, name, is_default FROM {}.exports;
-                ",
-                    pkg_id, name, version.as_deref().unwrap_or("0.0.0"), pkg_path,
-                    offset, path_expr, pkg_id, pkg_alias,
-                    prefix, offset, prefix, prefix, pkg_alias,
-                    prefix, prefix, pkg_alias,
-                    prefix, prefix, prefix, pkg_alias,
-                    prefix, offset, prefix, prefix, prefix, pkg_alias,
-                    prefix, prefix, prefix, prefix, pkg_alias
-                )).unwrap();
-
-                // Relations endpoints are id_map integers in schema v21+
-                // caches; reconstruct text ids (prefixed as before).
-                // Older caches without id_map copy verbatim.
+                // Id columns are id_map integers in schema v21+ caches;
+                // reconstruct text ids (prefixed as before) when copying.
+                // Older caches without id_map copy verbatim expressions.
                 let has_id_map: bool = conn
                     .query_row(
                         &format!(
@@ -535,6 +505,68 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                     )
                     .map(|n| n > 0)
                     .unwrap_or(false);
+
+                conn.execute_batch(&format!("
+                    INSERT OR IGNORE INTO main.packages (id, name, version, path) VALUES ('{}', '{}', '{}', '{}');
+
+                    INSERT OR IGNORE INTO main.files (id, path, package_id, hash, fingerprint, default_export, star_exports_json, entry_point)
+                    SELECT id + {}, {}, '{}', hash, fingerprint, default_export, star_exports_json, entry_point FROM {}.files;
+                ",
+                    pkg_id, name, version.as_deref().unwrap_or("0.0.0"), pkg_path,
+                    offset, path_expr, pkg_id, pkg_alias
+                )).unwrap();
+
+                let id_tables_batch = if has_id_map {
+                    format!(
+                        "INSERT OR IGNORE INTO main.scopes (id, file_id, parent_id, kind, entity_id, data_json) \
+                         SELECT '{0}' || mi.txt, s.file_id + {2}, CASE WHEN s.parent_id IS NOT NULL THEN '{0}' || mp.txt ELSE NULL END, s.kind, CASE WHEN s.entity_id IS NOT NULL THEN '{0}' || me.txt ELSE NULL END, s.data_json \
+                         FROM {1}.scopes s \
+                         JOIN {1}.id_map mi ON mi.n = s.id \
+                         LEFT JOIN {1}.id_map mp ON mp.n = s.parent_id \
+                         LEFT JOIN {1}.id_map me ON me.n = s.entity_id; \
+                         INSERT OR IGNORE INTO main.entities (id, scope_id, kind, name, type, line, column, end_line, end_column, declaration_kind, data_json) \
+                         SELECT '{0}' || mi.txt, '{0}' || ms.txt, e.kind, e.name, e.type, e.line, e.column, e.end_line, e.end_column, e.declaration_kind, e.data_json \
+                         FROM {1}.entities e \
+                         JOIN {1}.id_map mi ON mi.n = e.id \
+                         JOIN {1}.id_map ms ON ms.n = e.scope_id; \
+                         INSERT OR IGNORE INTO main.symbols (id, entity_id, scope_id, name, path, is_alias, has_default, data_json) \
+                         SELECT '{0}' || mi.txt, '{0}' || me.txt, '{0}' || ms.txt, s.name, s.path, s.is_alias, s.has_default, s.data_json \
+                         FROM {1}.symbols s \
+                         JOIN {1}.id_map mi ON mi.n = s.id \
+                         JOIN {1}.id_map me ON me.n = s.entity_id \
+                         JOIN {1}.id_map ms ON ms.n = s.scope_id; \
+                         INSERT OR IGNORE INTO main.renders (id, file_id, parent_entity_id, parent_render_id, tag, symbol_id, line, column, kind, data_json) \
+                         SELECT '{0}' || mi.txt, r.file_id + {2}, '{0}' || mp.txt, CASE WHEN r.parent_render_id IS NOT NULL THEN '{0}' || mpr.txt ELSE NULL END, r.tag, CASE WHEN r.symbol_id IS NOT NULL THEN '{0}' || msy.txt ELSE NULL END, r.line, r.column, r.kind, r.data_json \
+                         FROM {1}.renders r \
+                         JOIN {1}.id_map mi ON mi.n = r.id \
+                         JOIN {1}.id_map mp ON mp.n = r.parent_entity_id \
+                         LEFT JOIN {1}.id_map mpr ON mpr.n = r.parent_render_id \
+                         LEFT JOIN {1}.id_map msy ON msy.n = r.symbol_id; \
+                         INSERT OR IGNORE INTO main.exports (id, scope_id, symbol_id, entity_id, name, is_default) \
+                         SELECT '{0}' || mi.txt, '{0}' || ms.txt, CASE WHEN ex.symbol_id IS NOT NULL THEN '{0}' || msy.txt ELSE NULL END, CASE WHEN ex.entity_id IS NOT NULL THEN '{0}' || me.txt ELSE NULL END, ex.name, ex.is_default \
+                         FROM {1}.exports ex \
+                         JOIN {1}.id_map mi ON mi.n = ex.id \
+                         JOIN {1}.id_map ms ON ms.n = ex.scope_id \
+                         LEFT JOIN {1}.id_map msy ON msy.n = ex.symbol_id \
+                         LEFT JOIN {1}.id_map me ON me.n = ex.entity_id;",
+                        prefix, pkg_alias, offset
+                    )
+                } else {
+                    format!(
+                        "INSERT OR IGNORE INTO main.scopes (id, file_id, parent_id, kind, entity_id, data_json) \
+                         SELECT '{0}' || id, file_id + {2}, CASE WHEN parent_id IS NOT NULL THEN '{0}' || parent_id ELSE NULL END, kind, CASE WHEN entity_id IS NOT NULL THEN '{0}' || entity_id ELSE NULL END, data_json FROM {1}.scopes; \
+                         INSERT OR IGNORE INTO main.entities (id, scope_id, kind, name, type, line, column, end_line, end_column, declaration_kind, data_json) \
+                         SELECT '{0}' || id, '{0}' || scope_id, kind, name, type, line, column, end_line, end_column, declaration_kind, data_json FROM {1}.entities; \
+                         INSERT OR IGNORE INTO main.symbols (id, entity_id, scope_id, name, path, is_alias, has_default, data_json) \
+                         SELECT '{0}' || id, '{0}' || entity_id, '{0}' || scope_id, name, path, is_alias, has_default, data_json FROM {1}.symbols; \
+                         INSERT OR IGNORE INTO main.renders (id, file_id, parent_entity_id, parent_render_id, tag, symbol_id, line, column, kind, data_json) \
+                         SELECT '{0}' || id, file_id + {2}, '{0}' || parent_entity_id, CASE WHEN parent_render_id IS NOT NULL THEN '{0}' || parent_render_id ELSE NULL END, tag, CASE WHEN symbol_id IS NOT NULL THEN '{0}' || symbol_id ELSE NULL END, line, column, kind, data_json FROM {1}.renders; \
+                         INSERT OR IGNORE INTO main.exports (id, scope_id, symbol_id, entity_id, name, is_default) \
+                         SELECT '{0}' || id, '{0}' || scope_id, CASE WHEN symbol_id IS NOT NULL THEN '{0}' || symbol_id ELSE NULL END, CASE WHEN entity_id IS NOT NULL THEN '{0}' || entity_id ELSE NULL END, name, is_default FROM {1}.exports;",
+                        prefix, pkg_alias, offset
+                    )
+                };
+                conn.execute_batch(&id_tables_batch).unwrap();
                 let relations_batch = if has_id_map {
                     format!(
                         "INSERT OR IGNORE INTO main.relations (from_id, to_id, kind, line, column, data_json) \
@@ -567,8 +599,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 .filter_map(|r| r.ok())
                 .collect();
 
-            // Relations endpoints are id_map integers in schema v21+
-            // caches; older caches copy relations verbatim.
+            // Id columns are id_map integers in schema v21+ caches;
+            // older caches copy every table verbatim.
             let source_has_id_map = conn
                 .query_row(
                     "SELECT COUNT(*) FROM source.sqlite_master WHERE type = 'table' AND name = 'id_map'",
@@ -581,7 +613,11 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             for table in tables {
                 if !table.starts_with("sqlite_")
                     && !table.starts_with("out_")
-                    && !(source_has_id_map && table == "relations")
+                    && !(source_has_id_map
+                        && matches!(
+                            table.as_str(),
+                            "relations" | "entities" | "scopes" | "symbols" | "renders" | "exports"
+                        ))
                 {
                     conn.execute_batch(&format!(
                         "DROP TABLE IF EXISTS main.\"{0}\"; CREATE TABLE main.\"{0}\" AS SELECT * FROM source.\"{0}\"",
@@ -599,9 +635,53 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                             r.kind, r.line, r.column, r.data_json
                      FROM source.relations r
                      JOIN source.id_map mf ON mf.n = r.from_id
-                     JOIN source.id_map mt ON mt.n = r.to_id",
+                     JOIN source.id_map mt ON mt.n = r.to_id;
+                     DROP TABLE IF EXISTS main.entities;
+                     CREATE TABLE main.entities AS
+                     SELECT mi.txt AS id, ms.txt AS scope_id, e.kind, e.name, e.type,
+                            e.line, e.column, e.end_line, e.end_column,
+                            e.declaration_kind, e.data_json
+                     FROM source.entities e
+                     JOIN source.id_map mi ON mi.n = e.id
+                     JOIN source.id_map ms ON ms.n = e.scope_id;
+                     DROP TABLE IF EXISTS main.scopes;
+                     CREATE TABLE main.scopes AS
+                     SELECT mi.txt AS id, s.file_id, mp.txt AS parent_id,
+                            mpr.txt AS parent_ref, s.kind, me.txt AS entity_id, s.data_json
+                     FROM source.scopes s
+                     JOIN source.id_map mi ON mi.n = s.id
+                     LEFT JOIN source.id_map mp ON mp.n = s.parent_id
+                     LEFT JOIN source.id_map mpr ON mpr.n = s.parent_ref
+                     LEFT JOIN source.id_map me ON me.n = s.entity_id;
+                     DROP TABLE IF EXISTS main.symbols;
+                     CREATE TABLE main.symbols AS
+                     SELECT mi.txt AS id, me.txt AS entity_id, ms.txt AS scope_id,
+                            s.name, s.path, s.is_alias, s.has_default, s.data_json
+                     FROM source.symbols s
+                     JOIN source.id_map mi ON mi.n = s.id
+                     JOIN source.id_map me ON me.n = s.entity_id
+                     JOIN source.id_map ms ON ms.n = s.scope_id;
+                     DROP TABLE IF EXISTS main.renders;
+                     CREATE TABLE main.renders AS
+                     SELECT mi.txt AS id, r.file_id, mp.txt AS parent_entity_id,
+                            mpr.txt AS parent_render_id, r.render_index, r.tag,
+                            msy.txt AS symbol_id, r.line, r.column, r.kind, r.data_json
+                     FROM source.renders r
+                     JOIN source.id_map mi ON mi.n = r.id
+                     JOIN source.id_map mp ON mp.n = r.parent_entity_id
+                     LEFT JOIN source.id_map mpr ON mpr.n = r.parent_render_id
+                     LEFT JOIN source.id_map msy ON msy.n = r.symbol_id;
+                     DROP TABLE IF EXISTS main.exports;
+                     CREATE TABLE main.exports AS
+                     SELECT mi.txt AS id, ms.txt AS scope_id, msy.txt AS symbol_id,
+                            me.txt AS entity_id, ex.name, ex.is_default, ex.export_kind
+                     FROM source.exports ex
+                     JOIN source.id_map mi ON mi.n = ex.id
+                     JOIN source.id_map ms ON ms.n = ex.scope_id
+                     LEFT JOIN source.id_map msy ON msy.n = ex.symbol_id
+                     LEFT JOIN source.id_map me ON me.n = ex.entity_id",
                 ).map_err(|e| {
-                    Error::from_reason(format!("Failed to copy table relations: {}", e))
+                    Error::from_reason(format!("Failed to copy id-interned tables: {}", e))
                 })?;
             }
         }

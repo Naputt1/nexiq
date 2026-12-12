@@ -91,7 +91,7 @@ describe("findUnusedExportCandidates", () => {
           .run(file.path, file.entryPoint ?? null).lastInsertRowid,
       );
       fileIds.set(file.path, fileId);
-      const scopeId = `scope:${file.path}`;
+      const scopeId = internId(db, `scope:${file.path}`);
       db.prepare("INSERT INTO scopes (id, file_id, kind) VALUES (?, ?, 'module')")
         .run(scopeId, fileId);
 
@@ -100,7 +100,7 @@ describe("findUnusedExportCandidates", () => {
           `INSERT INTO entities (id, scope_id, kind, name, line, "column")
            VALUES (?, ?, ?, ?, ?, 0)`,
         ).run(
-          entity.id,
+          internId(db, entity.id),
           scopeId,
           entity.kind ?? "function",
           entity.name,
@@ -115,7 +115,7 @@ describe("findUnusedExportCandidates", () => {
             `INSERT INTO entities (id, scope_id, kind, name, line, "column")
              VALUES (?, ?, ?, ?, ?, ?)`,
           ).run(
-            entityId,
+            internId(db, entityId),
             scopeId,
             exp.kind ?? "function",
             exp.name ?? "anonymous",
@@ -127,9 +127,14 @@ describe("findUnusedExportCandidates", () => {
           `INSERT INTO exports (id, scope_id, symbol_id, entity_id, name, is_default, export_kind)
            VALUES (?, ?, NULL, ?, ?, ?, ?)`,
         ).run(
-          exp.entityId ? `${entityId}:export:${file.path}:${exp.name}` : `exp:${file.path}:${exp.name}`,
+          internId(
+            db,
+            exp.entityId
+              ? `${entityId}:export:${file.path}:${exp.name}`
+              : `exp:${file.path}:${exp.name}`,
+          ),
           scopeId,
-          entityId,
+          internId(db, entityId),
           exp.name,
           exp.isDefault ? 1 : 0,
           exp.exportKind === undefined ? "value" : exp.exportKind,

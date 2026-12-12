@@ -17,6 +17,14 @@ interface SeedExport {
 function seedDb(dbPath: string, exports: SeedExport[]): void {
   new SqliteDB(dbPath).close();
   const db = new Database(dbPath);
+  const intern = (txt: string): number => {
+    db.prepare("INSERT OR IGNORE INTO id_map (txt) VALUES (?)").run(txt);
+    return (
+      db.prepare("SELECT n FROM id_map WHERE txt = ?").get(txt) as {
+        n: number;
+      }
+    ).n;
+  };
   try {
     const fileIds = new Map<string, number>();
     for (const exp of exports) {
@@ -31,7 +39,7 @@ function seedDb(dbPath: string, exports: SeedExport[]): void {
         );
         fileIds.set(exp.file, fileId);
       }
-      const scopeId = `scope:${exp.file}`;
+      const scopeId = intern(`scope:${exp.file}`);
       if (
         !db.prepare("SELECT 1 FROM scopes WHERE id = ?").get(scopeId)
       ) {
@@ -43,14 +51,14 @@ function seedDb(dbPath: string, exports: SeedExport[]): void {
       db.prepare(
         `INSERT INTO entities (id, scope_id, kind, name, line, "column")
          VALUES (?, ?, ?, ?, 4, 2)`,
-      ).run(entityId, scopeId, exp.kind ?? "function", exp.name);
+      ).run(intern(entityId), scopeId, exp.kind ?? "function", exp.name);
       db.prepare(
         `INSERT INTO exports (id, scope_id, symbol_id, entity_id, name, is_default, export_kind)
          VALUES (?, ?, NULL, ?, ?, ?, 'value')`,
       ).run(
-        `exp:${exp.file}:${exp.name}`,
+        intern(`exp:${exp.file}:${exp.name}`),
         scopeId,
-        entityId,
+        intern(entityId),
         exp.name,
         exp.isDefault ? 1 : 0,
       );

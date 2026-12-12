@@ -159,10 +159,12 @@ interface RelationRow {
 }
 
 const SYMBOL_SELECT = `
-  SELECT s.id AS symbol_id, s.entity_id, s.name, e.kind,
+  SELECT ms.txt AS symbol_id, me.txt AS entity_id, s.name, e.kind,
          NULLIF(e.line, 0) AS line, NULLIF(e."column", -1) AS "column",
          f.path AS file
   FROM symbols s
+  JOIN id_map ms ON ms.n = s.id
+  JOIN id_map me ON me.n = s.entity_id
   JOIN entities e ON s.entity_id = e.id
   JOIN scopes sc ON e.scope_id = sc.id
   JOIN files f ON sc.file_id = f.id
@@ -211,10 +213,10 @@ export function resolveChangeImpactSeed(
     const rows = (
       symbolId
         ? source.db
-            .prepare(`${SYMBOL_SELECT} AND s.id = ?`)
+            .prepare(`${SYMBOL_SELECT} AND s.id = (SELECT n FROM id_map WHERE txt = ?)`)
             .all(symbolId)
         : source.db
-            .prepare(`${SYMBOL_SELECT} AND s.name = ? ORDER BY s.id`)
+            .prepare(`${SYMBOL_SELECT} AND s.name = ? ORDER BY ms.txt`)
             .all(symbol)
     ) as SymbolRow[];
     for (const row of rows) exactRows.push({ row, index });
@@ -551,8 +553,9 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
       (
         source.db
           .prepare(
-            `SELECT x.entity_id AS id
+            `SELECT mf.txt AS id
              FROM exports x
+             JOIN id_map mf ON mf.n = x.entity_id
              JOIN scopes sc ON x.scope_id = sc.id
              JOIN files f ON sc.file_id = f.id
              WHERE f.path = ? AND x.name = ?
@@ -567,8 +570,9 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
         ? (
             source.db
               .prepare(
-                `SELECT x.entity_id AS id
+                `SELECT mf.txt AS id
                  FROM exports x
+                 JOIN id_map mf ON mf.n = x.entity_id
                  JOIN scopes sc ON x.scope_id = sc.id
                  JOIN files f ON sc.file_id = f.id
                  WHERE f.path = ? AND x.is_default = 1
@@ -790,18 +794,20 @@ function consumerSelect(consumerSide: "from_id" | "to_id"): string {
   return `
     SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind,
            NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-           c.id AS entity_id, c.name AS entity_name, c.kind AS entity_kind,
-           s.id AS symbol_id, s.name AS symbol_name,
+           mc.txt AS entity_id, c.name AS entity_name, c.kind AS entity_kind,
+           ms.txt AS symbol_id, s.name AS symbol_name,
            COALESCE(f.path, rf.path) AS file,
            ${parentTxt} AS parent_id,
-           COALESCE(c.id, ${consumerTxt}) AS consumer_id
+           COALESCE(mc.txt, ${consumerTxt}) AS consumer_id
     FROM relations r
     JOIN id_map mf ON mf.n = r.from_id
     JOIN id_map mt ON mt.n = r.to_id
-    LEFT JOIN entities c ON ${consumerTxt} = c.id
+    LEFT JOIN entities c ON c.id = r.${consumerSide}
+    LEFT JOIN id_map mc ON mc.n = c.id
     LEFT JOIN scopes sc ON c.scope_id = sc.id
     LEFT JOIN files f ON sc.file_id = f.id
     LEFT JOIN symbols s ON s.entity_id = c.id
+    LEFT JOIN id_map ms ON ms.n = s.id
     LEFT JOIN files rf ON r.file_id = rf.id
   `;
 }
