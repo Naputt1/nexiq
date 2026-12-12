@@ -71,13 +71,20 @@ export class SqliteDB {
   }
 
   public getEdges(): { from: string; to: string; label: string }[] {
+    // Pre-v21 databases store TEXT endpoints and have no id_map.
     const rows = this.db
       .prepare(
-        `
+        this.tableExists("id_map")
+          ? `
       SELECT mf.txt as 'from', mt.txt as 'to', r.kind as label
       FROM relations r
       JOIN id_map mf ON mf.n = r.from_id
       JOIN id_map mt ON mt.n = r.to_id
+      WHERE r.kind NOT IN ('parent-child', 'renders', 'calls')
+    `
+          : `
+      SELECT r.from_id as 'from', r.to_id as 'to', r.kind as label
+      FROM relations r
       WHERE r.kind NOT IN ('parent-child', 'renders', 'calls')
     `,
       )
@@ -110,12 +117,17 @@ export class SqliteDB {
     // NULL here (0 is never a real Babel line, -1 never a real column).
     const relations = this.db
       .prepare(
-        `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
+        this.tableExists("id_map")
+          ? `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
                 r.data_json
          FROM relations r
          JOIN id_map mf ON mf.n = r.from_id
-         JOIN id_map mt ON mt.n = r.to_id`,
+         JOIN id_map mt ON mt.n = r.to_id`
+          : `SELECT r.file_id, r.from_id, r.to_id, r.kind,
+                NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
+                r.data_json
+         FROM relations r`,
       )
       .all() as RelationRow[];
     const analysis_runs = this.db

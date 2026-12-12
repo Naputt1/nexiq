@@ -769,16 +769,23 @@ export function getTaskData(context: TaskContext): DatabaseData {
           aggregated.exports.push(...expRows);
         }
 
-        // 8. Relations
+        // 8. Relations. Schema v21+ interned endpoints into id_map;
+        // pre-v21 package DBs store TEXT ids — read them verbatim.
         const relRows = pkgDb
           .prepare(
-            `SELECT
+            pkgTableExists("id_map")
+              ? `SELECT
               '${pkgPrefix}' || mf.txt as from_id,
               '${pkgPrefix}' || mt.txt as to_id,
               r.kind, NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column", r.data_json
             FROM relations r
             JOIN id_map mf ON mf.n = r.from_id
-            JOIN id_map mt ON mt.n = r.to_id`,
+            JOIN id_map mt ON mt.n = r.to_id`
+              : `SELECT
+              '${pkgPrefix}' || r.from_id as from_id,
+              '${pkgPrefix}' || r.to_id as to_id,
+              r.kind, NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column", r.data_json
+            FROM relations r`,
           )
           .all() as RelationRow[];
         aggregated.relations.push(...relRows);
@@ -850,12 +857,17 @@ export function getTaskData(context: TaskContext): DatabaseData {
       : [],
     relations: db
       .prepare(
-        `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
+        tableExists("id_map")
+          ? `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
                 r.data_json
          FROM relations r
          JOIN id_map mf ON mf.n = r.from_id
-         JOIN id_map mt ON mt.n = r.to_id`,
+         JOIN id_map mt ON mt.n = r.to_id`
+          : `SELECT r.file_id, r.from_id, r.to_id, r.kind,
+                NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
+                r.data_json
+         FROM relations r`,
       )
       .all() as RelationRow[],
     routes: hasRoutes
