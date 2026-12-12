@@ -156,5 +156,7 @@ sessions touch versus the one scripted session's ~2.6%.
    for default-on: multi-session traces across real repos showing p95 touched
    files < 20% of the project, with sidecar totals confirming typical sessions
    deepen only a small fraction.
-3. UI: "Deepen all" button with progress in `nexiq-ui` (shared request +
-   pipeline-profile progress channel), and tier/stats in Project Settings.
+3. ~~UI: "Deepen all" button with progress~~ — done: `deepen_all` backend
+   request (`DeepenAllResponse` in `@nexiq/shared`) with chunk progress streamed
+   as `deepen_progress` → electron `deepen-progress` → Sidebar button state;
+   tier/deepened counts also shown in Project Settings.

@@ -784,6 +784,26 @@ describe("ProjectManager lazy tier", () => {
     expect(after.indexFiles).toBe(after.totalFiles! - 2);
   });
 
+  it("deepenAll deepens every remaining index file and reports counts", async () => {
+    const root = path.join(tmpRoot, "app");
+    createProject(root);
+    writeConfig(root, "index");
+    await manager.openProject(root);
+
+    const result = await manager.deepenAll(root);
+    expect(result.filesDeepened).toBe(2);
+    expect(result.filesFailed).toBe(0);
+    expect(result.indexFiles).toBe(0);
+    expect(result.totalFiles).toBe(2);
+    expect(result.analysisTier).toBe("full");
+    expect(result.deepenedFiles).toBe(2);
+    expect(tierSummary(projectDbPath(root)).full).toBe(2);
+
+    const again = await manager.deepenAll(root);
+    expect(again.filesDeepened).toBe(0);
+    expect(again.analysisTier).toBe("full");
+  });
+
   it("deepens the graph closure for graph-wide tools instead of answering from index rows", async () => {
     const root = path.join(tmpRoot, "app");
     createProject(root);

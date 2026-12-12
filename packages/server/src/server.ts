@@ -13,6 +13,7 @@ import {
   getDisplayName,
   type BackendRequestMap,
   type BackendMessageType,
+  type BackendToolResult,
 } from "@nexiq/shared";
 import { WebSocketServer, WebSocket } from "ws";
 import { minimatch } from "minimatch";
@@ -1797,6 +1798,32 @@ export class BackendServer {
                 const status =
                   await this.projectManager.checkProjectStatus(projectPath);
                 this.sendResponse(ws, "project_status", status, data.requestId);
+                break;
+              }
+              case "deepen_all": {
+                const { projectPath, subProject } = data.payload;
+                const result = await runWithDeepenProgress(
+                  {
+                    report: (event) =>
+                      this.sendResponse(
+                        ws,
+                        "deepen_progress",
+                        {
+                          filesDone: event.filesDone,
+                          filesTotal: event.filesTotal,
+                          message: event.message,
+                        } as BackendToolResult,
+                        data.requestId,
+                      ),
+                  },
+                  () => this.projectManager.deepenAll(projectPath, subProject),
+                );
+                this.sendResponse(
+                  ws,
+                  "deepen_all_result",
+                  result,
+                  data.requestId,
+                );
                 break;
               }
               case "save_project_config": {
