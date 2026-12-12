@@ -15,6 +15,13 @@ import {
   type DeepenOutcome,
   type DeepenPackage,
 } from "./deepen.js";
+import {
+  buildImportIndex,
+  fileRefKey,
+  stripModuleExtension,
+  type FileRef,
+  type ImportIndex,
+} from "./importIndex.js";
 import Database from "better-sqlite3";
 import {
   type JsonData,
@@ -350,6 +357,11 @@ export interface ProjectInfo {
   analysisTierCache?: AnalyserTier;
   /** Deepens index-tier files on demand; created on first use. */
   deepener?: ProjectDeepener;
+  /**
+   * Cross-package import index, built on first use. Undefined until then,
+   * and cleared whenever a re-analysis rewrites the package databases.
+   */
+  importIndexCache?: ImportIndex;
   /**
    * Lazily opened read-only workspace package DB handles. Reused across graph
    * queries and closed when the project is evicted or closed.
@@ -1666,13 +1678,26 @@ export class ProjectManager {
           definitionFiles.length - MAX_DEEPEN_FILES_PER_QUERY,
         )
       : 0;
-    const deepenOutcome =
-      isIndexTier && definitions.length > 0
-        ? await this.deepenProjectFiles(
-            project,
-            definitionFiles.slice(0, MAX_DEEPEN_FILES_PER_QUERY),
-          ).catch(() => undefined)
-        : undefined;
+    let deepenOutcome: DeepenOutcome | undefined;
+    if (isIndexTier && definitions.length > 0) {
+      const cappedDefinitions = definitionFiles.slice(
+        0,
+        MAX_DEEPEN_FILES_PER_QUERY,
+      );
+      const mapped = this.definitionFileRefs(project, cappedDefinitions);
+      const ran = await this.deepenProjectTargets(project, mapped.refs).catch(
+        () => undefined,
+      );
+      // Files with no package mapping, and a swallowed deepen failure, both
+      // leave the definition data missing: count them as failures so the
+      // completeness reason names the gap instead of staying silent.
+      deepenOutcome = ran ?? {
+        filesDeepened: 0,
+        filesFailed: mapped.refs.length,
+        packages: 0,
+      };
+      deepenOutcome.filesFailed += mapped.unmapped;
+    }
     if (deepenOutcome && deepenOutcome.filesDeepened > 0) {
       definitions = readDefinitions();
     }
@@ -1684,11 +1709,15 @@ export class ProjectManager {
     let importerOutcome: DeepenOutcome | undefined;
     let importerTotal = 0;
     let importersCapped = false;
+    let importDiscoveryComplete = true;
+    let importDiscoveryFailedPackages = 0;
     if (isIndexTier && includeUsages && definitions.length > 0) {
-      const importers = this.findImporterFiles(
-        project,
-        definitionFiles,
-      ).filter((file) => !isExcludedFromUsage(file));
+      const found = this.findImporterTargets(project, definitionFiles);
+      importDiscoveryComplete = found.discoveryComplete;
+      importDiscoveryFailedPackages = found.failedPackages;
+      const importers = found.targets.filter(
+        (target) => !isExcludedFromUsage(target.filePath),
+      );
       importerTotal = importers.length;
       const toDeepen = importers.slice(
         0,
@@ -1696,7 +1725,7 @@ export class ProjectManager {
       );
       importersCapped = importers.length > toDeepen.length;
       if (toDeepen.length > 0) {
-        importerOutcome = await this.deepenProjectFiles(
+        importerOutcome = await this.deepenProjectTargets(
           project,
           toDeepen,
         ).catch(() => undefined);
@@ -2124,6 +2153,8 @@ export class ProjectManager {
         importerTotal,
         importerCapped: importersCapped,
         importerOutcome,
+        importDiscoveryComplete,
+        importDiscoveryFailedPackages,
       },
     );
     return {
@@ -2151,6 +2182,8 @@ export class ProjectManager {
       importerTotal: number;
       importerCapped: boolean;
       importerOutcome?: DeepenOutcome;
+      importDiscoveryComplete?: boolean;
+      importDiscoveryFailedPackages?: number;
     },
   ): string | undefined {
     if (this.projectTier(project) !== "index") return undefined;
@@ -2172,11 +2205,12 @@ export class ProjectManager {
     }
     if (includeUsages) {
       const importerFailed = extra?.importerOutcome?.filesFailed ?? 0;
-      // Usages are complete only when every importer found in the root DB was
-      // deepened and no consumer can hide in another package's database.
-      const singlePackage = (project.deepenPackages?.length ?? 0) <= 1;
+      // Usages are complete only when importer discovery read every package
+      // database (and resolved its workspace imports) and every importer
+      // found was deepened within the caps.
+      const discoveryIncomplete = extra?.importDiscoveryComplete === false;
       const importersCovered =
-        singlePackage &&
+        !discoveryIncomplete &&
         !extra?.importerCapped &&
         importerFailed === 0 &&
         // A thrown deepen is swallowed by the caller as `undefined`; when
@@ -2193,8 +2227,22 @@ export class ProjectManager {
             `defining file(s); only the first ${MAX_IMPORTER_DEEPEN_FILES_PER_QUERY} ` +
             `were deepened, so the usage list is a lower bound. ${exactHint}`,
         );
+      } else if (discoveryIncomplete) {
+        const failed = extra?.importDiscoveryFailedPackages ?? 0;
+        parts.push(
+          `Importer discovery was incomplete` +
+            (failed > 0
+              ? `: ${failed} package database(s) could not be read`
+              : `: some workspace imports could not be resolved to files`) +
+            `, so consumers there may be missing from the usage list. ${exactHint}`,
+        );
       }
-      if (!importersCovered && importerFailed === 0 && !extra?.importerCapped) {
+      if (
+        !importersCovered &&
+        importerFailed === 0 &&
+        !extra?.importerCapped &&
+        !discoveryIncomplete
+      ) {
         parts.push(
           "This project is analysed at the index tier: render usages are " +
             "recorded in consumer files, which have not all been deepened. " +
@@ -2206,52 +2254,134 @@ export class ProjectManager {
   }
 
   /**
-   * Files (in the root DB) whose import entities resolve to one of
-   * `definitionFiles`. Import rows exist at the index tier and store the
-   * resolved source path, which makes this discovery independent of the
-   * usage edges that only deepening produces. Already-full files are
-   * filtered out when the root DB knows their tier.
+   * The cross-package import index for an open project, built on first use
+   * and dropped whenever a re-analysis rewrites the package databases.
    */
-  private findImporterFiles(
+  private getImportIndex(project: ProjectInfo): ImportIndex {
+    if (!project.importIndexCache) {
+      project.importIndexCache = buildImportIndex(
+        project.deepenPackages ?? [],
+        project.projectPath,
+      );
+    }
+    return project.importIndexCache;
+  }
+
+  /**
+   * Map root-DB definition files to the package files holding them. In a
+   * single-package project the root-DB path is the stored path; in a
+   * monorepo each package srcDir is tried so the same relative path in
+   * different packages stays distinct. Files with no match are counted as
+   * unmapped so the caller can report them instead of silently skipping.
+   */
+  private definitionFileRefs(
     project: ProjectInfo,
     definitionFiles: readonly string[],
-  ): string[] {
-    if (!project.db || definitionFiles.length === 0) return [];
-    const normalize = (file: string): string =>
-      file.startsWith("/") ? file : `/${file}`;
-    const targets = new Set(definitionFiles.map(normalize));
-    let tiers: Map<string, AnalyserTier> | undefined;
-    try {
-      tiers = project.db.getFileTiers();
-    } catch {
-      tiers = undefined;
-    }
-    const rows = project.db.db
-      .prepare(
-        `SELECT DISTINCT f.path AS path, e.data_json AS data_json
-         FROM entities e
-         JOIN scopes s ON e.scope_id = s.id
-         JOIN files f ON s.file_id = f.id
-         WHERE e.kind = 'import'`,
-      )
-      .all() as { path: string; data_json: string | null }[];
-    const importers = new Set<string>();
-    for (const row of rows) {
-      if (!row.data_json) continue;
-      let source: unknown;
-      try {
-        source = (JSON.parse(row.data_json) as { source?: unknown }).source;
-      } catch {
-        continue;
+  ): { refs: FileRef[]; unmapped: number } {
+    const index = this.getImportIndex(project);
+    const packages = project.deepenPackages ?? [];
+    const byKey = new Map<string, FileRef>();
+    let unmapped = 0;
+    for (const file of definitionFiles) {
+      const normalized = file.startsWith("/") ? file : `/${file}`;
+      let mapped = false;
+      for (const pkg of packages) {
+        const abs = path.join(pkg.srcDir, `.${normalized}`);
+        const candidates = [
+          index.targetByAbsPath.get(abs),
+          ...(index.extlessTargetsByAbsPath.get(
+            stripModuleExtension(abs),
+          ) ?? []),
+        ];
+        for (const ref of candidates) {
+          if (ref) {
+            byKey.set(fileRefKey(ref), ref);
+            mapped = true;
+          }
+        }
       }
-      if (typeof source !== "string") continue;
-      if (!targets.has(normalize(source))) continue;
-      const importer = normalize(row.path);
-      if (targets.has(importer)) continue;
-      if (tiers && tiers.get(row.path) === "full") continue;
-      importers.add(row.path);
+      if (!mapped) unmapped += 1;
     }
-    return [...importers];
+    return { refs: [...byKey.values()], unmapped };
+  }
+
+  /**
+   * Index-tier files in any package whose imports resolve to one of
+   * `definitionFiles`, excluding the definition files themselves. Import
+   * rows exist at the index tier, which makes this discovery independent
+   * of the usage edges that only deepening produces. Already-full files
+   * are filtered out by tier.
+   */
+  private findImporterTargets(
+    project: ProjectInfo,
+    definitionFiles: readonly string[],
+  ): {
+    targets: FileRef[];
+    discoveryComplete: boolean;
+    failedPackages: number;
+  } {
+    const index = this.getImportIndex(project);
+    const packages = project.deepenPackages ?? [];
+    const srcDirByDbPath = new Map(
+      packages.map((pkg) => [pkg.packageDbPath, pkg.srcDir]),
+    );
+    const definitionRefs = this.definitionFileRefs(project, definitionFiles)
+      .refs;
+    const definitionKeys = new Set(definitionRefs.map(fileRefKey));
+    const byKey = new Map<string, FileRef>();
+    for (const ref of definitionRefs) {
+      const srcDir = srcDirByDbPath.get(ref.packageDbPath);
+      if (!srcDir) continue;
+      const stored = ref.filePath.startsWith("/")
+        ? ref.filePath
+        : `/${ref.filePath}`;
+      const abs = path.join(srcDir, `.${stored}`);
+      for (const importer of index.importersByTargetAbs.get(abs) ?? []) {
+        const key = fileRefKey(importer);
+        if (definitionKeys.has(key)) continue;
+        if (!index.indexFileKeys.has(key)) continue;
+        byKey.set(key, importer);
+      }
+    }
+    return {
+      targets: [...byKey.values()],
+      discoveryComplete:
+        index.complete && index.unresolvedWorkspaceImports === 0,
+      failedPackages: index.failedPackages,
+    };
+  }
+
+  /** Deepen explicit package files inside an already-open project record. */
+  private async deepenProjectTargets(
+    project: ProjectInfo,
+    targets: readonly FileRef[],
+  ): Promise<DeepenOutcome | undefined> {
+    const deepener = this.projectDeepener(project);
+    if (!deepener || targets.length === 0) return undefined;
+    const byPackage = new Map<string, string[]>();
+    for (const target of targets) {
+      const files = byPackage.get(target.packageDbPath);
+      if (files) files.push(target.filePath);
+      else byPackage.set(target.packageDbPath, [target.filePath]);
+    }
+    const outcome: DeepenOutcome = {
+      filesDeepened: 0,
+      filesFailed: 0,
+      packages: 0,
+    };
+    for (const [packageDbPath, files] of byPackage) {
+      const result = await deepener.ensureDeepenedInPackage(
+        packageDbPath,
+        files,
+      );
+      outcome.filesDeepened += result.filesDeepened;
+      outcome.filesFailed += result.filesFailed;
+      outcome.packages += result.packages;
+    }
+    // Node details embed the files' full data; drop them so the next read
+    // rebuilds from the deepened rows.
+    project.nodeDetailCache.clear();
+    return outcome;
   }
 
   /**
@@ -2657,6 +2787,7 @@ export class ProjectManager {
         packageDbPath: path.isAbsolute(row.db_path)
           ? row.db_path
           : path.resolve(cacheRoot, row.db_path),
+        name: row.name,
       }));
     }
     return [{ srcDir: analysisPath, packageDbPath: project.sqlitePath }];
@@ -2694,6 +2825,7 @@ export class ProjectManager {
     project.deepener?.dispose();
     project.deepener = undefined;
     project.analysisTierCache = undefined;
+    project.importIndexCache = undefined;
   }
 
   /** Index/full file counts across package databases (status surfaces). */

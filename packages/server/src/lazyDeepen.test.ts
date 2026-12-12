@@ -6,6 +6,11 @@ import crypto from "node:crypto";
 import { analyzeProject } from "@nexiq/analyser";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
 import { ProjectDeepener } from "./deepen.js";
+import {
+  buildImportIndex,
+  fileRefKey,
+  stripModuleExtension,
+} from "./importIndex.js";
 import { ProjectManager } from "./projectManager.js";
 
 /**
@@ -50,6 +55,64 @@ export function App() {
       <Button label="hi" primary />
     </div>
   );
+}
+`,
+  );
+}
+
+/** Two-package workspace: app imports lib's Button by relative path and by name. */
+function createMonorepo(root: string): void {
+  const writeJson = (file: string, data: unknown): void => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  };
+  writeJson(path.join(root, "package.json"), {
+    name: "lazy-mono-root",
+    version: "1.0.0",
+    private: true,
+  });
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(
+    path.join(root, "pnpm-workspace.yaml"),
+    "packages:\n  - 'packages/*'\n",
+  );
+  writeJson(path.join(root, "packages", "lib", "package.json"), {
+    name: "@lazy/lib",
+    version: "1.0.0",
+    dependencies: { react: "^18.0.0" },
+  });
+  writeJson(path.join(root, "packages", "app", "package.json"), {
+    name: "@lazy/app",
+    version: "1.0.0",
+    dependencies: { react: "^18.0.0", "@lazy/lib": "workspace:*" },
+  });
+  fs.mkdirSync(path.join(root, "packages", "lib", "src"), {
+    recursive: true,
+  });
+  fs.mkdirSync(path.join(root, "packages", "app", "src"), {
+    recursive: true,
+  });
+  fs.writeFileSync(
+    path.join(root, "packages", "lib", "src", "Button.tsx"),
+    `interface ButtonProps { label: string; }
+export function Button({ label }: ButtonProps) {
+  return <button>{label}</button>;
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(root, "packages", "app", "src", "App.tsx"),
+    `import { Button } from "../../lib/src/Button";
+export function App() {
+  return <Button label="hi" />;
+}
+`,
+  );
+  fs.writeFileSync(
+    path.join(root, "packages", "app", "src", "AppBare.tsx"),
+    `import { Button } from "@lazy/lib/src/Button";
+export function AppBare() {
+  return <Button label="bare" />;
 }
 `,
   );
@@ -219,6 +282,151 @@ describe("ProjectDeepener", () => {
       deepener.dispose();
     }
   });
+
+  it("deepens in a named package and is idempotent", async () => {
+    const deepener = new ProjectDeepener([
+      { srcDir: tmpRoot, packageDbPath: dbPath },
+    ]);
+    try {
+      const outcome = await deepener.ensureDeepenedInPackage(dbPath, [
+        "/src/Button.tsx",
+      ]);
+      expect(outcome.filesDeepened).toBe(1);
+      expect(outcome.filesFailed).toBe(0);
+      expect(tierSummary(dbPath).full).toBe(1);
+
+      const second = await deepener.ensureDeepenedInPackage(dbPath, [
+        "/src/Button.tsx",
+      ]);
+      expect(second.filesDeepened).toBe(0);
+      expect(second.packages).toBe(0);
+      expect(deepener.getStats()).toEqual({ filesDeepened: 1, calls: 1 });
+    } finally {
+      deepener.dispose();
+    }
+  });
+
+  it("counts an unreadable package database as failed, not deepened", async () => {
+    const missing = path.join(tmpRoot, "missing.sqlite");
+    const deepener = new ProjectDeepener([
+      { srcDir: tmpRoot, packageDbPath: missing },
+    ]);
+    try {
+      const outcome = await deepener.ensureDeepenedInPackage(missing, [
+        "/src/Button.tsx",
+        "/src/App.tsx",
+      ]);
+      expect(outcome.filesDeepened).toBe(0);
+      expect(outcome.filesFailed).toBe(2);
+      expect(outcome.packages).toBe(0);
+    } finally {
+      deepener.dispose();
+    }
+  });
+
+  it("ignores an unknown package database", async () => {
+    const deepener = new ProjectDeepener([
+      { srcDir: tmpRoot, packageDbPath: dbPath },
+    ]);
+    try {
+      const outcome = await deepener.ensureDeepenedInPackage(
+        path.join(tmpRoot, "nope.sqlite"),
+        ["/src/Button.tsx"],
+      );
+      expect(outcome).toEqual({ filesDeepened: 0, filesFailed: 0, packages: 0 });
+    } finally {
+      deepener.dispose();
+    }
+  });
+
+  it("refuses ensureDeepenedInPackage after dispose", async () => {
+    const deepener = new ProjectDeepener([
+      { srcDir: tmpRoot, packageDbPath: dbPath },
+    ]);
+    deepener.dispose();
+    await expect(
+      deepener.ensureDeepenedInPackage(dbPath, ["/src/Button.tsx"]),
+    ).rejects.toThrow("disposed");
+  });
+});
+
+describe("buildImportIndex", () => {
+  let tmpRoot: string;
+  let dbPath: string;
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-import-index-"));
+    const root = path.join(tmpRoot, "app");
+    createProject(root);
+    dbPath = projectDbPath(root);
+    return analyzeProject(root, {
+      persist: true,
+      sqlitePath: dbPath,
+      fileWorkerThreads: 1,
+      tier: "index",
+    }).then(() => {
+      tmpRoot = root;
+    });
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it("indexes the importers of a file in a single-package project", () => {
+    const index = buildImportIndex(
+      [{ srcDir: tmpRoot, packageDbPath: dbPath }],
+      tmpRoot,
+    );
+    expect(index.complete).toBe(true);
+    expect(index.scannedPackages).toBe(1);
+    expect(index.failedPackages).toBe(0);
+    expect(index.unresolvedWorkspaceImports).toBe(0);
+
+    const buttonAbs = path.join(tmpRoot, "src", "Button.tsx");
+    expect(index.targetByAbsPath.get(buttonAbs)).toEqual({
+      packageDbPath: dbPath,
+      filePath: "/src/Button.tsx",
+    });
+    const importers = index.importersByTargetAbs.get(buttonAbs) ?? [];
+    expect(importers).toEqual([
+      expect.objectContaining({ filePath: "/src/App.tsx" }),
+    ]);
+    expect(
+      index.indexFileKeys.has(
+        fileRefKey({ packageDbPath: dbPath, filePath: "/src/App.tsx" }),
+      ),
+    ).toBe(true);
+    expect(
+      index.extlessTargetsByAbsPath.get(path.join(tmpRoot, "src", "Button"))
+        ?.length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("marks the index incomplete when a package database is unreadable", () => {
+    const index = buildImportIndex(
+      [
+        {
+          srcDir: tmpRoot,
+          packageDbPath: path.join(tmpRoot, "missing.sqlite"),
+        },
+      ],
+      tmpRoot,
+    );
+    expect(index.complete).toBe(false);
+    expect(index.failedPackages).toBe(1);
+    expect(index.scannedPackages).toBe(0);
+  });
+
+  it("strips only known module extensions", () => {
+    expect(stripModuleExtension("/a/Button.tsx")).toBe("/a/Button");
+    expect(stripModuleExtension("/a/Button.mts")).toBe("/a/Button");
+    expect(stripModuleExtension("/a/styles.css")).toBe("/a/styles.css");
+    expect(stripModuleExtension("/a/Button")).toBe("/a/Button");
+    expect(stripModuleExtension("/a/data.json")).toBe("/a/data.json");
+  });
 });
 
 describe("ProjectManager lazy tier", () => {
@@ -382,4 +590,121 @@ describe("ProjectManager lazy tier", () => {
     expect(result.completeness).toBe("verified");
     expect(tierSummary(projectDbPath(root)).index).toBe(0);
   });
+});
+
+describe("ProjectManager lazy tier in a monorepo", () => {
+  let tmpRoot: string;
+  let manager: ProjectManager;
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-lazy-mono-"));
+    manager = new ProjectManager();
+  });
+
+  afterEach(async () => {
+    await manager.closeAll();
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  async function openMonorepo(): Promise<string> {
+    const root = path.join(tmpRoot, "mono");
+    createMonorepo(root);
+    fs.writeFileSync(
+      path.join(root, "nexiq.config.json"),
+      JSON.stringify({ analysisTier: "index" }),
+    );
+    await manager.openProject(root);
+    return root;
+  }
+
+  function packageBySuffix(
+    packages: readonly { srcDir: string; packageDbPath: string }[],
+    suffix: string,
+  ): { srcDir: string; packageDbPath: string } {
+    const found = packages.find((pkg) => pkg.srcDir.endsWith(suffix));
+    if (!found) throw new Error(`no package ending in ${suffix}`);
+    return found;
+  }
+
+  it(
+    "discovers cross-package importers through the import index",
+    async () => {
+      const root = await openMonorepo();
+      const project = manager.getProject(root);
+      const packages = project?.deepenPackages ?? [];
+      expect(packages.length).toBeGreaterThanOrEqual(2);
+
+      const index = buildImportIndex(packages, root);
+      expect(index.complete).toBe(true);
+
+      const libPkg = packageBySuffix(
+        packages,
+        path.join("packages", "lib"),
+      );
+      const buttonAbs = path.join(libPkg.srcDir, "src", "Button.tsx");
+      const importers = index.importersByTargetAbs.get(buttonAbs) ?? [];
+      // App.tsx imports by a relative path that escapes its package (stored
+      // clamped); AppBare.tsx imports by workspace package name + subpath.
+      expect(importers.map((ref) => ref.filePath).sort()).toEqual([
+        "/src/App.tsx",
+        "/src/AppBare.tsx",
+      ]);
+    },
+    180_000,
+  );
+
+  it(
+    "deepens one package's file without touching the sibling package",
+    async () => {
+      const root = await openMonorepo();
+      const project = manager.getProject(root);
+      const packages = project?.deepenPackages ?? [];
+      const appPkg = packageBySuffix(
+        packages,
+        path.join("packages", "app"),
+      );
+      const libPkg = packageBySuffix(
+        packages,
+        path.join("packages", "lib"),
+      );
+
+      const deepener = new ProjectDeepener(packages);
+      try {
+        const outcome = await deepener.ensureDeepenedInPackage(
+          appPkg.packageDbPath,
+          ["/src/App.tsx"],
+        );
+        expect(outcome.filesDeepened).toBe(1);
+        expect(outcome.filesFailed).toBe(0);
+        expect(tierSummary(appPkg.packageDbPath).full).toBe(1);
+        expect(tierSummary(libPkg.packageDbPath).index).toBe(1);
+        expect(tierSummary(libPkg.packageDbPath).full).toBe(0);
+      } finally {
+        deepener.dispose();
+      }
+    },
+    180_000,
+  );
+
+  it(
+    "reports partial (not verified) for a symbol defined in another package",
+    async () => {
+      // findSymbol reads definitions from the root DB, which holds no
+      // package symbols in a root-opened monorepo (issue #245). Until that
+      // lands, the answer must stay partial rather than verified.
+      const root = await openMonorepo();
+      const result = await manager.findSymbol(
+        root,
+        "Button",
+        undefined,
+        true,
+        true,
+        true,
+      );
+      expect(result.completeness).toBe("partial");
+    },
+    180_000,
+  );
 });
