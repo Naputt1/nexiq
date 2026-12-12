@@ -92,6 +92,51 @@ describe("Rust Component Task", () => {
     expect(node?.type).toBe("variable");
   });
 
+  it("reconstructs relations endpoints from id_map in schema v21 caches", () => {
+    // Same graph as a render test, but relations endpoints are id_map
+    // integers (schema v21): the copy must reconstruct TEXT ids or the
+    // edge below silently disappears.
+    const v21Path = path.resolve(
+      __dirname,
+      `./test-v21-${Math.random().toString(36).substring(7)}.sqlite`,
+    );
+    const v21 = new Database(v21Path);
+    v21.exec(`
+            CREATE TABLE packages (id TEXT PRIMARY KEY, name TEXT, version TEXT, path TEXT);
+            CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT, package_id TEXT, hash TEXT, fingerprint TEXT, entry_point TEXT);
+            CREATE TABLE entities (id TEXT PRIMARY KEY, scope_id TEXT, kind TEXT, name TEXT, type TEXT, line INTEGER, column INTEGER, data_json TEXT);
+            CREATE TABLE scopes (id TEXT PRIMARY KEY, file_id INTEGER, parent_id TEXT, kind TEXT, entity_id TEXT, data_json TEXT);
+            CREATE TABLE symbols (id TEXT PRIMARY KEY, entity_id TEXT, scope_id TEXT, name TEXT, path TEXT, is_alias INTEGER DEFAULT 0, has_default INTEGER DEFAULT 0, data_json TEXT);
+            CREATE TABLE renders (id TEXT PRIMARY KEY, file_id INTEGER, parent_entity_id TEXT, parent_render_id TEXT, symbol_id TEXT, tag TEXT, line INTEGER, column INTEGER, kind TEXT, data_json TEXT);
+            CREATE TABLE relations (file_id INTEGER, from_id INTEGER, to_id INTEGER, kind TEXT, line INTEGER, column INTEGER, data_json TEXT);
+            CREATE TABLE id_map (n INTEGER PRIMARY KEY, txt TEXT NOT NULL);
+            CREATE TABLE exports (id TEXT PRIMARY KEY, scope_id TEXT, symbol_id TEXT, entity_id TEXT, name TEXT, is_default INTEGER);
+
+            INSERT INTO packages (id, name, version, path) VALUES ('pkg-1', 'test-pkg', '1.0.0', '/root');
+            INSERT INTO files (id, path, package_id, hash, fingerprint) VALUES (1, '/root/src/App.tsx', 'pkg-1', 'h1', 'f1');
+            INSERT INTO scopes (id, file_id, parent_id, kind, entity_id) VALUES ('s-module', 1, NULL, 'module', NULL);
+            INSERT INTO entities (id, scope_id, kind, name, type) VALUES ('ent-app', 's-module', 'component', 'App', 'function');
+            INSERT INTO entities (id, scope_id, kind, name, type) VALUES ('ent-button', 's-module', 'component', 'Button', 'function');
+            INSERT INTO symbols (id, entity_id, scope_id, name) VALUES ('sym-app', 'ent-app', 's-module', 'App');
+            INSERT INTO symbols (id, entity_id, scope_id, name) VALUES ('sym-button', 'ent-button', 's-module', 'Button');
+            INSERT INTO id_map (n, txt) VALUES (1, 'ent-button'), (2, 'ent-app');
+            INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (1, 1, 2, 'render', 1, 0, NULL);
+        `);
+    v21.close();
+
+    const resultBuffer = runComponentTaskSqlite({
+      projectRoot: "/root",
+      viewType: "component",
+      cacheDbPath: v21Path,
+    });
+    fs.unlinkSync(v21Path);
+    const snapshot = materializeSqliteBuffer(resultBuffer as Buffer);
+    const edge = snapshot.edges.find(
+      (e: OutEdge) => e.label === "render" || e.kind === "render",
+    );
+    expect(edge).toBeDefined();
+  });
+
   it("should filter out setState (index 1) for state hooks", () => {
     db.exec(`
             INSERT INTO entities (id, scope_id, kind, name, type) VALUES ('e-state', 's-module', 'state', 'count', 'function');

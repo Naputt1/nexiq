@@ -126,3 +126,17 @@ entities/scopes/symbols/renders/exports. Design constraints:
   occurrence-level rows themselves. Id-interning is the last
   fidelity-preserving lever of this size; beyond it lies dropping
   occurrence storage or rehydration payloads (product trades).
+
+## Id-interning phase 1 — relations (2026-12-13, stacked on #259)
+
+- Schema v21: `relations.from_id/to_id` are INTEGER keys into a new
+  `id_map(n, txt)` dictionary (unique index on txt); writer interns on
+  write (append-only, pruned in `deleteStaleFiles`); all readers
+  reconstruct TEXT ids via joins/subqueries (analyser loaders, shared
+  `getAllData`, server queries, extension-sdk, Rust staging copy).
+  Logical contract unchanged — golden self-diff identical, snapshots
+  untouched.
+- Measured: this repo caches 45.0 -> 40.7 MB; openchamber (8,322 files)
+  975.8 -> **843.6 MB** (−29.1% vs pre-#259 1189.4 MB). Relations-only
+  is about half the prototype's whole-DB saving; entities/scopes/
+  symbols/renders/exports interning is the remaining phase.

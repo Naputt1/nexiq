@@ -112,11 +112,13 @@ function readImportRelations(dbPath: string): RelationRow[] {
   try {
     return db
       .prepare(
-        `SELECT r.from_id, r.to_id, r.kind, r.file_id, f.path AS file_path
+        `SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind, r.file_id, f.path AS file_path
          FROM relations r
+         JOIN id_map mf ON mf.n = r.from_id
+         JOIN id_map mt ON mt.n = r.to_id
          LEFT JOIN files f ON f.id = r.file_id
          WHERE r.kind = 'import'
-         ORDER BY r.to_id`,
+         ORDER BY mt.txt`,
       )
       .all() as RelationRow[];
   } finally {

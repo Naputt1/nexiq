@@ -107,7 +107,7 @@ describe("analyser corner fixtures", () => {
   ): RelationRow | undefined {
     return db.db
       .prepare(
-        "SELECT * FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'render' AND mf.txt = ? AND mt.txt = ?",
       )
       .get(childId, parentId) as RelationRow | undefined;
   }
@@ -541,7 +541,7 @@ describe("analyser corner fixtures", () => {
     // destructured local still resolve to the prop.
     const profileReads = db.db
       .prepare(
-        "SELECT * FROM relations WHERE kind = 'usage-read' AND from_id = ?",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-read' AND mf.txt = ?",
       )
       .all(userProp) as RelationRow[];
     expect(
@@ -567,7 +567,7 @@ describe("analyser corner fixtures", () => {
     const optionalUser = propId(db, "OptionalProps", "user");
     const read = db.db
       .prepare(
-        "SELECT * FROM relations WHERE kind = 'usage-read' AND from_id = ?",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-read' AND mf.txt = ?",
       )
       .get(optionalUser) as RelationRow | undefined;
     expect(read?.to_id).toBe(optionalProps.id);
@@ -600,7 +600,7 @@ describe("analyser corner fixtures", () => {
     const db = await analyze();
     const relation = db.db
       .prepare(
-        "SELECT * FROM relations WHERE kind = 'usage-call' AND data_json LIKE '%\"displayLabel\":\"connect\"%'",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-call' AND r.data_json LIKE '%\"displayLabel\":\"connect\"%'",
       )
       .get() as RelationRow | undefined;
 
@@ -763,14 +763,14 @@ describe("analyser corner fixtures", () => {
 
       const usage = appDb
         .prepare(
-          "SELECT * FROM relations WHERE kind = 'usage-render-call' AND data_json LIKE '%\"displayLabel\":\"GenericModal\"%'",
+          "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-render-call' AND r.data_json LIKE '%\"displayLabel\":\"GenericModal\"%'",
         )
         .get() as RelationRow | undefined;
       expect(usage).toBeDefined();
 
       const directEdge = appDb
         .prepare(
-          "SELECT * FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
+          "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'render' AND mf.txt = ? AND mt.txt = ?",
         )
         .get(modal!.id, app!.id);
       expect(directEdge).toBeUndefined();
@@ -847,7 +847,7 @@ describe("analyser corner fixtures", () => {
     }
     const edges = db.db
       .prepare(
-        "SELECT * FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'render' AND mf.txt = ? AND mt.txt = ?",
       )
       .all(child.id, parent.id) as RelationRow[];
     expect(edges).toHaveLength(2);

@@ -74,9 +74,11 @@ export class SqliteDB {
     const rows = this.db
       .prepare(
         `
-      SELECT from_id as 'from', to_id as 'to', kind as label 
-      FROM relations 
-      WHERE kind NOT IN ('parent-child', 'renders', 'calls')
+      SELECT mf.txt as 'from', mt.txt as 'to', r.kind as label
+      FROM relations r
+      JOIN id_map mf ON mf.n = r.from_id
+      JOIN id_map mt ON mt.n = r.to_id
+      WHERE r.kind NOT IN ('parent-child', 'renders', 'calls')
     `,
       )
       .all() as { from: string; to: string; label: string }[];
@@ -108,10 +110,12 @@ export class SqliteDB {
     // NULL here (0 is never a real Babel line, -1 never a real column).
     const relations = this.db
       .prepare(
-        `SELECT file_id, from_id, to_id, kind,
-                NULLIF(line, 0) AS line, NULLIF("column", -1) AS "column",
-                data_json
-         FROM relations`,
+        `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
+                NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
+                r.data_json
+         FROM relations r
+         JOIN id_map mf ON mf.n = r.from_id
+         JOIN id_map mt ON mt.n = r.to_id`,
       )
       .all() as RelationRow[];
     const analysis_runs = this.db

@@ -108,10 +108,12 @@ function renderEdges(dbPath: string) {
   try {
     return db.db
       .prepare(
-        `SELECT from_id AS "from", to_id AS "to", kind AS label, line, "column"
-         FROM relations
-         WHERE file_id IS NULL AND kind = 'render'
-         ORDER BY rowid`,
+        `SELECT mf.txt AS "from", mt.txt AS "to", r.kind AS label, r.line, r."column"
+         FROM relations r
+         JOIN id_map mf ON mf.n = r.from_id
+         JOIN id_map mt ON mt.n = r.to_id
+         WHERE r.file_id IS NULL AND r.kind = 'render'
+         ORDER BY r.rowid`,
       )
       .all() as {
       from: string;

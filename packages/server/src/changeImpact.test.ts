@@ -69,6 +69,17 @@ interface SeedRelationSpec {
   data?: Record<string, unknown>;
 }
 
+/** Relations endpoints are id_map integers (schema v21); intern text ids. */
+function internId(db: Database.Database, txt: string): number {
+  const row = db
+    .prepare("SELECT n FROM id_map WHERE txt = ?")
+    .get(txt) as { n: number } | undefined;
+  if (row) return row.n;
+  return Number(
+    db.prepare("INSERT INTO id_map (txt) VALUES (?)").run(txt).lastInsertRowid,
+  );
+}
+
 function createFixtureDb(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const schema = new SqliteDB(dbPath);
@@ -157,8 +168,8 @@ function seedFixture(
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       rel.file ? ensureFile(rel.file).fileId : null,
-      from,
-      to,
+      internId(db, from),
+      internId(db, to),
       rel.kind,
       rel.line ?? 1,
       rel.column ?? 1,
@@ -453,7 +464,10 @@ describe("changeImpact", () => {
          VALUES (NULL, ?, ?, 'import', 1, 1)`,
       )
       // Real analyzer shape: imported export -> `symbol:import:<file>:<name>`.
-      .run("ent-target", "symbol:import:/src/Importer.ts:Target");
+      .run(
+        internId(writer, "ent-target"),
+        internId(writer, "symbol:import:/src/Importer.ts:Target"),
+      );
     writer
       .prepare(
         `INSERT INTO relations (file_id, from_id, to_id, kind, line, "column")
@@ -461,7 +475,10 @@ describe("changeImpact", () => {
       )
       // Unresolvable barrel with no relation file: skipped rather than reported
       // with an empty path.
-      .run("symbol:re-export:/src/index.ts:Target", "ent-target");
+      .run(
+        internId(writer, "symbol:re-export:/src/index.ts:Target"),
+        internId(writer, "ent-target"),
+      );
     writer.close();
 
     const kindsSource: ImpactSource = {
@@ -512,8 +529,11 @@ describe("changeImpact", () => {
        VALUES (NULL, ?, ?, 'dynamic-import', 1, 1)`,
     );
     // Entity-owned import and a module-scope import of the same file.
-    insert.run("ent-app", "/src/Lazy.tsx");
-    insert.run("scope:module:/src/Loader.ts", "/src/Lazy.tsx");
+    insert.run(internId(writer, "ent-app"), internId(writer, "/src/Lazy.tsx"));
+    insert.run(
+      internId(writer, "scope:module:/src/Loader.ts"),
+      internId(writer, "/src/Lazy.tsx"),
+    );
     writer.close();
 
     const dynamicSource: ImpactSource = {

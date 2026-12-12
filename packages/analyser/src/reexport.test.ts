@@ -84,7 +84,7 @@ describe("re-export relations", () => {
   function reExports(db: SqliteDB): ReExportRow[] {
     return db.db
       .prepare(
-        "SELECT file_id, from_id, to_id, kind, line, column, data_json FROM relations WHERE kind = 're-export'",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 're-export'",
       )
       .all() as ReExportRow[];
   }
