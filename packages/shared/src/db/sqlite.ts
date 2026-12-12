@@ -204,18 +204,22 @@ export class SqliteDB {
     );
     // line/column use the storage sentinels 0/-1 for "absent"; map back to
     // NULL here (0 is never a real Babel line, -1 never a real column).
+    // r.label landed in schema v22; v21 DBs (id_map present) lack the column.
+    const labelExpr = this.columnExists("relations", "label")
+      ? ", r.label"
+      : "";
     const relations = this.db
       .prepare(
         this.tableExists("id_map")
           ? `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                r.data_json, r.label
+                r.data_json${labelExpr}
          FROM relations r
          JOIN id_map mf ON mf.n = r.from_id
          JOIN id_map mt ON mt.n = r.to_id`
           : `SELECT r.file_id, r.from_id, r.to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                r.data_json
+                r.data_json${labelExpr}
          FROM relations r`,
       )
       .all() as RelationRow[];
@@ -273,6 +277,18 @@ export class SqliteDB {
       );
     }
     return this.tableExistsStmt.get(name) !== undefined;
+  }
+
+  private columnExistsStmt?: Statement;
+  private columnExists(table: string, column: string): boolean {
+    if (!this.columnExistsStmt) {
+      this.columnExistsStmt = this.db.prepare(
+        "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
+      );
+    }
+    return (
+      this.columnExistsStmt.get(table, column) !== undefined
+    );
   }
 
   /**

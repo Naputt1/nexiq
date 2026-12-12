@@ -700,10 +700,15 @@ export function getTaskData(context: TaskContext): DatabaseData {
           }),
         );
 
+        // Schema v21+ interned ids into id_map; pre-v21 package DBs store
+        // TEXT ids (and may be TEXT staging copies) — read those verbatim.
+        const hasIdMap = pkgTableExists("id_map");
+
         // 3. Scopes
         const sRows = pkgDb
           .prepare(
-            `SELECT
+            hasIdMap
+              ? `SELECT
               '${pkgPrefix}' || m_id.txt as id,
               file_id + ${fileIdOffset} as file_id,
               CASE WHEN parent_id IS NOT NULL THEN '${pkgPrefix}' || m_parent.txt ELSE NULL END as parent_id,
@@ -712,7 +717,14 @@ export function getTaskData(context: TaskContext): DatabaseData {
             FROM scopes s
             JOIN id_map m_id ON m_id.n = s.id
             LEFT JOIN id_map m_parent ON m_parent.n = s.parent_id
-            LEFT JOIN id_map m_entity ON m_entity.n = s.entity_id`,
+            LEFT JOIN id_map m_entity ON m_entity.n = s.entity_id`
+              : `SELECT
+              '${pkgPrefix}' || id as id,
+              file_id + ${fileIdOffset} as file_id,
+              CASE WHEN parent_id IS NOT NULL THEN '${pkgPrefix}' || parent_id ELSE NULL END as parent_id,
+              CASE WHEN entity_id IS NOT NULL THEN '${pkgPrefix}' || entity_id ELSE NULL END as entity_id,
+              kind, data_json
+            FROM scopes s`,
           )
           .all() as ScopeRow[];
         aggregated.scopes.push(...sRows);
@@ -720,13 +732,19 @@ export function getTaskData(context: TaskContext): DatabaseData {
         // 4. Entities
         const eRows = pkgDb
           .prepare(
-            `SELECT
+            hasIdMap
+              ? `SELECT
               '${pkgPrefix}' || m_id.txt as id,
               '${pkgPrefix}' || m_scope.txt as scope_id,
               kind, name, type, line, "column", end_line, end_column, declaration_kind, data_json
             FROM entities e
             JOIN id_map m_id ON m_id.n = e.id
-            JOIN id_map m_scope ON m_scope.n = e.scope_id`,
+            JOIN id_map m_scope ON m_scope.n = e.scope_id`
+              : `SELECT
+              '${pkgPrefix}' || id as id,
+              '${pkgPrefix}' || scope_id as scope_id,
+              kind, name, type, line, "column", end_line, end_column, declaration_kind, data_json
+            FROM entities e`,
           )
           .all() as EntityRow[];
         for (const row of eRows) {
@@ -739,7 +757,8 @@ export function getTaskData(context: TaskContext): DatabaseData {
         // 5. Symbols
         const symRows = pkgDb
           .prepare(
-            `SELECT
+            hasIdMap
+              ? `SELECT
               '${pkgPrefix}' || m_id.txt as id,
               '${pkgPrefix}' || m_entity.txt as entity_id,
               '${pkgPrefix}' || m_scope.txt as scope_id,
@@ -747,7 +766,13 @@ export function getTaskData(context: TaskContext): DatabaseData {
             FROM symbols s
             JOIN id_map m_id ON m_id.n = s.id
             JOIN id_map m_entity ON m_entity.n = s.entity_id
-            JOIN id_map m_scope ON m_scope.n = s.scope_id`,
+            JOIN id_map m_scope ON m_scope.n = s.scope_id`
+              : `SELECT
+              '${pkgPrefix}' || id as id,
+              '${pkgPrefix}' || entity_id as entity_id,
+              '${pkgPrefix}' || scope_id as scope_id,
+              name, path, is_alias, has_default, data_json
+            FROM symbols s`,
           )
           .all() as SymbolRow[];
         aggregated.symbols.push(...symRows);
@@ -755,7 +780,8 @@ export function getTaskData(context: TaskContext): DatabaseData {
         // 6. Renders
         const rRows = pkgDb
           .prepare(
-            `SELECT
+            hasIdMap
+              ? `SELECT
               '${pkgPrefix}' || m_id.txt as id,
               file_id + ${fileIdOffset} as file_id,
               '${pkgPrefix}' || m_parent.txt as parent_entity_id,
@@ -766,7 +792,15 @@ export function getTaskData(context: TaskContext): DatabaseData {
             JOIN id_map m_id ON m_id.n = r.id
             JOIN id_map m_parent ON m_parent.n = r.parent_entity_id
             LEFT JOIN id_map m_prender ON m_prender.n = r.parent_render_id
-            LEFT JOIN id_map m_symbol ON m_symbol.n = r.symbol_id`,
+            LEFT JOIN id_map m_symbol ON m_symbol.n = r.symbol_id`
+              : `SELECT
+              '${pkgPrefix}' || id as id,
+              file_id + ${fileIdOffset} as file_id,
+              '${pkgPrefix}' || parent_entity_id as parent_entity_id,
+              CASE WHEN parent_render_id IS NOT NULL THEN '${pkgPrefix}' || parent_render_id ELSE NULL END as parent_render_id,
+              CASE WHEN symbol_id IS NOT NULL THEN '${pkgPrefix}' || symbol_id ELSE NULL END as symbol_id,
+              tag, render_index, line, "column", kind, data_json
+            FROM renders r`,
           )
           .all() as RenderRow[];
         aggregated.renders.push(...rRows);
@@ -775,7 +809,8 @@ export function getTaskData(context: TaskContext): DatabaseData {
         if (pkgTableExists("exports")) {
           const expRows = pkgDb
             .prepare(
-              `SELECT
+              hasIdMap
+                ? `SELECT
                 '${pkgPrefix}' || m_id.txt as id,
                 '${pkgPrefix}' || m_scope.txt as scope_id,
                 CASE WHEN symbol_id IS NOT NULL THEN '${pkgPrefix}' || m_symbol.txt ELSE NULL END as symbol_id,
@@ -785,17 +820,23 @@ export function getTaskData(context: TaskContext): DatabaseData {
               JOIN id_map m_id ON m_id.n = ex.id
               JOIN id_map m_scope ON m_scope.n = ex.scope_id
               LEFT JOIN id_map m_symbol ON m_symbol.n = ex.symbol_id
-              LEFT JOIN id_map m_entity ON m_entity.n = ex.entity_id`,
+              LEFT JOIN id_map m_entity ON m_entity.n = ex.entity_id`
+                : `SELECT
+                '${pkgPrefix}' || id as id,
+                '${pkgPrefix}' || scope_id as scope_id,
+                CASE WHEN symbol_id IS NOT NULL THEN '${pkgPrefix}' || symbol_id ELSE NULL END as symbol_id,
+                CASE WHEN entity_id IS NOT NULL THEN '${pkgPrefix}' || entity_id ELSE NULL END as entity_id,
+                name, is_default
+              FROM exports ex`,
             )
             .all() as ExportRow[];
           aggregated.exports.push(...expRows);
         }
 
-        // 8. Relations. Schema v21+ interned endpoints into id_map;
-        // pre-v21 package DBs store TEXT ids — read them verbatim.
+        // 8. Relations
         const relRows = pkgDb
           .prepare(
-            pkgTableExists("id_map")
+            hasIdMap
               ? `SELECT
               '${pkgPrefix}' || mf.txt as from_id,
               '${pkgPrefix}' || mt.txt as to_id,
