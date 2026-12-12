@@ -1,5 +1,6 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { Scope } from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { returnJSX } from "../utils.ts";
 import assert from "assert";
@@ -11,7 +12,7 @@ import { getExpressionData } from "./type/helper.ts";
 
 export function extractStateKeys(
   node: t.Node | null | undefined,
-  scope: traverse.Scope,
+  scope: Scope,
   depth = 0,
 ): { name: string; type?: TypeData }[] {
   if (!node || depth > 5) return [];
@@ -79,7 +80,7 @@ export default function ClassDeclaration(
   componentDB: ComponentDB,
   fileName: string,
   scanReact = true,
-): traverse.VisitNode<traverse.Node, t.ClassDeclaration | t.ClassExpression> {
+): TraverseNodeVisitor<t.ClassDeclaration | t.ClassExpression> {
   return (nodePath) => {
     const id = nodePath.node.id;
     if (!id && nodePath.isClassDeclaration()) return;
@@ -126,7 +127,7 @@ export default function ClassDeclaration(
       }
     }
 
-    const superTypeParameters = nodePath.node.superTypeParameters;
+    const superTypeParameters = nodePath.node.superTypeArguments;
     let propTypeToResolve: TypeData | undefined;
     let stateType: TypeData | undefined;
 

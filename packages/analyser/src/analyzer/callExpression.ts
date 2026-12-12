@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import { ComponentDB } from "../db/componentDB.ts";
 import { extractStateKeys, getStartLoc } from "./classDeclaration.ts";
 import {
@@ -71,7 +71,7 @@ function isHydrateRootMemberExpression(
 export default function CallExpression(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.CallExpression> {
+): TraverseNodeVisitor<t.CallExpression> {
   return {
     enter(nodePath) {
       const hookInfo = getReactHookInfo(nodePath.node, componentDB, fileName);

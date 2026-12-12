@@ -23,8 +23,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@babel/parser": "^7.29.18",
-    "@babel/types": "^7.29.18"
+    "@babel/parser": "^8.1.7",
+    "@babel/types": "^8.1.6"
   },
   "peerDependencies": {
     "@nexiq/extension-sdk": "workspace:*",
@@ -52,8 +52,8 @@
     "better-sqlite3": "^12.11.1",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "typescript-eslint": "^8.75.0",
-    "vitest": "^4.1.12"
+    "vitest": "^5.1.2"
   }
 }

@@ -1,10 +1,10 @@
 import type * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 
 export default function TSDeclareMethod(
   _componentDB: ComponentDB,
   _fileName: string,
-): traverse.VisitNode<traverse.Node, t.TSDeclareMethod> {
+): TraverseNodeVisitor<t.TSDeclareMethod> {
   return {};
 }

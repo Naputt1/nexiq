@@ -1,12 +1,12 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentRelation } from "@nexiq/shared";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { getStartLoc } from "./classDeclaration.ts";
 
 /**
  * Persist the target of a dynamic `import("...")` as a `dynamic-import`
- * relation. Babel represents the callee of `import()` as an `Import` node, so
+ * relation. Babel represents `import()` as an `ImportExpression` node, so
  * this visitor runs for every file (not only React files) and sees both
  * `const m = await import("./mod")` and `import("./lazy").then(...)`.
  *
@@ -19,14 +19,13 @@ import { getStartLoc } from "./classDeclaration.ts";
 export default function DynamicImport(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.Import> {
+): TraverseNodeVisitor<t.ImportExpression> {
   return (nodePath) => {
-    // An `Import` node is only ever the callee of an `import()` call.
-    const parentPath = nodePath.parentPath;
-    const argument = parentPath?.isCallExpression()
-      ? parentPath.node.arguments[0]
-      : undefined;
-    if (!argument || !t.isStringLiteral(argument)) return;
+    // Babel 8 parses `import("...")` as an `ImportExpression` node whose
+    // `source` is the specifier expression (previously a CallExpression
+    // with an `Import` callee).
+    const argument = nodePath.node.source;
+    if (!t.isStringLiteral(argument)) return;
 
     const target = componentDB.resolveDynamicImportTarget(
       argument.value,
@@ -42,7 +41,7 @@ export default function DynamicImport(
     // `file.import` (hook targets, props types, …) misses it. Record the
     // destructured names as synthetic named imports; the relation below keeps
     // the file-level edge for impact analysis.
-    let declarator = parentPath?.parentPath ?? null;
+    let declarator = nodePath.parentPath;
     while (
       declarator &&
       (declarator.isAwaitExpression() || declarator.isParenthesizedExpression())

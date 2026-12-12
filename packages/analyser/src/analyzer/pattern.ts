@@ -8,7 +8,7 @@ import { generateFn } from "../utils/babel.ts";
 import { getDeterministicId } from "../utils/hash.ts";
 
 export function getPattern(
-  node: t.LVal | t.VoidPattern,
+  node: t.LVal | t.VoidPattern | t.RestElement | t.AssignmentPattern,
   parentPath?: string,
 ): VariableNamePattern {
   const getLoc = (n: t.Node) => {

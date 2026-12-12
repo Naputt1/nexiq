@@ -1,5 +1,5 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import { isHook, returnJSX, isRefUsed } from "../utils.ts";
 import assert from "assert";
@@ -16,7 +16,7 @@ export default function FunctionDeclaration(
   componentDB: ComponentDB,
   fileName: string,
   scanReact = true,
-): traverse.VisitNode<traverse.Node, t.FunctionDeclaration> {
+): TraverseNodeVisitor<t.FunctionDeclaration> {
   return (nodePath) => {
     if (!nodePath.node.id) return;
     const name = nodePath.node.id.name;

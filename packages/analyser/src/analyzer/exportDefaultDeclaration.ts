@@ -1,12 +1,12 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 import type { ComponentFileExport } from "@nexiq/shared";
 
 const HOC_WRAPPERS = new Set(["connect", "memo", "forwardRef"]);
 
 function getCalleeName(
-  callee: t.Expression | t.V8IntrinsicIdentifier,
+  callee: t.CallExpression["callee"],
 ): string | null {
   if (t.isIdentifier(callee)) return callee.name;
   if (t.isMemberExpression(callee) && t.isIdentifier(callee.property)) {
@@ -50,7 +50,7 @@ export default function ExportDefaultDeclaration(
   componentDB: ComponentDB,
   fileName: string,
   scanReact = true,
-): traverse.VisitNode<traverse.Node, t.ExportDefaultDeclaration> {
+): TraverseNodeVisitor<t.ExportDefaultDeclaration> {
   return {
     exit(nodePath) {
       const decl = nodePath.node.declaration;

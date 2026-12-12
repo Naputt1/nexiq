@@ -106,7 +106,7 @@ export function buildVisitors(
       TSNamespaceExportDeclaration: TSNamespaceExportDeclaration(componentDB, fileName),
       TSDeclareMethod: TSDeclareMethod(componentDB, fileName),
       AssignmentExpression: AssignmentExpression(componentDB, fileName),
-      Import: DynamicImport(componentDB, fileName),
+      ImportExpression: DynamicImport(componentDB, fileName),
       ...BlockScope(componentDB, fileName),
     },
     mayReact ? MemberExpression(componentDB, fileName) : {},

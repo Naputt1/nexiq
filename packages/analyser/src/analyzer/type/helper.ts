@@ -22,7 +22,7 @@ import { generateFn } from "../../utils/babel.ts";
 
 function getTypeParameter(tsType: t.TSTypeParameter): TypeDataParamFunction {
   const data: TypeDataParamFunction = {
-    name: tsType.name,
+    name: tsType.name.name,
   };
 
   if (tsType.constraint) {
@@ -45,7 +45,7 @@ function getTypeParameter(tsType: t.TSTypeParameter): TypeDataParamFunction {
 }
 
 function getFuncParam(
-  param: t.TSFunctionType["parameters"][number],
+  param: t.TSFunctionType["params"][number],
 ): FuncParam {
   switch (param.type) {
     case "Identifier":
@@ -139,7 +139,7 @@ function getLiteralType(literal: t.TSLiteralType): TypeDataLiteralTypeLiteral {
     case "BigIntLiteral":
       return {
         type: "bigint",
-        value: literal.literal.value,
+        value: String(literal.literal.value),
       };
     case "TemplateLiteral": {
       const literalType: TypeDataLiteralTypeLiteral = {
@@ -180,7 +180,7 @@ function getLiteralType(literal: t.TSLiteralType): TypeDataLiteralTypeLiteral {
           prefix: literal.literal.prefix,
           argument: {
             type: "bigint",
-            value: arg.value,
+            value: String(arg.value),
           },
         };
       }
@@ -240,10 +240,13 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
 
     return body;
   } else if (member.type === "TSIndexSignature") {
+    const keyParam = member.parameters[0] as
+      | (t.Identifier & { typeAnnotation?: t.TSTypeAnnotation })
+      | undefined;
     if (
       member.typeAnnotation?.type !== "TSTypeAnnotation" ||
       member.parameters.length !== 1 ||
-      member.parameters[0]!.typeAnnotation?.type !== "TSTypeAnnotation"
+      keyParam?.typeAnnotation?.type !== "TSTypeAnnotation"
     ) {
       return null;
     }
@@ -252,8 +255,8 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
       signatureType: "index",
       type: getType(member.typeAnnotation.typeAnnotation),
       parameter: {
-        name: member.parameters[0]!.name,
-        type: getType(member.parameters[0]!.typeAnnotation.typeAnnotation),
+        name: keyParam.name,
+        type: getType(keyParam.typeAnnotation.typeAnnotation),
       },
     };
   } else if (member.type === "TSMethodSignature") {
@@ -266,8 +269,8 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
       name: member.key.name,
       params: [],
       parameters: [],
-      return: member.typeAnnotation
-        ? getType(member.typeAnnotation.typeAnnotation)
+      return: member.returnType
+        ? getType(member.returnType.typeAnnotation)
         : { type: "void" },
     };
 
@@ -292,7 +295,7 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
       }
     }
 
-    for (const param of member.parameters) {
+    for (const param of member.params) {
       const parameter: TypeDataFunctionParameter = {
         param: getFuncParam(param),
       };
@@ -311,13 +314,13 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
 
     return body;
   } else if (member.type === "TSCallSignatureDeclaration") {
-    assert(member.typeAnnotation?.type === "TSTypeAnnotation");
+    assert(member.returnType?.type === "TSTypeAnnotation");
     const body: TypeDataLiteralBodyMethod = {
       signatureType: "method",
       name: "",
       params: [],
       parameters: [],
-      return: getType(member.typeAnnotation.typeAnnotation),
+      return: getType((member.returnType as t.TSTypeAnnotation).typeAnnotation),
     };
 
     if (member.typeParameters) {
@@ -326,7 +329,7 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
       }
     }
 
-    for (const param of member.parameters) {
+    for (const param of member.params) {
       const parameter: TypeDataFunctionParameter = {
         param: getFuncParam(param),
       };
@@ -345,13 +348,13 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
 
     return body;
   } else if (member.type === "TSConstructSignatureDeclaration") {
-    assert(member.typeAnnotation?.type === "TSTypeAnnotation");
+    assert(member.returnType?.type === "TSTypeAnnotation");
     const body: TypeDataLiteralBodyMethod = {
       signatureType: "method",
       name: "",
       params: [],
       parameters: [],
-      return: getType(member.typeAnnotation.typeAnnotation),
+      return: getType((member.returnType as t.TSTypeAnnotation).typeAnnotation),
     };
 
     if (member.typeParameters) {
@@ -360,7 +363,7 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
       }
     }
 
-    for (const param of member.parameters) {
+    for (const param of member.params) {
       const parameter: TypeDataFunctionParameter = {
         param: getFuncParam(param),
       };
@@ -386,6 +389,38 @@ export function getMember(member: t.TSTypeElement): TypeDataLiteralBody | null {
 export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
   if (tsType.type === "TSTypeAnnotation") {
     return getType(tsType.typeAnnotation);
+  }
+
+  // TSInstantiationExpression is an Expression, not a TSType, in Babel 8;
+  // it reaches getType from heritage/extends positions typed as TSType.
+  if ((tsType as t.Node).type === "TSInstantiationExpression") {
+    const inst = tsType as unknown as t.TSInstantiationExpression;
+    let typeData: TypeDataRef;
+    const expr: t.Node | t.TSQualifiedName = inst.expression;
+    if (expr.type === "Identifier") {
+      typeData = {
+        type: "ref",
+        refType: "named",
+        name: expr.name,
+      };
+    } else if (t.isTSQualifiedName(expr)) {
+      typeData = {
+        type: "ref",
+        refType: "qualified",
+        names: getQualifiedName(expr),
+      };
+    } else {
+      return { type: "any" };
+    }
+
+    if (inst.typeArguments) {
+      typeData.params = [];
+      for (const param of inst.typeArguments.params) {
+        typeData.params.push(getType(param));
+      }
+    }
+
+    return typeData;
   }
 
   switch (tsType.type) {
@@ -448,9 +483,9 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
         return { type: "any" };
       }
 
-      if (tsType.typeParameters) {
+      if (tsType.typeArguments) {
         typeData.params = [];
-        for (const param of tsType.typeParameters.params) {
+        for (const param of tsType.typeArguments.params) {
           typeData.params!.push(getType(param));
         }
       }
@@ -479,34 +514,6 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
       return {
         type: "this",
       };
-    case "TSExpressionWithTypeArguments": {
-      let typeData: TypeDataRef;
-      const expr = tsType.expression;
-      if (expr.type === "Identifier") {
-        typeData = {
-          type: "ref",
-          refType: "named",
-          name: expr.name,
-        };
-      } else if (expr.type === "TSQualifiedName") {
-        typeData = {
-          type: "ref",
-          refType: "qualified",
-          names: getQualifiedName(expr),
-        };
-      } else {
-        return { type: "any" };
-      }
-
-      if (tsType.typeParameters) {
-        typeData.params = [];
-        for (const param of tsType.typeParameters.params) {
-          typeData.params.push(getType(param));
-        }
-      }
-
-      return typeData;
-    }
     case "TSUnionType": {
       const typeData: TypeData = {
         type: "union",
@@ -553,13 +560,14 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
       };
     }
     case "TSFunctionType": {
-      assert(tsType.typeAnnotation != null);
+      assert(tsType.returnType != null);
+      const returnType = tsType.returnType;
 
       const typeData: TypeDataFunction = {
         type: "function",
         params: [],
         parameters: [],
-        return: getType(tsType.typeAnnotation),
+        return: getType(returnType.typeAnnotation),
       };
 
       if (tsType.typeParameters) {
@@ -569,9 +577,9 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
         }
       }
 
-      if (tsType.parameters) {
+      if (tsType.params) {
         typeData.parameters = [];
-        for (const param of tsType.parameters) {
+        for (const param of tsType.params) {
           const parameter: TypeDataFunctionParameter = {
             param: getFuncParam(param),
           };
@@ -656,7 +664,7 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
       } else if (tsType.exprName.type == "TSImportType") {
         const expr: TypeDataImport = {
           type: "import",
-          name: tsType.exprName.argument.value,
+          name: tsType.exprName.source.value,
         };
 
         if (tsType.exprName.qualifier) {
@@ -675,7 +683,7 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
     case "TSImportType": {
       const typeData: TypeDataImport = {
         type: "import",
-        name: tsType.argument.value,
+        name: tsType.source.value,
       };
 
       if (tsType.qualifier) {
@@ -708,13 +716,14 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
       };
     }
     case "TSConstructorType": {
-      assert(tsType.typeAnnotation != null);
+      assert(tsType.returnType != null);
+      const returnType = tsType.returnType;
 
       const typeData: TypeDataConstructor = {
         type: "constructor",
         params: [],
         parameters: [],
-        return: getType(tsType.typeAnnotation),
+        return: getType(returnType.typeAnnotation),
       };
 
       if (tsType.abstract) {
@@ -728,9 +737,9 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
         }
       }
 
-      if (tsType.parameters) {
+      if (tsType.params) {
         typeData.parameters = [];
-        for (const param of tsType.parameters) {
+        for (const param of tsType.params) {
           const parameter: TypeDataFunctionParameter = {
             param: getFuncParam(param),
           };
@@ -785,7 +794,7 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
     case "TSInferType": {
       const typeData: TypeDataInfer = {
         type: "infer-type",
-        name: tsType.typeParameter.name,
+        name: tsType.typeParameter.name.name,
       };
 
       if (tsType.typeParameter.constraint) {
@@ -795,9 +804,15 @@ export function getType(tsType: t.TSType | t.TSTypeAnnotation): TypeData {
       return typeData;
     }
     case "TSMappedType": {
+      const mappedTypeParameter: TypeDataParamFunction = {
+        name: tsType.key.name,
+      };
+      if (tsType.constraint) {
+        mappedTypeParameter.constraint = getType(tsType.constraint);
+      }
       const typeData: TypeDataMapped = {
         type: "mapped-type",
-        typeParameter: getTypeParameter(tsType.typeParameter),
+        typeParameter: mappedTypeParameter,
       };
 
       if (tsType.readonly != null) {
@@ -894,7 +909,7 @@ export function getExpressionData(expr: t.Expression): PropDataType | null {
         type: "literal-type",
         literal: {
           type: "bigint",
-          value: expr.value,
+          value: String(expr.value),
         },
       };
     case "NullLiteral":
@@ -1115,7 +1130,7 @@ export function walkExpressionDeps(
       if (t.isExpression(arg)) walkExpressionDeps(arg, visitRef);
     }
   } else if (t.isMemberExpression(expr) || t.isOptionalMemberExpression(expr)) {
-    walkExpressionDeps(expr.object, visitRef);
+    if (t.isExpression(expr.object)) walkExpressionDeps(expr.object, visitRef);
   } else if (t.isTSNonNullExpression(expr) || t.isTSSatisfiesExpression(expr) || t.isTSAsExpression(expr) || t.isTSTypeAssertion(expr) || t.isTSInstantiationExpression(expr) || t.isParenthesizedExpression(expr)) {
     walkExpressionDeps(expr.expression, visitRef);
   } else if (t.isUnaryExpression(expr) || t.isUpdateExpression(expr)) {

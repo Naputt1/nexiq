@@ -1,11 +1,11 @@
 import * as t from "@babel/types";
-import type traverse from "@babel/traverse";
+import type { TraverseNodeVisitor } from "./traverseTypes.ts";
 import type { ComponentDB } from "../db/componentDB.ts";
 
 export default function ImportDeclaration(
   componentDB: ComponentDB,
   fileName: string,
-): traverse.VisitNode<traverse.Node, t.ImportDeclaration> {
+): TraverseNodeVisitor<t.ImportDeclaration> {
   return (nodePath) => {
     const source = componentDB.getImportFileName(
       nodePath.node.source.value,
