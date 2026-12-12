@@ -148,7 +148,13 @@ sessions touch versus the one scripted session's ~2.6%.
 1. Run the OpenChamber scripted session at the index tier and record first-query
    latency and total server work; repeat across sessions for the default-on
    decision.
-2. Persisted deepen telemetry (the in-memory `getStats()` counters do not
-   survive restarts) and the `fileTrace` coverage probe behind an opt-in flag.
+2. ~~Persisted deepen telemetry and the `fileTrace` coverage probe~~ — done:
+   deepen counters persist to `<cache-db>.deepen-stats.json` beside the project
+   cache DB (`getStats()` merges sidecar + session), and the probe landed in
+   `packages/server/src/fileTrace.ts` behind `NEXIQ_TRACE_FILES=1` (output to
+   `NEXIQ_TRACE_FILES_OUT` or `./.nexiq-file-trace.json` on exit). Decision gate
+   for default-on: multi-session traces across real repos showing p95 touched
+   files < 20% of the project, with sidecar totals confirming typical sessions
+   deepen only a small fraction.
 3. UI: "Deepen all" button with progress in `nexiq-ui` (shared request +
    pipeline-profile progress channel), and tier/stats in Project Settings.

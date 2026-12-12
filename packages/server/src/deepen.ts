@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
 import {
   deepenFiles,
@@ -86,6 +87,10 @@ export class ProjectDeepener {
   private disposed = false;
   private statsFilesDeepened = 0;
   private statsCalls = 0;
+  /** Persisted totals loaded from the sidecar; session counts add on top. */
+  private baseFilesDeepened = 0;
+  private baseCalls = 0;
+  private readonly statsPath?: string;
   /**
    * The run currently inside `runGroups`, if any. Calls are serialised on
    * `chain`, so at most one run is active; `cancelActive` aborts it between
@@ -97,8 +102,27 @@ export class ProjectDeepener {
     filesTotal: number;
   } | null = null;
 
-  constructor(packages: readonly DeepenPackage[]) {
+  constructor(
+    packages: readonly DeepenPackage[],
+    options: { statsPath?: string } = {},
+  ) {
     this.packages = packages;
+    this.statsPath = options.statsPath;
+    if (this.statsPath) {
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(this.statsPath, "utf-8"),
+        ) as Partial<DeepenStats>;
+        if (typeof parsed.filesDeepened === "number" && Number.isFinite(parsed.filesDeepened) && parsed.filesDeepened >= 0) {
+          this.baseFilesDeepened = parsed.filesDeepened;
+        }
+        if (typeof parsed.calls === "number" && Number.isFinite(parsed.calls) && parsed.calls >= 0) {
+          this.baseCalls = parsed.calls;
+        }
+      } catch {
+        // Missing or corrupt sidecar: start from zero, first persist rewrites it.
+      }
+    }
   }
 
   /**
@@ -175,18 +199,40 @@ export class ProjectDeepener {
     return true;
   }
 
-  /** Cumulative deepen activity, for status surfaces and the tier decision. */
+  /**
+   * Cumulative deepen activity across sessions (the persisted sidecar plus
+   * this session), for status surfaces and the tier decision.
+   */
   getStats(): DeepenStats {
     return {
-      filesDeepened: this.statsFilesDeepened,
-      calls: this.statsCalls,
+      filesDeepened: this.baseFilesDeepened + this.statsFilesDeepened,
+      calls: this.baseCalls + this.statsCalls,
     };
+  }
+
+  /** Best-effort sidecar write; telemetry must never fail a deepen. */
+  private persistStats(): void {
+    if (!this.statsPath) return;
+    try {
+      fs.writeFileSync(
+        this.statsPath,
+        JSON.stringify(
+          { ...this.getStats(), updatedAt: new Date().toISOString() },
+          null,
+          2,
+        ),
+      );
+    } catch {
+      // Read-only cache dir or a race with another writer: counters are
+      // advisory, the deepened rows themselves are already persisted.
+    }
   }
 
   /** Close every resident package database. */
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.persistStats();
     for (const resident of this.residents.values()) {
       try {
         disposeDeepenResident(resident);
@@ -372,6 +418,7 @@ export class ProjectDeepener {
       if (outcome.packages > 0) {
         this.statsCalls += 1;
         this.statsFilesDeepened += outcome.filesDeepened;
+        this.persistStats();
       }
     } finally {
       this.activeRun = null;

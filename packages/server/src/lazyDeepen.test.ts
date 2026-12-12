@@ -407,6 +407,108 @@ describe("ProjectDeepener", () => {
   });
 });
 
+describe("persisted deepen stats sidecar", () => {
+  let tmpRoot: string;
+  let dbPath: string;
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-stats-"));
+    const root = path.join(parent, "app");
+    createProject(root);
+    dbPath = projectDbPath(root);
+    return analyzeProject(root, {
+      persist: true,
+      sqlitePath: dbPath,
+      fileWorkerThreads: 1,
+      tier: "index",
+    }).then(() => {
+      tmpRoot = root;
+    });
+  });
+
+  afterEach(() => {
+    fs.rmSync(path.dirname(tmpRoot), { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it("loads persisted totals and writes session increments back", async () => {
+    const statsPath = path.join(tmpRoot, "deepen-stats.json");
+    fs.writeFileSync(
+      statsPath,
+      JSON.stringify({ filesDeepened: 7, calls: 2 }),
+    );
+    const deepener = new ProjectDeepener(
+      [{ srcDir: tmpRoot, packageDbPath: dbPath }],
+      { statsPath },
+    );
+    try {
+      expect(deepener.getStats()).toEqual({ filesDeepened: 7, calls: 2 });
+      const outcome = await deepener.ensureDeepenedInPackage(dbPath, [
+        "/src/Button.tsx",
+      ]);
+      expect(outcome.filesDeepened).toBe(1);
+      expect(deepener.getStats()).toEqual({ filesDeepened: 8, calls: 3 });
+      const persisted = JSON.parse(fs.readFileSync(statsPath, "utf-8")) as {
+        filesDeepened: number;
+        calls: number;
+        updatedAt: string;
+      };
+      expect(persisted.filesDeepened).toBe(8);
+      expect(persisted.calls).toBe(3);
+      expect(typeof persisted.updatedAt).toBe("string");
+    } finally {
+      deepener.dispose();
+    }
+    // A fresh deepener (next server session) sees the persisted totals.
+    const restarted = new ProjectDeepener(
+      [{ srcDir: tmpRoot, packageDbPath: dbPath }],
+      { statsPath },
+    );
+    try {
+      expect(restarted.getStats()).toEqual({ filesDeepened: 8, calls: 3 });
+    } finally {
+      restarted.dispose();
+    }
+  });
+
+  it("starts from zero on a corrupt sidecar and rewrites it", async () => {
+    const statsPath = path.join(tmpRoot, "deepen-stats.json");
+    fs.writeFileSync(statsPath, "not json");
+    const deepener = new ProjectDeepener(
+      [{ srcDir: tmpRoot, packageDbPath: dbPath }],
+      { statsPath },
+    );
+    try {
+      expect(deepener.getStats()).toEqual({ filesDeepened: 0, calls: 0 });
+      await deepener.ensureDeepenedInPackage(dbPath, ["/src/Button.tsx"]);
+      const persisted = JSON.parse(fs.readFileSync(statsPath, "utf-8")) as {
+        filesDeepened: number;
+      };
+      expect(persisted.filesDeepened).toBe(1);
+    } finally {
+      deepener.dispose();
+    }
+  });
+
+  it("deepens normally when the sidecar cannot be written", async () => {
+    const statsPath = path.join(tmpRoot, "missing-dir", "deepen-stats.json");
+    const deepener = new ProjectDeepener(
+      [{ srcDir: tmpRoot, packageDbPath: dbPath }],
+      { statsPath },
+    );
+    try {
+      const outcome = await deepener.ensureDeepenedInPackage(dbPath, [
+        "/src/Button.tsx",
+      ]);
+      expect(outcome.filesDeepened).toBe(1);
+      expect(deepener.getStats()).toEqual({ filesDeepened: 1, calls: 1 });
+    } finally {
+      deepener.dispose();
+    }
+  });
+});
+
 describe("buildImportIndex", () => {
   let tmpRoot: string;
   let dbPath: string;
