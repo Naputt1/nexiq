@@ -167,3 +167,57 @@ sessions touch versus the one scripted session's ~2.6%.
    are the instruments to collect the missing data; revisit flipping the
    default (index tier above a file-count threshold, config override
    unchanged) once several real sessions confirm p95 touched < 20%.
+
+## Fast-path bake-off (2026-12-12)
+
+Can the index tier skip @babel/traverse (or replace Babel)? Measured with
+`packages/analyser/scripts/lazy/parseBench.ts` on the OpenChamber corpus
+(8,598 files; `benchmarks/projects/large` is absent from this checkout, so
+the corpus the earlier gate numbers came from was used directly). Two full
+runs; stage ms below are run 2 (run 1 in parens where load variance matters):
+
+| stage | ms |
+| --- | --- |
+| parse only (current options) | 1,984 |
+| parse, per-extension plugin diet | 4,253 (2,433) — slower, rejected |
+| parse + empty traverse | 13,696 (9,904) |
+| parse + index traverse (today) | 19,531 (16,227) |
+| parse + index traverse, `noScope` | 6,852 but 8,284/8,598 files crash on `path.scope` — rejected |
+| parse + manual walk, no handlers | 3,146 |
+| parse + manual walk, real index handlers (shim path) | 8,911 — **invalid, see conclusion** |
+| oxc-parser `parseSync` only | 4,457, 0 errors — slower than Babel parse, rejected |
+
+Findings:
+
+- Traverse machinery, not parsing, is the floor at stage level: parse +
+  empty traverse costs ~7.7–11.7 s over parse alone.
+- `noScope` traverse is fast but every function-declaration file crashes on
+  `parentPath.scope.block` (8,284/8,598 files) — rejected.
+- Oxc rejected (parse slower than Babel here, 0 errors notwithstanding);
+  tree-sitter not measured (needs a .wasm grammar build; known slower in
+  Node). Plugin diet rejected (slower than current options both runs).
+
+Conclusion (corrected 2026-12-13): the manual-walk stage above is
+**invalid**. Merged visitors from `visitors.merge` explode into
+`{ enter: fn[], exit: fn[] }` per node type, and the prototype only invoked
+bare functions or a single `enter` function — so the real index handlers
+never dispatched. The 8,911 ms measured shim construction, not handler
+execution, and the "54% below traverse" claim built on it is withdrawn. The
+bench dispatch is fixed in this PR so the stage measures honestly.
+
+The walker was then implemented properly in the analyser (prototype
+`ShimPath` with generated `isXxx` delegates, per-block binding collection
+with shadowing, `scope.block`/`scope.path` synthesis, enter/exit dispatch)
+behind the index tier only, and equivalence was proven end-to-end: the
+corpus gate (`scripts/lazy/gate.ts`, OpenChamber corpus) produced a
+byte-identical dump to the full-run reference (8,322 files, 0 differing,
+0 missing, 0 extra, 0 differing pointers), a unit A/B test matched
+traverse-vs-walker file data, and the analyser suite stayed green
+(451 passed). But a paired end-to-end A/B on one dist, back-to-back with
+fresh caches, measured the walker **slower**: index tier 30,569 ms with
+the walker vs 28,168 ms with `@babel/traverse` (~8% slower, near-identical
+cache sizes). Handler work plus shim overhead eats the traverse-machinery
+saving, so the ≥30% adoption bar fails decisively.
+
+**Not adopted.** Production keeps `@babel/traverse` at every tier; this PR
+ships only the bench script (with fixed dispatch) and this record.
