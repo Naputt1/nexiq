@@ -1,6 +1,6 @@
 {
   "name": "@nexiq/server",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": false,
   "description": "Short and powerful React component dependency analysis",
   "type": "module",
