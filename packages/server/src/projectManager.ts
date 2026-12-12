@@ -22,6 +22,10 @@ import {
   type FileRef,
   type ImportIndex,
 } from "./importIndex.js";
+import {
+  deepenClosure,
+  type ClosureDeepenOutcome,
+} from "./closureDeepen.js";
 import Database from "better-sqlite3";
 import {
   type JsonData,
@@ -301,6 +305,14 @@ const MAX_DEEPEN_FILES_PER_QUERY = 20;
  * answer stays labelled partial instead of paying for the whole repo.
  */
 const MAX_IMPORTER_DEEPEN_FILES_PER_QUERY = 200;
+
+/**
+ * Budget for targeted closure deepening: graph-wide tools deepen the
+ * index-tier files reachable from their seeds instead of the whole project,
+ * but never more than this many files per query. Beyond the budget the
+ * answer stays labelled partial rather than deepening the entire repo.
+ */
+const MAX_CLOSURE_DEEPEN_FILES_PER_QUERY = 500;
 
 export interface WorkspacePackageRecord {
   name: string;
@@ -2426,6 +2438,221 @@ export class ProjectManager {
     );
   }
 
+  /**
+   * Deepen only the index-tier files reachable from `seedFiles` (relation
+   * edges plus import hops in both directions), instead of the whole
+   * project. Returns undefined when no closure can be planned — full-tier
+   * project, or seeds that map to no package file — so callers fall back to
+   * deepening everything (#236 behaviour as the worst case).
+   */
+  private async ensureClosureDeepened(
+    project: ProjectInfo,
+    seedFiles: readonly string[],
+    maxFiles: number = MAX_CLOSURE_DEEPEN_FILES_PER_QUERY,
+  ): Promise<ClosureDeepenOutcome | undefined> {
+    if (this.projectTier(project) !== "index") return undefined;
+    const { refs } = this.definitionFileRefs(project, seedFiles);
+    if (refs.length === 0) return undefined;
+    const index = this.getImportIndex(project);
+    return deepenClosure(
+      refs,
+      {
+        deepen: (batch) => this.deepenProjectTargets(project, batch),
+        neighbors: (batch) => this.closureNeighbors(project, batch),
+        isIndexFile: (ref) => index.indexFileKeys.has(fileRefKey(ref)),
+      },
+      maxFiles,
+    );
+  }
+
+  /**
+   * Partial reason for a graph-wide tool that deepened its closure:
+   * undefined when the closure completed, otherwise what is missing.
+   */
+  private closurePartialReason(
+    outcome: ClosureDeepenOutcome,
+  ): string | undefined {
+    if (outcome.completed) return undefined;
+    const parts: string[] = [];
+    if (outcome.filesFailed > 0) {
+      parts.push(
+        `${outcome.filesFailed} file(s) could not be deepened from the index ` +
+          `tier, so their edges are missing from this answer.`,
+      );
+    }
+    if (outcome.budgetHit) {
+      parts.push(
+        `Deepening stopped after ${outcome.filesAttempted} file(s) (budget) ` +
+          `with files still at the index tier, so edges they would add are ` +
+          `missing from this answer.`,
+      );
+    }
+    if (outcome.readFailed) {
+      parts.push(
+        `Part of the graph could not be walked because a package database ` +
+          `could not be read.`,
+      );
+    }
+    if (parts.length === 0) return undefined;
+    return (
+      parts.join(" ") +
+      ` Re-run the analysis with \`"analysisTier": "full"\` if the answer must be exact.`
+    );
+  }
+
+  /**
+   * Tier handling for graph-wide tools: deepen the seed closure when one
+   * can be planned, otherwise deepen everything. Returns the partial
+   * reason to report, or undefined when nothing index-tier is missing.
+   */
+  private async graphTierReason(
+    project: ProjectInfo,
+    seedFiles: readonly string[],
+  ): Promise<string | undefined> {
+    if (this.projectTier(project) !== "index") return undefined;
+    const closure = await this.ensureClosureDeepened(project, seedFiles).catch(
+      () => undefined,
+    );
+    if (closure) return this.closurePartialReason(closure);
+    const outcome = await this.ensureProjectFullyDeepened(project).catch(
+      () => undefined,
+    );
+    return this.tierDeepenPartialReason(project, outcome);
+  }
+
+  /**
+   * `graphTierReason` with seeds resolved by symbol name. The name scan
+   * runs only on index-tier projects: on a full-tier project it would be
+   * wasted work (and an extra query against databases tools already read).
+   */
+  private async graphTierReasonForName(
+    project: ProjectInfo,
+    name: string,
+  ): Promise<string | undefined> {
+    if (this.projectTier(project) !== "index") return undefined;
+    return this.graphTierReason(
+      project,
+      this.findNamedDefinitionFiles(project, name),
+    );
+  }
+
+  /**
+   * Files adjacent to `refs`: import/importer hops from the import index,
+   * plus both endpoint files and the recording file of every relation in
+   * the refs' own package databases. Throws when a package database cannot
+   * be opened — the closure planner turns that into an incomplete outcome.
+   */
+  private async closureNeighbors(
+    project: ProjectInfo,
+    refs: readonly FileRef[],
+  ): Promise<FileRef[]> {
+    const index = this.getImportIndex(project);
+    const packages = project.deepenPackages ?? [];
+    const srcDirByDbPath = new Map(
+      packages.map((pkg) => [pkg.packageDbPath, pkg.srcDir]),
+    );
+    const byKey = new Map<string, FileRef>();
+    const add = (ref: FileRef): void => {
+      byKey.set(fileRefKey(ref), ref);
+    };
+    for (const ref of refs) {
+      const srcDir = srcDirByDbPath.get(ref.packageDbPath);
+      if (!srcDir) continue;
+      const stored = ref.filePath.startsWith("/")
+        ? ref.filePath
+        : `/${ref.filePath}`;
+      const abs = path.join(srcDir, `.${stored}`);
+      for (const importer of index.importersByTargetAbs.get(abs) ?? []) {
+        add(importer);
+      }
+      for (const target of index.importTargetsByImporterAbs.get(abs) ?? []) {
+        add(target);
+      }
+    }
+    const byPackage = new Map<string, string[]>();
+    for (const ref of refs) {
+      const files = byPackage.get(ref.packageDbPath);
+      if (files) files.push(ref.filePath);
+      else byPackage.set(ref.packageDbPath, [ref.filePath]);
+    }
+    for (const [dbPath, storedPaths] of byPackage) {
+      const db = this.packageDbHandle(project, dbPath);
+      if (!db) {
+        throw new Error(
+          `Cannot read package database ${dbPath} while expanding the graph`,
+        );
+      }
+      const placeholders = storedPaths.map(() => "?").join(",");
+      const rows = db
+        .prepare(
+          `SELECT f1.path AS a, f2.path AS b, fr.path AS rec
+           FROM relations r
+           JOIN entities e1 ON e1.id = r.from_id
+           JOIN scopes s1 ON s1.id = e1.scope_id
+           JOIN files f1 ON f1.id = s1.file_id
+           JOIN entities e2 ON e2.id = r.to_id
+           JOIN scopes s2 ON s2.id = e2.scope_id
+           JOIN files f2 ON f2.id = s2.file_id
+           JOIN files fr ON fr.id = r.file_id
+           WHERE fr.path IN (${placeholders})
+              OR f1.path IN (${placeholders})
+              OR f2.path IN (${placeholders})`,
+        )
+        .all(...storedPaths, ...storedPaths, ...storedPaths) as Array<{
+        a: string;
+        b: string;
+        rec: string;
+      }>;
+      for (const row of rows) {
+        add({ packageDbPath: dbPath, filePath: row.a });
+        add({ packageDbPath: dbPath, filePath: row.b });
+        add({ packageDbPath: dbPath, filePath: row.rec });
+      }
+    }
+    return [...byKey.values()];
+  }
+
+  /**
+   * Files declaring a symbol called `name`, found without deepening: scans
+   * the root DB and every package DB handle for declared symbols.
+   * Best-effort by design — an unreadable database yields no seeds from it,
+   * and empty seeds make the caller fall back to deepening everything.
+   */
+  private findNamedDefinitionFiles(
+    project: ProjectInfo,
+    name: string,
+  ): string[] {
+    const files = new Set<string>();
+    const scan = (db: Database.Database): void => {
+      try {
+        // The symbols table holds only declarations (import bindings are
+        // entities without symbols), and at the index tier a component's
+        // entity kind is still 'normal' — so match on the symbol name with
+        // no kind constraint.
+        const rows = db
+          .prepare(
+            `SELECT DISTINCT f.path AS file
+             FROM symbols s
+             JOIN entities e ON e.id = s.entity_id
+             JOIN scopes sc ON sc.id = e.scope_id
+             JOIN files f ON f.id = sc.file_id
+             WHERE s.name = ?`,
+          )
+          .all(name) as Array<{ file: string }>;
+        for (const row of rows) files.add(row.file);
+      } catch {
+        // Best-effort scan: a database that cannot answer contributes no
+        // seeds, and the caller falls back to deepening everything.
+      }
+    };
+    if (project.db?.db) scan(project.db.db);
+    for (const pkg of project.deepenPackages ?? []) {
+      const handle = this.packageDbHandle(project, pkg.packageDbPath);
+      if (handle) scan(handle);
+    }
+    return [...files];
+  }
+
   async getSymbolUsagesWithContext(
     projectPath: string,
     query: string,
@@ -3105,14 +3332,16 @@ export class ProjectManager {
     const project = await this.openProject(projectPath, subProject);
 
     // The hierarchy is built from render edges, which the index tier never
-    // wrote; deepen everything first. This must precede the start-component
-    // lookup: at the index tier a component may have no component-kind
-    // symbol yet, so looking it up first would report "not found" for a
-    // component that exists.
-    const deepenOutcome = await this.ensureProjectFullyDeepened(
+    // wrote. Deepen the component's closure first (falling back to
+    // deepening everything when the component cannot be located at the
+    // index tier). This must precede the start-component lookup: at the
+    // index tier a component may have no component-kind symbol yet, so
+    // looking it up first would report "not found" for a component that
+    // exists.
+    const tierReason = await this.graphTierReasonForName(
       project,
-    ).catch(() => undefined);
-    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
+      componentName,
+    );
 
     // Find the starting component(s). Workspace packages are stored in their
     // own DBs, so fall back to package_export_index when the root DB misses.
@@ -3371,23 +3600,30 @@ export class ProjectManager {
 
     // Relations live in consumer files' full rows; on the index tier this
     // query would return "no relations" for a component that has plenty.
-    const deepenOutcome = await this.ensureProjectFullyDeepened(
-      project,
-    ).catch(() => undefined);
-    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
-
-    const symbol = project
-      .db!.db.prepare(
-        `
-      SELECT s.id, s.name, e.id as entity_id
+    // Locate the symbol first (its row exists at the index tier) and deepen
+    // its closure; when the symbol only appears after deepening, fall back
+    // to deepening everything and look again.
+    const symbolQuery = `
+      SELECT s.id, s.name, e.id as entity_id, f.path AS file
       FROM symbols s
       JOIN entities e ON s.entity_id = e.id
+      JOIN scopes sc ON sc.id = e.scope_id
+      JOIN files f ON f.id = sc.file_id
       WHERE s.id = ?
-    `,
-      )
-      .get(symbolId) as
-      | { id: string; name: string; entity_id: string }
+    `;
+    type SymbolRow = { id: string; name: string; entity_id: string; file: string };
+    let symbol = project.db!.db.prepare(symbolQuery).get(symbolId) as
+      | SymbolRow
       | undefined;
+    let tierReason: string | undefined;
+    if (symbol) {
+      tierReason = await this.graphTierReason(project, [symbol.file]);
+    } else {
+      tierReason = await this.graphTierReason(project, []);
+      symbol = project.db!.db.prepare(symbolQuery).get(symbolId) as
+        | SymbolRow
+        | undefined;
+    }
 
     if (!symbol) {
       return { error: `Symbol "${symbolId}" not found.` };
@@ -3477,12 +3713,14 @@ export class ProjectManager {
   ) {
     const project = await this.openProject(projectPath, subProject);
 
-    // The trace walks render edges across consumer files; deepen everything
-    // first so an index-tier project does not report an empty chain.
-    const deepenOutcome = await this.ensureProjectFullyDeepened(
+    // The trace walks render edges across consumer files; deepen the
+    // component's closure first (falling back to deepening everything when
+    // it cannot be located at the index tier) so an index-tier project does
+    // not report an empty chain.
+    const tierReason = await this.graphTierReasonForName(
       project,
-    ).catch(() => undefined);
-    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
+      componentName,
+    );
 
     // Find the starting component(s), falling back to the package that exports
     // it. Then trace across the root DB and every workspace package DB, so an
@@ -3795,14 +4033,22 @@ export class ProjectManager {
   > {
     const project = await this.openProject(projectPath, subProject);
     // Change impact expands reverse edges from every consumer file; on the
-    // index tier those edges do not exist yet, so deepen everything first.
-    const deepenOutcome = await this.ensureProjectFullyDeepened(
-      project,
-    ).catch(() => undefined);
-    const tierReason = this.tierDeepenPartialReason(project, deepenOutcome);
+    // index tier those edges do not exist yet. Resolve the seed first (its
+    // symbol row exists at the index tier) and deepen its closure; when the
+    // seed only resolves after deepening, fall back to deepening everything
+    // and resolve again.
     const sources = this.buildGraphQuerySources(project, projectPath);
-    const resolution = resolveChangeImpactSeed(sources, seed);
-    if ("error" in resolution) return resolution;
+    let resolution = resolveChangeImpactSeed(sources, seed);
+    let tierReason: string | undefined;
+    if ("error" in resolution) {
+      tierReason = await this.graphTierReason(project, []);
+      resolution = resolveChangeImpactSeed(sources, seed);
+      if ("error" in resolution) return resolution;
+    } else {
+      tierReason = await this.graphTierReason(project, [
+        resolution.seed.sourceFile,
+      ]);
+    }
 
     const maxDepth = Math.min(10, Math.max(1, options?.maxDepth ?? 5));
     const limit = Math.max(1, options?.limit ?? 200);

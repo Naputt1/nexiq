@@ -48,6 +48,8 @@ export interface ImportIndex {
   extlessTargetsByAbsPath: Map<string, FileRef[]>;
   /** Absolute target path -> files whose imports resolve to it. */
   importersByTargetAbs: Map<string, FileRef[]>;
+  /** Absolute importer path -> files its imports resolve to. */
+  importTargetsByImporterAbs: Map<string, FileRef[]>;
   /** `${packageDbPath}\n${storedPath}` keys of index-tier files. */
   indexFileKeys: Set<string>;
 }
@@ -105,6 +107,7 @@ export function buildImportIndex(
     targetByAbsPath: new Map(),
     extlessTargetsByAbsPath: new Map(),
     importersByTargetAbs: new Map(),
+    importTargetsByImporterAbs: new Map(),
     indexFileKeys: new Set(),
   };
   const importRows: ImportRow[] = [];
@@ -166,12 +169,17 @@ export function buildImportIndex(
   }
 
   const importerKeysByTarget = new Map<string, Map<string, FileRef>>();
+  const targetKeysByImporter = new Map<string, Map<string, FileRef>>();
   for (const row of importRows) {
     const targets = resolveImportSource(
       index,
       packages,
       workspaceRoot,
       row,
+    );
+    const importerAbs = storedToAbs(
+      row.importerPackage.srcDir,
+      row.importer.filePath,
     );
     for (const target of targets) {
       const abs = storedToAbs(
@@ -185,10 +193,19 @@ export function buildImportIndex(
         importerKeysByTarget.set(abs, byKey);
       }
       byKey.set(fileRefKey(row.importer), row.importer);
+      let byTargetKey = targetKeysByImporter.get(importerAbs);
+      if (!byTargetKey) {
+        byTargetKey = new Map();
+        targetKeysByImporter.set(importerAbs, byTargetKey);
+      }
+      byTargetKey.set(fileRefKey(target), target);
     }
   }
   for (const [abs, byKey] of importerKeysByTarget) {
     index.importersByTargetAbs.set(abs, [...byKey.values()]);
+  }
+  for (const [abs, byKey] of targetKeysByImporter) {
+    index.importTargetsByImporterAbs.set(abs, [...byKey.values()]);
   }
   return index;
 }
