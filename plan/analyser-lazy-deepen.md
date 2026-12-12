@@ -160,3 +160,10 @@ sessions touch versus the one scripted session's ~2.6%.
    request (`DeepenAllResponse` in `@nexiq/shared`) with chunk progress streamed
    as `deepen_progress` → electron `deepen-progress` → Sidebar button state;
    tier/deepened counts also shown in Project Settings.
+4. ~~Default-on decision~~ — evaluated, stays **opt-in**: the gate needs
+   multi-session `NEXIQ_TRACE_FILES` data across real repos, and only one
+   scripted session exists (2.6% of files touched). The probe and the
+   persisted sidecars now landed (#246, #251, #248, #249, #252; nexiq-ui#84)
+   are the instruments to collect the missing data; revisit flipping the
+   default (index tier above a file-count threshold, config override
+   unchanged) once several real sessions confirm p95 touched < 20%.
