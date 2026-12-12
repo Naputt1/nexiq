@@ -612,7 +612,11 @@ export class SqliteDB extends BaseSqliteDB {
     // written. v17 replaces a JSX variable's duplicated root render in the file
     // blob with a reference to its children copy. v19 stores
     // file_blobs/file_blocked_vars JSON gzip-compressed and drops
-    // idx_entities_scope (the (scope_id, kind) composite covers it).
+    // idx_entities_scope (the (scope_id, kind) composite covers it). v20
+    // drops idx_renders_hierarchy / idx_file_run_status_file (no SQL
+    // filters by those columns). WITHOUT ROWID relations was tried for
+    // v20 and reverted: fresh DBs measured larger (secondary indexes
+    // carry the full PK; clustered inserts land in analysis order).
     // Package DBs are rebuildable
     // caches: an older DB is dropped and the package is re-analyzed once.
     const targetVersion = ANALYSIS_SCHEMA_VERSION;

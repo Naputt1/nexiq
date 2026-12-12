@@ -46,10 +46,9 @@ export class SqliteDB {
     // on a readonly connection throws, so it is skipped there — the
     // file's existing mode already governs.
     if (!options.readonly) {
-      // 16KiB pages measured 5.1% smaller than the 4KiB default on a
-      // 17MB package DB (fewer internal b-tree pages for large rows);
-      // applies at creation and at the next VACUUM/recreate.
-      this.db.pragma("page_size = 16384");
+      // NOTE: page_size=16384 was tried and reverted — fresh-insert DBs
+      // measured +10% at 16KiB (insert fill-factor waste; a VACUUM-rebuilt
+      // copy misleadingly shrank 5%). Default 4KiB stays.
       this.db.pragma("auto_vacuum = INCREMENTAL");
     }
     this.db.pragma("journal_mode = WAL");
