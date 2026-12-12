@@ -14,6 +14,7 @@ import {
   ProjectDeepener,
   type DeepenOutcome,
   type DeepenPackage,
+  type DeepenStats,
 } from "./deepen.js";
 import {
   buildImportIndex,
@@ -587,6 +588,27 @@ interface EntityCandidateAccum {
   data_json: string | null;
   file: string;
   exportNames: Set<string>;
+}
+
+/**
+ * Analysis state of one open project, for `get_analysis_status`: the stored
+ * tier of every package database, how much of it on-demand deepening has
+ * already rewritten, and whether a deepen run is in flight right now.
+ */
+export interface AnalysisStatus {
+  analysisTier: AnalyserTier;
+  /** Files stored in the project's package databases. */
+  totalFiles: number;
+  /** Files still at the index tier. */
+  indexFiles: number;
+  /** Files at the full tier (analysed eagerly or deepened on demand). */
+  deepenedFiles: number;
+  /** Cumulative deepen activity of this open project session. */
+  stats: DeepenStats;
+  /** A deepen run is currently executing. */
+  deepenInProgress: boolean;
+  /** Files planned by the in-flight run; present only while it runs. */
+  activeDeepenFilesTotal?: number;
 }
 
 export class ProjectManager {
@@ -3092,6 +3114,44 @@ export class ProjectManager {
       }
     }
     return "full";
+  }
+
+  /**
+   * Status of the project's stored analysis tier: counts reflect the package
+   * databases as they are now, so files deepened on demand move from
+   * `indexFiles` to `deepenedFiles` without a re-analysis.
+   */
+  async getAnalysisStatus(
+    projectPath: string,
+    subProject?: string,
+  ): Promise<AnalysisStatus> {
+    const project = await this.openProject(projectPath, subProject);
+    const counts = this.analysisTierCounts(project.deepenPackages ?? []);
+    const deepener = project.deepener;
+    const active = deepener?.getActiveRun();
+    const status: AnalysisStatus = {
+      analysisTier: this.projectTier(project),
+      totalFiles: counts.total,
+      indexFiles: counts.index,
+      deepenedFiles: counts.total - counts.index,
+      stats: deepener?.getStats() ?? { filesDeepened: 0, calls: 0 },
+      deepenInProgress: active !== null && active !== undefined,
+    };
+    if (active) status.activeDeepenFilesTotal = active.filesTotal;
+    return status;
+  }
+
+  /**
+   * Stop the project's in-flight deepen run between chunks. The tool call
+   * that triggered the run still answers, with the unattempted files
+   * reported as partial. Returns whether a run was actually stopped.
+   */
+  async cancelAnalysis(
+    projectPath: string,
+    subProject?: string,
+  ): Promise<{ cancelled: boolean }> {
+    const project = await this.openProject(projectPath, subProject);
+    return { cancelled: project.deepener?.cancelActive() ?? false };
   }
 
   /**

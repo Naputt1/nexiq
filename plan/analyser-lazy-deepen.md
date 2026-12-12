@@ -130,6 +130,14 @@ serving missing edges from index rows.
   UI shows an "Index analysis" badge with the deepened counts. The deepener
   also keeps cumulative counters (`getStats()`: files deepened, deepen calls)
   so the default-on decision below has data to consume.
+- **Deepening is chunked, observable, and cancellable.** `ProjectDeepener`
+  works through planned files in chunks of 50, emitting a progress ping per
+  chunk; the MCP layer forwards those as `notifications/progress` when the
+  client supplies `_meta.progressToken` (absent token = no-op, via an
+  AsyncLocalStorage context). `get_analysis_status` reports tier counts,
+  session stats, and in-flight state; `cancel_analysis` stops a run between
+  chunks — the triggering call answers `partial` for the unattempted files,
+  which are counted as failed in the run outcome.
 
 Still **opt-in** (`"analysisTier": "index"` in `nexiq.config.json`); flipping
 the default waits on multi-session coverage data — how many files real
@@ -140,7 +148,7 @@ sessions touch versus the one scripted session's ~2.6%.
 1. Run the OpenChamber scripted session at the index tier and record first-query
    latency and total server work; repeat across sessions for the default-on
    decision.
-2. MCP progress notifications for long deepens, a `get_analysis_status` tool,
-   and chunked deepening so a large closure cannot stall past client timeouts.
-3. Persisted deepen telemetry (the in-memory `getStats()` counters do not
+2. Persisted deepen telemetry (the in-memory `getStats()` counters do not
    survive restarts) and the `fileTrace` coverage probe behind an opt-in flag.
+3. UI: "Deepen all" button with progress in `nexiq-ui` (shared request +
+   pipeline-profile progress channel), and tier/stats in Project Settings.

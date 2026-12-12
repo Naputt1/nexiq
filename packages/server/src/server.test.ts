@@ -542,6 +542,68 @@ describe("BackendServer", () => {
       );
     });
 
+    it("should register get_analysis_status and cancel_analysis tools", async () => {
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{
+          name: string;
+          inputSchema: { required?: string[] };
+        }>;
+      }>;
+      const { tools } = await listToolsHandler();
+      for (const name of ["get_analysis_status", "cancel_analysis"]) {
+        const tool = tools.find((candidate) => candidate.name === name);
+        expect(tool).toBeDefined();
+        expect(tool!.inputSchema.required).toEqual(["projectPath"]);
+      }
+    });
+
+    it("should handle get_analysis_status tool", async () => {
+      vi.mocked(mockProjectManager.getAnalysisStatus).mockResolvedValue({
+        analysisTier: "index",
+        totalFiles: 10,
+        indexFiles: 4,
+        deepenedFiles: 6,
+        stats: { filesDeepened: 6, calls: 2 },
+        deepenInProgress: false,
+      });
+
+      const result = await server.handleCallTool({
+        name: "get_analysis_status",
+        args: { projectPath: "/test" },
+      });
+
+      expect(mockProjectManager.getAnalysisStatus).toHaveBeenCalledWith(
+        "/test",
+        undefined,
+      );
+      const content = (result as unknown as { structuredContent: Record<string, unknown> }).structuredContent;
+      expect(content.analysisTier).toBe("index");
+      expect(content.indexFiles).toBe(4);
+      expect(content.deepenInProgress).toBe(false);
+    });
+
+    it("should handle cancel_analysis tool", async () => {
+      vi.mocked(mockProjectManager.cancelAnalysis).mockResolvedValue({
+        cancelled: true,
+      });
+
+      const result = await server.handleCallTool({
+        name: "cancel_analysis",
+        args: { projectPath: "/test", subProject: "packages/app" },
+      });
+
+      expect(mockProjectManager.cancelAnalysis).toHaveBeenCalledWith(
+        "/test",
+        "packages/app",
+      );
+      const content = (result as unknown as { structuredContent: Record<string, unknown> }).structuredContent;
+      expect(content.cancelled).toBe(true);
+    });
+
     it("should handle get_change_impact tool", async () => {
       const mockResult = {
         seed: {

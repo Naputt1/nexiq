@@ -17,6 +17,7 @@ import {
 import { WebSocketServer, WebSocket } from "ws";
 import { minimatch } from "minimatch";
 import path from "node:path";
+import { runWithDeepenProgress } from "./deepenProgress.js";
 
 export interface GetSymbolInfoArgs {
   projectPath: string;
@@ -237,7 +238,19 @@ export interface MultiReplaceFileContentArgs {
   replacements: { oldString: string; newString: string }[];
 }
 
+export interface GetAnalysisStatusArgs {
+  projectPath: string;
+  subProject?: string;
+}
+
+export interface CancelAnalysisArgs {
+  projectPath: string;
+  subProject?: string;
+}
+
 export interface ToolArgsMap {
+  get_analysis_status: GetAnalysisStatusArgs;
+  cancel_analysis: CancelAnalysisArgs;
   get_symbol_info: GetSymbolInfoArgs;
   get_field_accesses: GetFieldAccessesArgs;
   get_relations: GetRelationsArgs;
@@ -855,6 +868,48 @@ export class BackendServer {
             required: ["projectPath", "filePath", "replacements"],
           },
         },
+        {
+          name: "get_analysis_status",
+          description:
+            "Report the analysis tier state of a project: stored tier (full/index), total/index/full file counts across package databases, cumulative on-demand deepening stats for this session, and whether a deepen run is currently in flight. On index-tier projects, graph tools deepen files on demand and report progress via notifications/progress when the client supplies _meta.progressToken; counts here move from indexFiles to deepenedFiles as that happens.",
+          outputSchema: {
+            type: "object",
+            properties: {
+              analysisTier: { type: "string", enum: ["full", "index"] },
+              totalFiles: { type: "number" },
+              indexFiles: { type: "number" },
+              deepenedFiles: { type: "number" },
+              stats: { type: "object" },
+              deepenInProgress: { type: "boolean" },
+              activeDeepenFilesTotal: { type: "number" },
+            },
+          },
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectPath: { type: "string" },
+              subProject: { type: "string" },
+            },
+            required: ["projectPath"],
+          },
+        },
+        {
+          name: "cancel_analysis",
+          description:
+            "Cancel the project's in-flight on-demand deepening between chunks. The tool call that triggered the deepening still returns, reporting completeness:'partial' for the unattempted files. Returns {cancelled} — false when no deepen run was active.",
+          outputSchema: {
+            type: "object",
+            properties: { cancelled: { type: "boolean" } },
+          },
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectPath: { type: "string" },
+              subProject: { type: "string" },
+            },
+            required: ["projectPath"],
+          },
+        },
       ];
 
       const extensions = this.projectManager.getAllExtensions();
@@ -875,10 +930,33 @@ export class BackendServer {
     this.mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name, arguments: args } = request.params;
       try {
-        const result = await this.handleCallTool({
-          name: name as keyof ToolArgsMap,
-          args: args as unknown as ToolArgsMap[keyof ToolArgsMap],
-        } as ToolCall);
+        const progressToken = request.params._meta?.progressToken;
+        const run = () =>
+          this.handleCallTool({
+            name: name as keyof ToolArgsMap,
+            args: args as unknown as ToolArgsMap[keyof ToolArgsMap],
+          } as ToolCall);
+        const result =
+          progressToken === undefined
+            ? await run()
+            : await runWithDeepenProgress(
+                {
+                  report: (event) => {
+                    void this.mcpServer
+                      .notification({
+                        method: "notifications/progress",
+                        params: {
+                          progressToken,
+                          progress: event.filesDone,
+                          total: event.filesTotal,
+                          message: event.message,
+                        },
+                      })
+                      .catch(() => undefined);
+                  },
+                },
+                run,
+              );
         return result;
       } catch (error: unknown) {
         const errorMessage =
@@ -1303,6 +1381,26 @@ export class BackendServer {
           subProject,
         );
         return this.toStructuredResult(this.stripIds(this.filterFields(result, fields)));
+      }
+
+      case "get_analysis_status": {
+        const { projectPath, subProject } = knownCall.args;
+        const resolvedPath = this.resolveProjectPath(projectPath, subProject);
+        const result = await this.projectManager.getAnalysisStatus(
+          resolvedPath,
+          subProject,
+        );
+        return this.toStructuredResult(result);
+      }
+
+      case "cancel_analysis": {
+        const { projectPath, subProject } = knownCall.args;
+        const resolvedPath = this.resolveProjectPath(projectPath, subProject);
+        const result = await this.projectManager.cancelAnalysis(
+          resolvedPath,
+          subProject,
+        );
+        return this.toStructuredResult(result);
       }
 
       case "get_symbol_location": {
