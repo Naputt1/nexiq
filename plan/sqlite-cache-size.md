@@ -86,3 +86,43 @@ Cold analysis, before (`368f4bf`) vs after (this branch), same CLI env
   package 702.8 -> 569.6 MB. Runtime ~95 s -> ~82-92 s (no regression).
 - This repo (golden caches): 53.8 -> 45.0 MB (−16%). Probe warm-vs-cold
   bloat +65% -> +9.3% (residual: +3 `unresolved:*` ghost edges).
+
+## Id-interning study (2026-12-13)
+
+Question: replace TEXT ids with per-DB integer surrogates + a dictionary
+table (`id_map(n INTEGER PRIMARY KEY, txt TEXT)`, text stored once).
+
+Measurements on the current-code analyser package DB (17 MB class, 150 files):
+
+- Id-attributable bytes ≈ 2.31 MB in table columns + ~2.9 MB duplicated
+  across PK/secondary indexes ≈ 31% of the DB. 18,042 unique ids,
+  0.37 MB as dictionary text. 33.2% of relations have an endpoint that is
+  not an own entity/symbol (cross-package, unresolved, dynamic-import
+  paths) — dictionary must include those too (costed in).
+- **Prototype** (scratch transform of the whole DB to int keys + id_map):
+  16.60 MB -> 11.86 MB (**−28.5%**).
+- Hot-query medians (50 reps): outgoing/incoming edge lookups, per-file
+  usage load, entities-by-scope join, symbols-by-entity all ≤1.10×;
+  int->text reconstruction join (the MCP output path) +10% on a
+  0.002 ms query — noise. Smaller b-trees should help, not hurt, at
+  700 MB scale where the 256 MB page cache is pressured.
+
+Gates from the study plan: ≥20% saving ✓, queries within ~10% ✓.
+Recommendation: **go**, phased — relations first (biggest stack), then
+entities/scopes/symbols/renders/exports. Design constraints:
+
+- Int assignment append-only per DB (in-memory map in the analyser
+  writer; persisted in `id_map`), pruned on existing purge points or
+  the dictionary becomes the new leak.
+- Cross-package identity: ints are per-DB, so merge/staging translate
+  via `(package, int)`; Rust staging's `'{}' || id` text prefixing
+  becomes integer offsetting. External string ids (MCP output,
+  FlatBuffers) reconstructed from the dictionary — golden zero-diff
+  expected if reconstruction is faithful.
+- Caveat: prototype DB has 0 render rows (non-React package); React-heavy
+  packages assumed similar. Extrapolated openchamber: ~976 MB -> ~700 MB
+  alone; combined with #260 dictionary compression, ~580 MB.
+- Still large in absolute terms: the floor with TEXT-id-free storage is
+  occurrence-level rows themselves. Id-interning is the last
+  fidelity-preserving lever of this size; beyond it lies dropping
+  occurrence storage or rehydration payloads (product trades).
