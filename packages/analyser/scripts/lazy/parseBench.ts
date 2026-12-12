@@ -3,6 +3,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import * as parser from "@babel/parser";
+import type { ParserOptions } from "@babel/parser";
 import minimist from "minimist";
 import { parseCode, getFiles } from "../../src/analyzer/utils.ts";
 import { traverseFn } from "../../src/utils/babel.ts";
@@ -98,7 +99,7 @@ function dietedPlugins(file: CorpusFile): string[] {
 function parseDieted(file: CorpusFile): void {
   parser.parse(file.code, {
     sourceType: "module",
-    plugins: dietedPlugins(file),
+    plugins: dietedPlugins(file) as unknown as NonNullable<ParserOptions["plugins"]>,
   });
 }
 
@@ -108,6 +109,7 @@ function makeBenchComponentDB(corpus: CorpusFile[]): ComponentDB {
     packageJson: new PackageJson(root),
     viteAliases: {},
     tsConfigManager: new TsConfigManager(root),
+    sqlite: undefined,
     knownFilePaths: new Set(corpus.map((f) => f.storedPath)),
   });
 }
@@ -364,7 +366,12 @@ async function runStage(
     }
   }
   const ms = performance.now() - started;
-  return { ms: Math.round(ms), errors, files: corpus.length, firstError };
+  return {
+    ms: Math.round(ms),
+    errors,
+    files: corpus.length,
+    ...(firstError !== undefined ? { firstError } : {}),
+  };
 }
 
 interface OxcParserModule {
