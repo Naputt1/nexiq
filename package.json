@@ -24,17 +24,16 @@
   "keywords": [],
   "author": "",
   "license": "ISC",
-  "packageManager": "pnpm@11.7.0+sha512.19cc852c120c7125760f2443ee6be0ca5b40f9f50598de1a09a1f177503e010e57c23c77646e01e761de59bf874fb22a3398c33ab9691fc13eb946b6f0f4d620",
+  "packageManager": "pnpm@12.29.0+sha512.deae9ae2928a517c74b622f46829a861265c024d8a26f0900d551a894f026951b8c3a8bfa09cccda152d354adae29fdea33667f67ad6b19c079450a5239a2871",
   "dependencies": {
     "tslib": "^2.9.1"
   },
   "devDependencies": {
-    "@anthropic-ai/sdk": "^0.137.0",
-    "@changesets/cli": "^2.31.1",
+    "@changesets/cli": "^3.2.0",
     "@google/generative-ai": "^0.24.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "dotenv": "^18.0.10",
-    "openai": "^6.49.0",
+    "openai": "^7.74.0",
     "tiktoken": "^1.0.22",
     "turbo": "^2.11.14",
     "zod": "^4.6.7"
