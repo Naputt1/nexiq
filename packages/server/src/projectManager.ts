@@ -57,6 +57,7 @@ import {
   type MatchTier,
 } from "./entityMatcher.js";
 import { isTestFile } from "./testFile.js";
+import { instrumentDatabase } from "./fileTrace.js";
 import {
   computeChangeImpact,
   resolveChangeImpactSeed,
@@ -682,6 +683,12 @@ export class ProjectManager {
           subProjects,
         );
         result.lastUsedAt = Date.now();
+        if (result.db) {
+          instrumentDatabase(
+            result.db.db,
+            this.tracePrefixForPath(projectPath, effectiveSubProject),
+          );
+        }
         this.projects.set(key, result);
         await this.evictIdleProjects(key);
         return result;
@@ -3010,11 +3017,32 @@ export class ProjectManager {
     if (cached) return cached;
     try {
       const db = new Database(dbPath, { readonly: true });
+      instrumentDatabase(db, this.tracePrefixForPackage(project, dbPath));
       handles.set(dbPath, db);
       return db;
     } catch {
       return null;
     }
+  }
+
+  /** Repo-relative trace prefix for a subproject path ("" at the root). */
+  private tracePrefixForPath(projectPath: string, subPath?: string): string {
+    if (!subPath) return "";
+    const relative = path
+      .relative(projectPath, path.resolve(projectPath, subPath))
+      .replace(/\\/g, "/");
+    if (!relative || relative.startsWith("..")) return "";
+    return `/${relative}`;
+  }
+
+  /** Trace prefix for the workspace package stored at `dbPath`, if known. */
+  private tracePrefixForPackage(project: ProjectInfo, dbPath: string): string {
+    const row = (project.workspacePackageRows ?? []).find(
+      (candidate) => candidate.db_path === dbPath,
+    );
+    return row?.path
+      ? this.tracePrefixForPath(project.projectPath, row.path)
+      : "";
   }
 
   private deepenPackages(
@@ -3061,7 +3089,9 @@ export class ProjectManager {
   private projectDeepener(project: ProjectInfo): ProjectDeepener | undefined {
     if (this.projectTier(project) !== "index") return undefined;
     if (!project.deepener) {
-      project.deepener = new ProjectDeepener(project.deepenPackages ?? []);
+      project.deepener = new ProjectDeepener(project.deepenPackages ?? [], {
+        statsPath: `${project.sqlitePath}.deepen-stats.json`,
+      });
     }
     return project.deepener;
   }

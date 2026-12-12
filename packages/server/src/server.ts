@@ -17,6 +17,7 @@ import {
 import { WebSocketServer, WebSocket } from "ws";
 import { minimatch } from "minimatch";
 import path from "node:path";
+import { withToolTrace } from "./fileTrace.js";
 import { runWithDeepenProgress } from "./deepenProgress.js";
 
 export interface GetSymbolInfoArgs {
@@ -987,7 +988,9 @@ export class BackendServer {
       }
     }
 
-    return await this.handleKnownToolCall(toolCall as KnownToolCall);
+    return await withToolTrace(toolCall.name, () =>
+      this.handleKnownToolCall(toolCall as KnownToolCall),
+    );
   }
 
   private async handleKnownToolCall(knownCall: KnownToolCall) {
