@@ -14,3 +14,9 @@ allowBuilds:
   "bson": true
   "esbuild": true
   '@swc/core': false
+
+minimumReleaseAgeExclude:
+  - '@babel/generator@8.1.7'
+  - '@babel/helper-globals@8.1.7'
+  - '@babel/parser@8.1.7'
+  - '@babel/traverse@8.1.7'
