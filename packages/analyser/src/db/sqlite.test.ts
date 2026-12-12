@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { SqliteDB } from "./sqlite.ts";
+import { decodeBlobPayload } from "@nexiq/shared/db";
 import { File as AnalyserFile } from "./fileDB.ts";
 import {
   assertAnalysisSourceSchema,
@@ -79,6 +80,125 @@ describe("SqliteDB Recovery", () => {
 
   it("should throw error if readonly and file is missing", () => {
     expect(() => new SqliteDB(dbPath, { readonly: true })).toThrow();
+  });
+
+  it("re-writing an edited file leaves no orphan rows (vs cold DB)", async () => {
+    const projectDir = path.join(tmpDir, "orphan-project");
+    fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, "package.json"),
+      JSON.stringify({ name: "orphan-probe", version: "1.0.0" }),
+    );
+    const srcPath = path.join(projectDir, "src", "App.tsx");
+    fs.writeFileSync(
+      srcPath,
+      `
+        import { useState } from "react";
+        export function Alpha() { const [n] = useState(0); return <div>{n}<Beta /><Gamma /></div>; }
+        export function Beta() { return <span>b</span>; }
+        export function Gamma() { return <span>g</span>; }
+      `,
+    );
+    const dbPath = path.join(tmpDir, "orphan.sqlite");
+    await analyzeProject(projectDir, {
+      monorepo: false,
+      sqlitePath: dbPath,
+      fileWorkerThreads: 1,
+    });
+
+    const countRows = (dbFile: string) => {
+      const db = new SqliteDB(dbFile, { readonly: true });
+      try {
+        const counts: Record<string, number> = {};
+        for (const t of ["entities", "scopes", "symbols", "renders", "relations"]) {
+          counts[t] = (
+            db.db.prepare(`SELECT COUNT(*) AS n FROM ${t}`).get() as { n: number }
+          ).n;
+        }
+        return counts;
+      } finally {
+        db.close();
+      }
+    };
+    expect(countRows(dbPath).renders).toBeGreaterThan(0);
+
+    // Delete Gamma, rename Beta, drop a render: every table owned by the
+    // file must shrink back to cold-DB counts, not accumulate orphans.
+    fs.writeFileSync(
+      srcPath,
+      `
+        import { useState } from "react";
+        export function Alpha() { const [n] = useState(0); return <div>{n}<BetaRenamed /></div>; }
+        export function BetaRenamed() { return <span>b</span>; }
+      `,
+    );
+    await analyzeProject(projectDir, {
+      monorepo: false,
+      sqlitePath: dbPath,
+      fileWorkerThreads: 1,
+    });
+    const coldPath = path.join(tmpDir, "orphan-cold.sqlite");
+    await analyzeProject(projectDir, {
+      monorepo: false,
+      sqlitePath: coldPath,
+      fileWorkerThreads: 1,
+    });
+    expect(countRows(dbPath)).toEqual(countRows(coldPath));
+
+    const db = new SqliteDB(dbPath, { readonly: true });
+    try {
+      const row = db.db
+        .prepare("SELECT typeof(data_json) AS t FROM file_blobs LIMIT 1")
+        .get() as { t: string };
+      expect(row.t).toBe("blob");
+      expect(db.db.pragma("auto_vacuum")).toEqual([{ auto_vacuum: 2 }]);
+      const [filePath] = db.getPackageFilePaths();
+      expect(filePath).toBeDefined();
+      expect(db.loadFileResults(filePath!)).toBeDefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("deleteStaleFiles returns freed pages via incremental vacuum", () => {
+    const relations = Array.from({ length: 300 }, (_, i) => ({
+      from_id: `from-${i}`,
+      to_id: `to-${i}`,
+      kind: "usage-read",
+      line: i,
+      column: 0,
+      data_json: null,
+    }));
+    const file = new AnalyserFile();
+    file.load(
+      {
+        path: "/vacuum.ts",
+        fingerPrint: "1:1",
+        hash: "vacuum-hash",
+        package_id: undefined,
+        import: {},
+        export: {},
+        starExports: [],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations,
+      },
+      true,
+    );
+    const db = new SqliteDB(path.join(tmpDir, "vacuum.sqlite"));
+    db.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("run-vacuum", tmpDir, "running", new Date().toISOString());
+    db.saveFileResultsBatch([file], "run-vacuum");
+    expect(db.db.pragma("auto_vacuum", { simple: true })).toBe(2);
+
+    db.deleteStaleFiles(new Set());
+    const freelist = db.db.pragma("freelist_count", { simple: true }) as number;
+    expect(freelist).toBe(0);
+    db.close();
   });
 
   it("saveFileResultsBatch writes the same rows as per-file saveFileResultsForRun", async () => {
@@ -449,8 +569,8 @@ describe("SqliteDB Recovery", () => {
     // The slim blob must not carry relations...
     const blobRow = relDb.db
       .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
-      .get("/rel.ts") as { data_json: string };
-    expect("relations" in JSON.parse(blobRow.data_json)).toBe(false);
+      .get("/rel.ts") as { data_json: string | Buffer };
+    expect("relations" in JSON.parse(decodeBlobPayload(blobRow.data_json))).toBe(false);
 
     // ...and rehydration must rebuild them from the rows verbatim.
     const rehydrated = relDb.loadFileResults("/rel.ts");
@@ -719,11 +839,13 @@ describe("SqliteDB Recovery", () => {
 
     // File blobs omit all five relational/column-backed keys.
     const blob = JSON.parse(
-      (
-        slimDb.db
-          .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
-          .get("/slim.ts") as { data_json: string }
-      ).data_json,
+      decodeBlobPayload(
+        (
+          slimDb.db
+            .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
+            .get("/slim.ts") as { data_json: string | Buffer }
+        ).data_json,
+      ),
     ) as Record<string, unknown>;
     for (const key of [
       "relations",
@@ -848,11 +970,13 @@ describe("SqliteDB Recovery", () => {
     legacyDb.saveFileResultsBatch([complete], "run-legacy");
 
     const blob = JSON.parse(
-      (
-        legacyDb.db
-          .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
-          .get("/legacy.ts") as { data_json: string }
-      ).data_json,
+      decodeBlobPayload(
+        (
+          legacyDb.db
+            .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
+            .get("/legacy.ts") as { data_json: string | Buffer }
+        ).data_json,
+      ),
     ) as Record<string, unknown>;
     expect(blob.import).toEqual(complete.import);
     expect(blob.tsTypes).toEqual({});

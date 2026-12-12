@@ -4,6 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { analyzeProject } from "../lib.ts";
 import { SqliteDB } from "./sqlite.ts";
+import {
+  decodeBlobPayload,
+  encodeBlobPayload,
+} from "@nexiq/shared/db";
 
 const FIXTURE: Record<string, string> = {
   "src/shapes.tsx": [
@@ -135,9 +139,9 @@ describe("sqlite var rows fidelity", () => {
         // Fast path: the var tree and block scopes stay in the blob.
         const blobs = db.db
           .prepare("SELECT data_json FROM file_blobs")
-          .all() as Array<{ data_json: string }>;
+          .all() as Array<{ data_json: string | Buffer }>;
         for (const blob of blobs) {
-          expect(blob.data_json).toContain('"var":');
+          expect(decodeBlobPayload(blob.data_json)).toContain('"var":');
         }
         for (const filePath of persistedPaths) {
           const rehydrated = db.loadFileResults(filePath);
@@ -148,12 +152,22 @@ describe("sqlite var rows fidelity", () => {
         }
 
         // Fallback path: strip exactly what a pre-var-rows blob would omit
-        // and rebuild the same tree from rows.
-        db.db
-          .prepare(
-            "UPDATE file_blobs SET data_json = json_remove(data_json, '$.var', '$.blockScopes')",
-          )
-          .run();
+        // and rebuild the same tree from rows. Blobs are stored compressed,
+        // so strip via decode/edit/encode instead of SQL json_remove.
+        const stripRows = db.db
+          .prepare("SELECT path, data_json FROM file_blobs")
+          .all() as Array<{ path: string; data_json: string | Buffer }>;
+        const stripStmt = db.db.prepare(
+          "UPDATE file_blobs SET data_json = ? WHERE path = ?",
+        );
+        for (const row of stripRows) {
+          const parsed = JSON.parse(
+            decodeBlobPayload(row.data_json),
+          ) as Record<string, unknown>;
+          delete parsed.var;
+          delete parsed.blockScopes;
+          stripStmt.run(encodeBlobPayload(JSON.stringify(parsed)), row.path);
+        }
         for (const filePath of persistedPaths) {
           const rehydrated = db.loadFileResults(filePath);
           expect(rehydrated, filePath).toBeDefined();

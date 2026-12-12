@@ -3999,6 +3999,52 @@ describe("ProjectManager", () => {
       expect(removeCallback).toHaveBeenCalled();
     });
 
+    it("prunes commit caches beyond the newest entries", async () => {
+      mockGit.revparse.mockResolvedValue("abc123");
+      tmpDirSync.mockReturnValue({
+        name: "/tmp/nexiq-commit",
+        removeCallback: vi.fn(),
+      });
+      vi.mocked(fs.existsSync).mockReturnValue(false);
+      const mtimes: Record<string, number> = {
+        "a.sqlite": 500,
+        "b.sqlite": 400,
+        "c.sqlite": 300,
+        "d.sqlite": 200,
+        "e.sqlite": 100,
+      };
+      vi.mocked(fs.readdirSync).mockImplementation((() => [
+        "a.sqlite",
+        "b.sqlite",
+        "c.sqlite",
+        "d.sqlite",
+        "e.sqlite",
+        "notes.txt",
+      ]) as never);
+      vi.mocked(fs.statSync).mockImplementation(
+        ((p: string) => ({
+          mtimeMs: mtimes[path.basename(p)] ?? 0,
+        })) as never,
+      );
+      vi.stubEnv("NEXIQ_COMMIT_CACHE_KEEP", "3");
+      try {
+        await projectManager.gitAnalyzeCommit("/repo", "HEAD");
+      } finally {
+        vi.unstubAllEnvs();
+      }
+
+      const commitsDir = path.join("/repo", ".nexiq", "cache", "commits");
+      const removed = vi
+        .mocked(fs.rmSync)
+        .mock.calls.map(([target]) => String(target));
+      expect(removed).toContain(path.join(commitsDir, "d.sqlite"));
+      expect(removed).toContain(path.join(commitsDir, "d.sqlite-wal"));
+      expect(removed).toContain(path.join(commitsDir, "e.sqlite"));
+      expect(removed).toContain(path.join(commitsDir, "e.sqlite-shm"));
+      expect(removed).not.toContain(path.join(commitsDir, "a.sqlite"));
+      expect(removed).not.toContain(path.join(commitsDir, "c.sqlite"));
+    });
+
     it("scopes a subproject commit analysis to its subdirectory", async () => {
       mockGit.revparse.mockResolvedValue("abc123");
       const removeCallback = vi.fn();

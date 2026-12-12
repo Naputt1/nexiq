@@ -1,4 +1,20 @@
 import type { Database, Statement } from "better-sqlite3";
+import { gzipSync, gunzipSync } from "node:zlib";
+
+/**
+ * Blob payloads (analyser file_blobs/file_blocked_vars, workspace
+ * package_run_artifacts.payload_json) are JSON text stored
+ * gzip-compressed: measured 5.6x/5.1x smaller than raw on a real
+ * package DB. Reads accept plain strings too, so rows written by older
+ * code or inserted by tests keep loading.
+ */
+export function encodeBlobPayload(text: string): Buffer {
+  return gzipSync(text, { level: 6 });
+}
+
+export function decodeBlobPayload(value: string | Buffer): string {
+  return Buffer.isBuffer(value) ? gunzipSync(value).toString("utf8") : value;
+}
 import type {
   AnalysisRunRow,
   FileRunStatusRow,
@@ -20,8 +36,18 @@ import type {
 export class SqliteDB {
   public db: Database;
 
-  constructor(db: Database) {
+  constructor(db: Database, options: { readonly?: boolean } = {}) {
     this.db = db;
+    // Cache DBs: freed pages must return to the file instead of
+    // accumulating as freelist. INCREMENTAL takes effect for DBs created
+    // after this pragma (subclass schema setup runs after super()); the
+    // schema-bump drop/recreate paths re-apply it on the emptied DB, and
+    // vacuumIfNeeded() below reclaims pages on older files. Setting it
+    // on a readonly connection throws, so it is skipped there — the
+    // file's existing mode already governs.
+    if (!options.readonly) {
+      this.db.pragma("auto_vacuum = INCREMENTAL");
+    }
     this.db.pragma("journal_mode = WAL");
     this.db.pragma("busy_timeout = 600000");
     this.db.pragma("foreign_keys = ON");
@@ -134,6 +160,27 @@ export class SqliteDB {
       );
     }
     return this.tableExistsStmt.get(name) !== undefined;
+  }
+
+  /**
+   * Return freelist pages to the OS when they exceed ~10% of the file.
+   * Best-effort: read-only connections and locked DBs skip silently.
+   * No-op on DBs without auto_vacuum (pre-INCREMENTAL files).
+   */
+  public vacuumIfNeeded(): void {
+    try {
+      const pageCount = Number(
+        this.db.pragma("page_count", { simple: true }) ?? 0,
+      );
+      const freelist = Number(
+        this.db.pragma("freelist_count", { simple: true }) ?? 0,
+      );
+      if (pageCount >= 16 && freelist / pageCount > 0.1) {
+        this.db.pragma(`incremental_vacuum(${freelist})`);
+      }
+    } catch {
+      // Vacuum is housekeeping only; never fail an analysis for it.
+    }
   }
 
   public close() {

@@ -1,7 +1,11 @@
 import Database from "better-sqlite3";
 import fs from "node:fs";
 import path from "node:path";
-import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
+import {
+  SqliteDB as BaseSqliteDB,
+  decodeBlobPayload,
+  encodeBlobPayload,
+} from "@nexiq/shared/db";
 
 /**
  * Number of most-recent runs retained in the cache DBs. Run-scoped rows from
@@ -77,7 +81,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
       db = new Database(dbPath, options);
     }
 
-    super(db);
+    super(db, options);
     this.initSchema();
     this.initStatements();
   }
@@ -146,7 +150,9 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
       user_version: number;
     };
     const currentVersion = versionRow.user_version;
-    const targetVersion = 6;
+    // v7: payload_json stored gzip-compressed (BLOB). Workspace DBs are
+    // rebuildable caches like package DBs: drop and re-derive once.
+    const targetVersion = 7;
 
     if (currentVersion < targetVersion) {
       this.db.exec(`
@@ -162,6 +168,10 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
         DROP TABLE IF EXISTS workspace_packages;
         PRAGMA user_version = ${targetVersion};
       `);
+      // All tables dropped: lock in INCREMENTAL auto-vacuum on the empty
+      // file so freed pages return instead of becoming freelist.
+      this.db.pragma("auto_vacuum = INCREMENTAL");
+      this.db.exec("VACUUM;");
     }
 
     this.db.exec(`
@@ -331,6 +341,9 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
       }
     });
     begin();
+    // Pruning freed whole runs of rows; return the pages when bloat is
+    // significant (self-gating, best-effort).
+    this.vacuumIfNeeded();
   }
 
   /**
@@ -382,14 +395,14 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     packageId: string,
   ): { digest: string; deps: string[]; payload: unknown } | undefined {
     const row = this.getArtifactStmt.get(runId, packageId) as
-      | { digest: string; deps_json: string; payload_json: string }
+      | { digest: string; deps_json: string; payload_json: string | Buffer }
       | undefined;
     if (!row) return undefined;
     try {
       return {
         digest: row.digest,
         deps: safeJsonArray(row.deps_json),
-        payload: JSON.parse(row.payload_json) as unknown,
+        payload: JSON.parse(decodeBlobPayload(row.payload_json)) as unknown,
       };
     } catch {
       // Corrupt artifact: treat the package as changed and rebuild it.
@@ -405,7 +418,10 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     deps_json: string;
     payload_json: string;
   }) {
-    this.upsertArtifactStmt.run(data);
+    this.upsertArtifactStmt.run({
+      ...data,
+      payload_json: encodeBlobPayload(data.payload_json),
+    });
   }
 
   public upsertWorkspacePackage(data: {
