@@ -46,6 +46,10 @@ export class SqliteDB {
     // on a readonly connection throws, so it is skipped there — the
     // file's existing mode already governs.
     if (!options.readonly) {
+      // 16KiB pages measured 5.1% smaller than the 4KiB default on a
+      // 17MB package DB (fewer internal b-tree pages for large rows);
+      // applies at creation and at the next VACUUM/recreate.
+      this.db.pragma("page_size = 16384");
       this.db.pragma("auto_vacuum = INCREMENTAL");
     }
     this.db.pragma("journal_mode = WAL");
@@ -180,6 +184,18 @@ export class SqliteDB {
       }
     } catch {
       // Vacuum is housekeeping only; never fail an analysis for it.
+    }
+  }
+
+  /**
+   * Checkpoint and truncate the WAL so a long-lived server connection
+   * cannot leave an ever-growing -wal file next to the DB. Best-effort.
+   */
+  public checkpointWal(): void {
+    try {
+      this.db.pragma("wal_checkpoint(TRUNCATE)");
+    } catch {
+      // Read-only or locked DB: checkpointing is housekeeping only.
     }
   }
 

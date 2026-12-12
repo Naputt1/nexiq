@@ -344,6 +344,7 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
     // Pruning freed whole runs of rows; return the pages when bloat is
     // significant (self-gating, best-effort).
     this.vacuumIfNeeded();
+    this.checkpointWal();
   }
 
   /**
@@ -354,6 +355,34 @@ export class WorkspaceSqliteDB extends BaseSqliteDB {
    */
   public transaction<T>(fn: () => T): T {
     return this.db.transaction(fn)();
+  }
+
+  /**
+   * Delete package DB files sitting in the registered packages'
+   * directory that no `workspace_packages` row points at: renamed or
+   * removed packages otherwise leave whole orphaned DBs behind forever.
+   * Best-effort housekeeping only.
+   */
+  public pruneStalePackageDbs(): void {
+    try {
+      const rows = this.db
+        .prepare("SELECT db_path FROM workspace_packages")
+        .all() as { db_path: string }[];
+      const keep = new Set(rows.map((r) => path.resolve(r.db_path)));
+      const dirs = new Set([...keep].map((p) => path.dirname(p)));
+      for (const dir of dirs) {
+        for (const name of fs.readdirSync(dir)) {
+          if (!name.endsWith(".sqlite")) continue;
+          const full = path.join(dir, name);
+          if (keep.has(path.resolve(full))) continue;
+          for (const candidate of [full, `${full}-wal`, `${full}-shm`]) {
+            fs.rmSync(candidate, { force: true });
+          }
+        }
+      }
+    } catch {
+      // Housekeeping only: never fail an analysis for it.
+    }
   }
 
   public finishWorkspaceRun(id: string, status: string) {

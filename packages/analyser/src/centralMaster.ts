@@ -3000,6 +3000,8 @@ export class CentralMaster {
             ? "completed_with_errors"
             : "completed",
         );
+        // Sweep package DB files no longer in the workspace registry.
+        workspaceDb?.pruneStalePackageDbs();
       });
       this.onPhase?.(
         "crossPackageResolve",

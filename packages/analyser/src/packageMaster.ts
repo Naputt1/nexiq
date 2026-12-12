@@ -1191,6 +1191,7 @@ export class PackageMaster {
       // Return pages freed by this run's row replacements to the OS
       // when freelist bloat is significant (self-gating, best-effort).
       this.sqlite.vacuumIfNeeded();
+      this.sqlite.checkpointWal();
     }
 
     // Output mode. "memory" builds the full graph (pre-graphOutput contract).

@@ -864,7 +864,8 @@ export class SqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_symbols_scope ON symbols (scope_id);
       CREATE INDEX IF NOT EXISTS idx_symbols_entity ON symbols (entity_id);
       CREATE INDEX IF NOT EXISTS idx_renders_parent ON renders (parent_entity_id);
-      CREATE INDEX IF NOT EXISTS idx_renders_hierarchy ON renders (parent_render_id);
+      -- No idx_renders_hierarchy: no SQL query filters by parent_render_id
+      -- (render trees are assembled in JS from per-file loads). Dropped v20.
       CREATE INDEX IF NOT EXISTS idx_renders_file ON renders (file_id);
       CREATE INDEX IF NOT EXISTS idx_exports_scope ON exports (scope_id);
       -- No idx_relations_from: the PRIMARY KEY autoindex on
@@ -876,7 +877,8 @@ export class SqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_package_dependencies_package ON package_dependencies (package_id);
       CREATE INDEX IF NOT EXISTS idx_analysis_runs_package ON analysis_runs (package_id);
       CREATE INDEX IF NOT EXISTS idx_file_run_status_run ON file_run_status (run_id);
-      CREATE INDEX IF NOT EXISTS idx_file_run_status_file ON file_run_status (file_path);
+      -- No idx_file_run_status_file: nothing selects run status by file_path
+      -- (pruning is by run_id above). Dropped v20.
       CREATE INDEX IF NOT EXISTS idx_file_analysis_errors_run ON file_analysis_errors (run_id);
       CREATE INDEX IF NOT EXISTS idx_resolve_errors_run ON resolve_errors (run_id);
     `);
@@ -1647,6 +1649,7 @@ export class SqliteDB extends BaseSqliteDB {
     this.varRowsByFile = undefined;
     this.invalidateVarBackfill(filePath);
     this.vacuumIfNeeded();
+    this.checkpointWal();
   }
 
   /**
@@ -1675,6 +1678,7 @@ export class SqliteDB extends BaseSqliteDB {
       }
       this.varRowsByFile = undefined;
       this.vacuumIfNeeded();
+      this.checkpointWal();
     }
   }
 
