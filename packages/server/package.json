@@ -31,8 +31,8 @@
     "@nexiq/tanstack-extension": "workspace:*",
     "@parcel/watcher": "^2.6.0",
     "better-sqlite3": "^12.11.1",
-    "js-yaml": "^4.3.3",
-    "minimatch": "^10.2.6",
+    "js-yaml": "^5.6.0",
+    "minimatch": "^11.0.12",
     "simple-git": "^3.36.0",
     "tmp": "^0.2.7",
     "ws": "^8.23.2"
@@ -40,7 +40,6 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/better-sqlite3": "^7.6.13",
-    "@types/js-yaml": "^4.0.9",
     "@types/node": "^25.9.13",
     "@types/tmp": "^0.2.6",
     "@types/ws": "^8.18.2",
