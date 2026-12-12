@@ -4,6 +4,14 @@ import {
   disposeDeepenResident,
   type DeepenReuse,
 } from "@nexiq/analyser";
+import { deepenSignalAborted, reportDeepenProgress } from "./deepenProgress.js";
+
+/**
+ * Files deepened per `deepenFiles` call. Chunking bounds how long a single
+ * call can run without a progress ping or a chance to honour a cancel
+ * request, at the cost of a handful of extra resident traversals.
+ */
+export const DEEPEN_CHUNK_SIZE = 50;
 
 /**
  * One analysed package: the directory the analysis used as its srcDir (paths
@@ -23,6 +31,12 @@ export interface DeepenOutcome {
   filesFailed: number;
   /** Packages that actually ran a deepen pass. */
   packages: number;
+  /**
+   * True when the run stopped early (caller signal or `cancelActive`)
+   * instead of attempting every planned file. Unattempted files are counted
+   * in `filesFailed` so existing partial reasons stay accurate.
+   */
+  aborted?: boolean;
 }
 
 /**
@@ -72,6 +86,16 @@ export class ProjectDeepener {
   private disposed = false;
   private statsFilesDeepened = 0;
   private statsCalls = 0;
+  /**
+   * The run currently inside `runGroups`, if any. Calls are serialised on
+   * `chain`, so at most one run is active; `cancelActive` aborts it between
+   * chunks.
+   */
+  private activeRun: {
+    controller: AbortController;
+    startedAt: number;
+    filesTotal: number;
+  } | null = null;
 
   constructor(packages: readonly DeepenPackage[]) {
     this.packages = packages;
@@ -128,6 +152,27 @@ export class ProjectDeepener {
       () => undefined,
     );
     return run;
+  }
+
+  /** The deepen run in flight right now, for `get_analysis_status`. */
+  getActiveRun(): { startedAt: number; filesTotal: number } | null {
+    if (!this.activeRun) return null;
+    return {
+      startedAt: this.activeRun.startedAt,
+      filesTotal: this.activeRun.filesTotal,
+    };
+  }
+
+  /**
+   * Ask the in-flight run to stop between chunks. Files already deepened
+   * stay deepened; the rest are reported through the run's outcome so the
+   * tool that triggered it answers partial instead of hanging. Returns
+   * false when nothing is running.
+   */
+  cancelActive(): boolean {
+    if (!this.activeRun) return false;
+    this.activeRun.controller.abort();
+    return true;
   }
 
   /** Cumulative deepen activity, for status surfaces and the tier decision. */
@@ -281,24 +326,55 @@ export class ProjectDeepener {
     byPackage: Map<DeepenPackage, string[]>,
     outcome: DeepenOutcome,
   ): Promise<void> {
-    for (const [target, files] of byPackage) {
-      const result = await deepenFiles({
-        srcDir: target.srcDir,
-        packageDbPath: target.packageDbPath,
-        filePaths: files,
-        context: "imports",
-        reuse: this.residentFor(target),
-      });
-      outcome.packages += 1;
-      outcome.filesDeepened += result.filesDeepened;
-      outcome.filesFailed += result.filesFailed;
-      for (const file of files) {
-        this.deepened.add(this.deepenedKey(target, file));
+    let filesTotal = 0;
+    for (const files of byPackage.values()) filesTotal += files.length;
+    if (filesTotal === 0) return;
+
+    const controller = new AbortController();
+    this.activeRun = { controller, startedAt: Date.now(), filesTotal };
+    let filesDone = 0;
+    let stopped = false;
+    try {
+      for (const [target, files] of byPackage) {
+        if (stopped) break;
+        for (let i = 0; i < files.length; i += DEEPEN_CHUNK_SIZE) {
+          if (controller.signal.aborted || deepenSignalAborted()) {
+            stopped = true;
+            outcome.aborted = true;
+            // Everything not yet attempted counts as failed, so callers
+            // report a partial answer rather than silently trusting the
+            // still-index rows of the remaining files.
+            outcome.filesFailed += filesTotal - filesDone;
+            break;
+          }
+          const chunk = files.slice(i, i + DEEPEN_CHUNK_SIZE);
+          const result = await deepenFiles({
+            srcDir: target.srcDir,
+            packageDbPath: target.packageDbPath,
+            filePaths: chunk,
+            context: "imports",
+            reuse: this.residentFor(target),
+          });
+          if (i === 0) outcome.packages += 1;
+          outcome.filesDeepened += result.filesDeepened;
+          outcome.filesFailed += result.filesFailed;
+          for (const file of chunk) {
+            this.deepened.add(this.deepenedKey(target, file));
+          }
+          filesDone += chunk.length;
+          reportDeepenProgress({
+            filesDone,
+            filesTotal,
+            message: `Deepening index-tier files (${filesDone}/${filesTotal})`,
+          });
+        }
       }
-    }
-    if (outcome.packages > 0) {
-      this.statsCalls += 1;
-      this.statsFilesDeepened += outcome.filesDeepened;
+      if (outcome.packages > 0) {
+        this.statsCalls += 1;
+        this.statsFilesDeepened += outcome.filesDeepened;
+      }
+    } finally {
+      this.activeRun = null;
     }
   }
 

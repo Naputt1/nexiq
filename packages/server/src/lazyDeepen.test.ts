@@ -5,7 +5,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { analyzeProject } from "@nexiq/analyser";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
-import { ProjectDeepener } from "./deepen.js";
+import { ProjectDeepener, DEEPEN_CHUNK_SIZE } from "./deepen.js";
+import {
+  getDeepenProgressContext,
+  reportDeepenProgress,
+  runWithDeepenProgress,
+  type DeepenProgressEvent,
+} from "./deepenProgress.js";
 import {
   buildImportIndex,
   fileRefKey,
@@ -910,4 +916,165 @@ describe("ProjectManager lazy tier in a monorepo", () => {
     },
     180_000,
   );
+});
+
+describe("deepen progress, cancel and analysis status", () => {
+  let tmpRoot: string;
+  let deepener: ProjectDeepener | undefined;
+  let manager: ProjectManager | undefined;
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-lazy-progress-"));
+  });
+
+  afterEach(async () => {
+    deepener?.dispose();
+    deepener = undefined;
+    await manager?.closeAll();
+    manager = undefined;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  function createManyFilesProject(root: string, count: number): void {
+    fs.mkdirSync(path.join(root, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "package.json"),
+      JSON.stringify(
+        {
+          name: "lazy-many-app",
+          version: "1.0.0",
+          dependencies: { react: "^18.0.0" },
+        },
+        null,
+        2,
+      ),
+    );
+    for (let i = 0; i < count; i++) {
+      fs.writeFileSync(
+        path.join(root, "src", `C${i}.tsx`),
+        `export function C${i}() {\n  return null;\n}\n`,
+      );
+    }
+  }
+
+  async function indexProject(
+    root: string,
+    count: number,
+  ): Promise<ProjectDeepener> {
+    createManyFilesProject(root, count);
+    const dbPath = projectDbPath(root);
+    await analyzeProject(root, {
+      persist: true,
+      sqlitePath: dbPath,
+      fileWorkerThreads: 1,
+      tier: "index",
+    });
+    deepener = new ProjectDeepener([{ srcDir: root, packageDbPath: dbPath }]);
+    return deepener;
+  }
+
+  it("reports progress per chunk during a deepen run", async () => {
+    const root = path.join(tmpRoot, "app");
+    const total = DEEPEN_CHUNK_SIZE + 5;
+    const d = await indexProject(root, total);
+
+    const events: DeepenProgressEvent[] = [];
+    const outcome = await runWithDeepenProgress(
+      { report: (event) => events.push(event) },
+      () => d.ensureAllDeepened(),
+    );
+
+    expect(outcome.filesDeepened).toBe(total);
+    expect(events.length).toBeGreaterThanOrEqual(2);
+    expect(events[events.length - 1]).toMatchObject({
+      filesDone: total,
+      filesTotal: total,
+    });
+    expect(tierSummary(projectDbPath(root)).full).toBe(total);
+  }, 180_000);
+
+  it("is a no-op outside a progress context", () => {
+    expect(getDeepenProgressContext()).toBeUndefined();
+    expect(() => reportDeepenProgress({ filesDone: 1, filesTotal: 2, message: "x" })).not.toThrow();
+  });
+
+  it("stops before the first chunk when the caller signal is aborted", async () => {
+    const root = path.join(tmpRoot, "app");
+    const total = DEEPEN_CHUNK_SIZE + 5;
+    const d = await indexProject(root, total);
+
+    const controller = new AbortController();
+    controller.abort();
+    const events: DeepenProgressEvent[] = [];
+    const outcome = await runWithDeepenProgress(
+      { report: (event) => events.push(event), signal: controller.signal },
+      () => d.ensureAllDeepened(),
+    );
+
+    expect(outcome.aborted).toBe(true);
+    expect(outcome.filesDeepened).toBe(0);
+    expect(outcome.filesFailed).toBe(total);
+    expect(events).toHaveLength(0);
+    expect(tierSummary(projectDbPath(root)).index).toBe(total);
+  }, 180_000);
+
+  it("cancels an in-flight run between chunks via cancelActive", async () => {
+    const root = path.join(tmpRoot, "app");
+    const total = DEEPEN_CHUNK_SIZE * 2 + 20;
+    const d = await indexProject(root, total);
+
+    // Cancel from inside the first progress ping: the run is deterministically
+    // between chunks, so the remaining files must be reported, not attempted.
+    let cancelResult: boolean | undefined;
+    let activeTotal: number | undefined;
+    const outcome = await runWithDeepenProgress(
+      {
+        report: () => {
+          if (cancelResult === undefined) {
+            activeTotal = d.getActiveRun()?.filesTotal;
+            cancelResult = d.cancelActive();
+          }
+        },
+      },
+      () => d.ensureAllDeepened(),
+    );
+
+    expect(cancelResult).toBe(true);
+    expect(activeTotal).toBe(total);
+    expect(outcome.aborted).toBe(true);
+    expect(outcome.filesDeepened).toBe(DEEPEN_CHUNK_SIZE);
+    expect(outcome.filesFailed).toBe(total - DEEPEN_CHUNK_SIZE);
+    expect(d.getActiveRun()).toBeNull();
+    expect(d.cancelActive()).toBe(false);
+  }, 180_000);
+
+  it("exposes tier counts and stats through getAnalysisStatus", async () => {
+    const root = path.join(tmpRoot, "app");
+    createProject(root);
+    fs.writeFileSync(
+      path.join(root, "nexiq.config.json"),
+      JSON.stringify({ analysisTier: "index" }),
+    );
+    manager = new ProjectManager();
+    await manager.openProject(root);
+
+    const before = await manager.getAnalysisStatus(root);
+    expect(before.analysisTier).toBe("index");
+    expect(before.totalFiles).toBe(2);
+    expect(before.indexFiles).toBe(2);
+    expect(before.deepenedFiles).toBe(0);
+    expect(before.deepenInProgress).toBe(false);
+    expect(before.stats).toEqual({ filesDeepened: 0, calls: 0 });
+    expect(await manager.cancelAnalysis(root)).toEqual({ cancelled: false });
+
+    await manager.findSymbol(root, "Button", undefined, true, true, true);
+
+    const after = await manager.getAnalysisStatus(root);
+    expect(after.indexFiles).toBe(0);
+    expect(after.deepenedFiles).toBe(2);
+    expect(after.stats.calls).toBeGreaterThanOrEqual(1);
+    expect(after.stats.filesDeepened).toBeGreaterThanOrEqual(2);
+  });
 });
