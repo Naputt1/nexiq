@@ -167,3 +167,48 @@ sessions touch versus the one scripted session's ~2.6%.
    are the instruments to collect the missing data; revisit flipping the
    default (index tier above a file-count threshold, config override
    unchanged) once several real sessions confirm p95 touched < 20%.
+
+## Fast-path bake-off (2026-12-12)
+
+Can the index tier skip @babel/traverse (or replace Babel)? Measured with
+`packages/analyser/scripts/lazy/parseBench.ts` on the OpenChamber corpus
+(8,598 files; `benchmarks/projects/large` is absent from this checkout, so
+the corpus the earlier gate numbers came from was used directly). Two full
+runs; stage ms below are run 2 (run 1 in parens where load variance matters):
+
+| stage | ms |
+| --- | --- |
+| parse only (current options) | 1,984 |
+| parse, per-extension plugin diet | 4,253 (2,433) — slower, rejected |
+| parse + empty traverse | 13,696 (9,904) |
+| parse + index traverse (today) | 19,531 (16,227) |
+| parse + index traverse, `noScope` | 6,852 but 8,284/8,598 files crash on `path.scope` — rejected |
+| parse + manual walk, no handlers | 3,146 |
+| parse + manual walk, real index handlers (shim path) | 8,911 — **54% below traverse** |
+| oxc-parser `parseSync` only | 4,457, 0 errors — slower than Babel parse, rejected |
+
+Findings:
+
+- Traverse machinery, not parsing, is the floor: handler work is ~5.8 s in
+  both the traverse and manual-walk variants; the manual walk removes
+  ~10.6 s of NodePath/scope-crawl overhead. Estimated end-to-end index cold
+  saving ~30% (28.1 s → ~19–20 s), clearing the ≥30% adoption bar on speed.
+- The manual-walk prototype dispatched the real index handlers through a
+  minimal path shim (`node`, `parentPath` chains with `isXxx` checks,
+  `scope.block` from the ancestor stack, `scope.getBinding` over a
+  pre-collected declaration map, `get(key)` chaining) with zero handler
+  crashes and the same 276 parse-error files as production options.
+- `noScope` traverse is fast but every function-declaration file crashes on
+  `parentPath.scope.block` — usable only with handler changes, at which
+  point the walker is already faster and simpler.
+- Oxc rejected (parse slower than Babel here, 0 errors notwithstanding);
+  tree-sitter not measured (needs a .wasm grammar build; known slower in
+  Node) — moot given the walker result.
+
+Not yet proven: output equivalence. The shim's `getBinding` pre-pass has no
+shadowing/nesting semantics and `isReferencedIdentifier` is stubbed, so the
+next step is implementing the walker in the analyser behind the index tier
+and gating on (a) index dump identical to the traverse index dump and
+(b) deepen-from-walked-index identical to the full dump (both zero-diff via
+`scripts/lazy/gate.ts`), plus an end-to-end bench rerun. Full tier keeps
+@babel/traverse unchanged.
