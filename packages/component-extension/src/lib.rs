@@ -86,11 +86,40 @@ fn insert_lazy_skeleton(
     let source_has_workspace = conn
         .prepare("SELECT 1 FROM source.workspace_packages")
         .is_ok();
+    let mut workspace_alias = if source_has_workspace {
+        Some("source".to_string())
+    } else {
+        None
+    };
 
-    if source_has_workspace {
+    if workspace_alias.is_none() {
+        let manifest_path = Path::new(&context.project_root)
+            .join(".nexiq")
+            .join("workspace.sqlite");
+        if manifest_path.exists()
+            && conn
+                .execute(
+                    "ATTACH DATABASE ?1 AS workspace_manifest",
+                    params![manifest_path.to_string_lossy().to_string()],
+                )
+                .is_ok()
+            && conn
+                .prepare("SELECT 1 FROM workspace_manifest.workspace_packages")
+                .is_ok()
+        {
+            workspace_alias = Some("workspace_manifest".to_string());
+        }
+    }
+
+    if let Some(alias) = workspace_alias {
         let mut stmt = conn
-            .prepare("SELECT package_id, path, db_path FROM source.workspace_packages")
-            .map_err(|e| Error::from_reason(format!("Failed to query workspace packages: {}", e)))?;
+            .prepare(&format!(
+                "SELECT package_id, path, db_path FROM {}.workspace_packages",
+                alias
+            ))
+            .map_err(|e| {
+                Error::from_reason(format!("Failed to query workspace packages: {}", e))
+            })?;
         let rows: Vec<(String, String, String)> = stmt
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
             .map_err(|e| Error::from_reason(format!("Failed to read workspace packages: {}", e)))?
@@ -113,7 +142,9 @@ fn insert_lazy_skeleton(
                         Option::<String>::None,
                         Option::<String>::None
                     ])
-                    .map_err(|e| Error::from_reason(format!("Failed to insert package combo: {}", e)))?;
+                    .map_err(|e| {
+                        Error::from_reason(format!("Failed to insert package combo: {}", e))
+                    })?;
             }
             return Ok(());
         }
@@ -172,11 +203,17 @@ fn insert_lazy_skeleton(
     Ok(())
 }
 
-fn create_scope_views(
-    conn: &Connection,
-    expanded_ids: &HashSet<String>,
-) -> Result<()> {
-    let scope_ids: Vec<&String> = expanded_ids
+fn create_scope_views(conn: &Connection, expanded_ids: &HashSet<String>) -> Result<()> {
+    let mut normalized_ids = expanded_ids.clone();
+    for id in expanded_ids {
+        if let Some((_, scope_id)) = id
+            .strip_prefix("workspace:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            normalized_ids.insert(scope_id.to_string());
+        }
+    }
+    let scope_ids: Vec<&String> = normalized_ids
         .iter()
         .filter(|id| !id.starts_with("package:") && !id.starts_with("entrypoint:"))
         .collect();
@@ -253,7 +290,9 @@ fn external_scope_map(conn: &Connection) -> Result<HashMap<String, String>> {
         )
         .map_err(|e| Error::from_reason(format!("Failed to prepare external scopes: {}", e)))?;
     let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .map_err(|e| Error::from_reason(format!("Failed to read external scopes: {}", e)))?;
     for row in rows.flatten() {
         map.insert(row.0, row.1);
@@ -297,17 +336,16 @@ fn try_lazy_skeleton(
 pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // 1. Open a temporary file-based connection so ATTACH DATABASE works
     //    (SQLITE_OPEN_MEMORY prevents ATTACH, and we use sqlite3_serialize at the end).
-    let tmp_path = format!(
-        "/tmp/nexiq-component-{}.sqlite",
-        std::process::id()
-    );
+    let tmp_path = format!("/tmp/nexiq-component-{}.sqlite", std::process::id());
     let conn = Connection::open_with_flags(
         &tmp_path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )
     .map_err(|e| Error::from_reason(format!("Failed to open temp SQLite: {}", e)))?;
-    conn.execute_batch("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;")
-        .ok();
+    conn.execute_batch(
+        "PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY; PRAGMA temp_store = MEMORY;",
+    )
+    .ok();
 
     if let Some(ref sqlite_buffer) = context.sqlite_buffer {
         // Fast path: deserialize the shared DB buffer from the JS orchestrator.
@@ -369,9 +407,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 .collect();
             create_scope_views(&conn, &expanded)?;
         } else {
-            rust_core::create_source_views(&conn, "source").map_err(|e| {
-                Error::from_reason(format!("Failed to create source views: {}", e))
-            })?;
+            rust_core::create_source_views(&conn, "source")
+                .map_err(|e| Error::from_reason(format!("Failed to create source views: {}", e)))?;
         }
     } else {
         let cache_db_path = context.cache_db_path.clone().ok_or_else(|| {
@@ -417,7 +454,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 .filter_map(|r| r.ok())
                 .collect();
 
-            for (i, (pkg_id, pkg_path, db_path, name, version)) in workspace_packages.iter().enumerate()
+            for (i, (pkg_id, pkg_path, db_path, name, version)) in
+                workspace_packages.iter().enumerate()
             {
                 let offset = (i + 1) * 1000000;
                 let prefix = format!("workspace:{}:", pkg_id);
@@ -590,11 +628,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
 
     let scope_redirect: HashMap<String, String> = scopes
         .iter()
-        .filter_map(|s| {
-            s.entity_id
-                .as_ref()
-                .map(|eid| (eid.clone(), s.id.clone()))
-        })
+        .filter_map(|s| s.entity_id.as_ref().map(|eid| (eid.clone(), s.id.clone())))
         .collect();
 
     let relations: Vec<RelationRow> = conn
@@ -709,8 +743,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     // truth; these maps only replace repeated linear `.iter().find()` scans.
     let entity_by_id: HashMap<&str, &EntityRow> =
         entities.iter().map(|e| (e.id.as_str(), e)).collect();
-    let scope_by_id: HashMap<&str, &ScopeRow> =
-        scopes.iter().map(|s| (s.id.as_str(), s)).collect();
+    let scope_by_id: HashMap<&str, &ScopeRow> = scopes.iter().map(|s| (s.id.as_str(), s)).collect();
     let scope_by_entity: HashMap<&str, &ScopeRow> =
         scopes.iter().fold(HashMap::new(), |mut map, scope| {
             if let Some(entity_id) = scope.entity_id.as_deref() {
@@ -769,6 +802,12 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
         .into_iter()
         .collect();
     for id in expanded_ids.clone() {
+        if let Some((_, scope_id)) = id
+            .strip_prefix("workspace:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            expanded_ids.insert(scope_id.to_string());
+        }
         if let Some(top) = scope_top_level.get(&id) {
             expanded_ids.insert(top.clone());
         }
@@ -800,9 +839,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                                     .and_then(|scope| file_info_map.get(&scope.file_id))
                                 {
                                     if let Some(pkg_path) = &file_info.project_path {
-                                        let pkg_rel = pkg_path
-                                            .trim_start_matches('/')
-                                            .trim_end_matches('/');
+                                        let pkg_rel =
+                                            pkg_path.trim_start_matches('/').trim_end_matches('/');
                                         if !pkg_rel.is_empty() {
                                             let resolved_path = format!(
                                                 "/{}/{}",
@@ -922,15 +960,15 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     let mut var_parent_map: HashMap<String, Option<String>> = HashMap::new();
 
     let add_edge_local = |source: &str,
-                              target: &str,
-                              kind: &str,
-                              _name: &str,
-                              data: Option<&str>,
-                              redirection_map: &HashMap<String, String>,
-                              scope_redirect: &HashMap<String, String>,
-                              added_combos: &HashSet<String>,
-                              var_parent_map: &HashMap<String, Option<String>>,
-                              edge_map: &mut HashMap<
+                          target: &str,
+                          kind: &str,
+                          _name: &str,
+                          data: Option<&str>,
+                          redirection_map: &HashMap<String, String>,
+                          scope_redirect: &HashMap<String, String>,
+                          added_combos: &HashSet<String>,
+                          var_parent_map: &HashMap<String, Option<String>>,
+                          edge_map: &mut HashMap<
         String,
         (String, String, String, i32, Vec<serde_json::Value>),
     >| {
@@ -949,11 +987,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             .unwrap_or_else(|| target.to_string());
         let t = scope_redirect.get(&t0).unwrap_or(&t0).clone();
 
-        let (s, t) = if s == t {
-            (s0, t0)
-        } else {
-            (s, t)
-        };
+        let (s, t) = if s == t { (s0, t0) } else { (s, t) };
 
         // Skip edge if the source is already a child of the target combo.
         // Only skip for non-combo sources (e.g., variables) — render combos
@@ -1014,12 +1048,11 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
     for (file_id, file_info) in &file_info_map {
         if let Some(ep) = &file_info.entry_point {
             let ep_id = format!("entrypoint:{}", file_info.path.replace('/', "_"));
-            let root_component =
-                if let Ok(ep_val) = serde_json::from_str::<serde_json::Value>(ep) {
-                    ep_val["component"].as_str().map(|s| s.to_string())
-                } else {
-                    None
-                };
+            let root_component = if let Ok(ep_val) = serde_json::from_str::<serde_json::Value>(ep) {
+                ep_val["component"].as_str().map(|s| s.to_string())
+            } else {
+                None
+            };
 
             // Entry point combo
             ins_combo
@@ -1481,9 +1514,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             // e.g. for JSX inside createRoot(...).render(...))
             let entry_override = entry_combo_by_file
                 .get(&render.file_id)
-                .filter(|(_, comp)| {
-                    comp.as_deref() == Some(render.tag.as_str())
-                })
+                .filter(|(_, comp)| comp.as_deref() == Some(render.tag.as_str()))
                 .map(|(ep_id, _)| ep_id.clone());
 
             if let Some(ep_id) = entry_override {
@@ -1538,7 +1569,13 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
             let e_id = format!("{}-{}-render", scope_id, &render.id);
             edge_map.insert(
                 e_id,
-                (scope_id.clone(), render.id.clone(), "render".to_string(), 1, Vec::new()),
+                (
+                    scope_id.clone(),
+                    render.id.clone(),
+                    "render".to_string(),
+                    1,
+                    Vec::new(),
+                ),
             );
         }
     }
@@ -1730,7 +1767,13 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                     let new_id = format!("{}-{}-{}", scope_combo, &source, &kind);
                     edge_map.insert(
                         new_id,
-                        (scope_combo.clone(), source.clone(), kind.clone(), count, usages),
+                        (
+                            scope_combo.clone(),
+                            source.clone(),
+                            kind.clone(),
+                            count,
+                            usages,
+                        ),
                     );
                 }
             } else {
@@ -1779,10 +1822,8 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
 
         let mut exact: HashMap<String, (String, String, String, i32, Vec<serde_json::Value>)> =
             HashMap::new();
-        let mut aggregated: HashMap<
-            (String, String, String),
-            (i32, Vec<serde_json::Value>),
-        > = HashMap::new();
+        let mut aggregated: HashMap<(String, String, String), (i32, Vec<serde_json::Value>)> =
+            HashMap::new();
         for (id, (source, target, kind, count, usages)) in edge_map.drain() {
             let Some(visible_source) = visible_endpoint(&source) else {
                 continue;
@@ -1794,10 +1835,7 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 continue;
             }
             if visible_source == source && visible_target == target {
-                exact.insert(
-                    id,
-                    (visible_source, visible_target, kind, count, usages),
-                );
+                exact.insert(id, (visible_source, visible_target, kind, count, usages));
             } else {
                 let entry = aggregated
                     .entry((visible_source, visible_target, kind))
