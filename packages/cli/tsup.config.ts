@@ -23,7 +23,6 @@ const require = __createRequire(import.meta.url);
     "react",
     "react-dom",
     "react-reconciler",
-    "meow",
     "signal-exit",
   ],
   // Exclude node built-ins and problematic native/peer deps
