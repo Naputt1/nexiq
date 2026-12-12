@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import yaml from "js-yaml";
+import { load } from "js-yaml";
 
 export interface WorkspacePackageInfo {
   name: string;
@@ -26,7 +26,9 @@ export function getWorkspacePatterns(rootDir: string): string[] {
 
   if (fs.existsSync(pnpmWorkspace)) {
     try {
-      const doc = yaml.load(fs.readFileSync(pnpmWorkspace, "utf-8")) as
+      const text = fs.readFileSync(pnpmWorkspace, "utf-8");
+      // js-yaml v5 load() throws on empty input instead of returning undefined.
+      const doc = (text.trim() ? load(text) : undefined) as
         | PnpmWorkspace
         | undefined;
       if (doc?.packages && Array.isArray(doc.packages)) {
