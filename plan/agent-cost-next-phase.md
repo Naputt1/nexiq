@@ -6,9 +6,11 @@ steering does NOT explain the gap; a 10-call budget halves the API deficit
 Phase 13 (VERDICT): the harness never loaded the skill file, so the budget
 rule was absent from agent context; mirrored into steering prompts
 (`4fc38c3`) — evergreen API deficit −101% → −61% (steer=both) at better F1,
-grep control unchanged. Still STOP. Remaining: Phase B (lazy presets vs
-4,504 tok/turn schema tax), result-size diet, Phase D ≥3-trial run;
-watch silent-miss 0.10 → 0.20 under the budget rule.
+grep control unchanged. Still STOP. Phase B done (VERDICT phase 14):
+opt-in `NEXIQ_TOOL_PROFILE=core` cuts the schema tax 4,504 → 3,375
+tok/turn and the API deficit −64% → −48% (about half control drift);
+still ~13× grep's per-turn schema. Remaining: result-size diet,
+Phase D ≥3-trial run; silent-miss 0.20 persists.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,

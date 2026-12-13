@@ -777,3 +777,38 @@ queries) under the budget rule — recheck at ≥3 trials.
 
 Next: Phase B (lazy presets vs the 4.5k/turn schema tax ≈ 24k/run),
 result-size diet, then a ≥3-trial confirmation run before any cost claim.
+
+## Phase 14 — Phase B core tool profile (lazy preset)
+
+Implemented opt-in `NEXIQ_TOOL_PROFILE=core` in the server: ListTools
+returns the 17-tool core discovery set plus a `tools_search` meta-tool
+(schemas by name/keyword); deferred tools (edits, shell, labels, niche
+queries, extension tools) stay callable by name — dispatch unchanged.
+Default profile `full` is unchanged. Server tests 420 pass, including a
+preset test (core listing excludes deferred tools, total schema JSON
+smaller, `tools_search` resolves by name and keyword).
+
+Evergreen, Muse Ember 1.1 Free, 1 trial, steer=nexiq (default) + budget
+rule, `NEXIQ_TOOL_PROFILE=core`. Artifact:
+`correctness_2026-12-13T19-25-28.285Z.json`.
+
+| config | nexiq F1 | grep F1 | API vs grep | schema tok/turn (n) | calls (n/g) |
+|---|---|---|---|---|---|
+| p13 steer=nexiq, full | 0.69 | 0.61 | −64.0% | 4,504 | 103 / 110 |
+| p14 steer=nexiq, core | 0.70 | 0.66 | −47.7% | 3,375 | 100 / 121 |
+
+Decomposition: schema tax 4,504 → 3,375 tok/turn (−25%, ≈ −6k/run);
+nexiq mean API 169,808 → 157,366; result tokens/run 21,767 → 19,159;
+local tokens at parity (+0.3%) vs −27.5% in p13. Nexiq F1 identical
+(0.695); the grep arm drifted 0.61 → 0.66 this run — at n=10, single
+trial, control-arm noise is the same size as the treatment effect.
+
+Interpretation: the preset is a real but modest lever — roughly half
+the 16-point API-deficit improvement is mechanical (schema), the rest
+is control drift. The remaining tax is still structural: 3,375 vs
+grep's ~259 tok/turn, carried by the fat core schemas
+(get_task_context, get_change_impact, trace_data_flow). VERDICT STOP
+(advantage +0.03 < +0.20); silent-miss 0.20 persists.
+
+Next: result-size diet (largest default payloads), then Phase D
+≥3-trial confirmation before judging any further preset trimming.
