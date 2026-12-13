@@ -55,6 +55,18 @@ export function resolveServerDist(): string | null {
     return siblingPath;
   }
 
+  // 2b. Monorepo layout: packages/cli/dist -> packages/server/dist/index.js
+  const packagesPath = path.resolve(
+    currentDir,
+    "../..",
+    "server",
+    "dist",
+    "index.js",
+  );
+  if (fs.existsSync(packagesPath)) {
+    return packagesPath;
+  }
+
   // 3. Resolve from installed @nexiq/server package
   try {
     const require = createRequire(import.meta.url || `file://${process.cwd()}/index.js`);

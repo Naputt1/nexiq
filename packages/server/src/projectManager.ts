@@ -371,12 +371,16 @@ export interface ProjectInfo {
   lastRunAt?: number;
   /** Timestamp of the newest relevant watcher event not yet reflected in a run. */
   dirtyAt?: number;
+  /** Files with relevant watcher events not yet reflected in a clean run. */
+  dirtyFiles?: Set<string>;
   /** Pending trailing-debounce timer for a watcher-triggered re-analysis. */
   watchTimer?: ReturnType<typeof setTimeout>;
   /** True while a watcher-triggered re-analysis is running. */
   watchAnalysisInFlight?: boolean;
   /** A change arrived during the in-flight run; exactly one rerun is owed. */
   watchRerunPending?: boolean;
+  /** Resolvers waiting for the watcher to go idle (no timer, no run, no owed rerun). */
+  watchIdleResolvers?: Array<() => void>;
   /** Set on close so a late timer or analysis completion cannot mutate the record. */
   closed?: boolean;
   /** User labels, mirrored from the `labels` table. */
@@ -466,6 +470,29 @@ export interface SymbolInfo {
   partialReason?: string;
 }
 
+/** One ranked neighborhood entry in a `getTaskContext` result. */
+export interface TaskContextCandidateResult {
+  identity: EntityCandidate & { matchTier: MatchTier; score: number };
+  score: number;
+  usageCount: number;
+  usageFiles: string[];
+  relationCount: number;
+  relationKinds: string[];
+  children?: string[];
+  source?: string;
+}
+
+/** Bundled first-look neighborhood returned by `getTaskContext`. */
+export interface TaskContextResult extends CompletenessFields {
+  task: string;
+  candidates: TaskContextCandidateResult[];
+  filesToChange: string[];
+  neighborhoodComplete: boolean;
+  truncated: boolean;
+  estimatedTokens: number;
+  searched: { packages: number; entities: number };
+}
+
 export interface FieldAccessResult {
   file: string;
   line: number;
@@ -484,6 +511,34 @@ export interface ComponentHierarchyNode {
 }
 
 const LIKE_ESCAPE_CHAR = "\\";
+
+/** Stopwords dropped when tokenizing a task description for `getTaskContext`. */
+const TASK_STOPWORDS = new Set([
+  "the", "a", "an", "of", "to", "in", "on", "for", "and", "or", "is", "are",
+  "with", "that", "this", "it", "where", "how", "does", "do", "when", "why",
+  "component", "hook", "function", "file", "code", "used", "uses", "using",
+]);
+
+/**
+ * Split free text (or an identifier) into lowercase search tokens: camelCase
+ * and snake_case boundaries become separators, short tokens and stopwords
+ * are dropped. Deterministic, no I/O.
+ */
+function tokenizeTaskText(text: string): string[] {
+  const spaced = text
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
+  const tokens = spaced
+    .split(/[^a-zA-Z0-9]+/)
+    .map((t) => t.toLowerCase())
+    .filter((t) => t.length >= 3 && !TASK_STOPWORDS.has(t));
+  return [...new Set(tokens)];
+}
+
+/** Rough token estimate (~4 chars/token) for budget packing; never persisted. */
+function estimateTokens(text: string): number {
+  return Math.ceil(text.length / 4);
+}
 
 /** Escape SQL LIKE wildcards in user-supplied prefilter fragments. */
 function escapeLikeLiteral(value: string): string {
@@ -838,6 +893,7 @@ export class ProjectManager {
       // clean run clears the dirty marker.
       if (!project.watchRerunPending) {
         project.dirtyAt = undefined;
+        project.dirtyFiles?.clear();
       }
     } catch (error) {
       console.error(
@@ -850,6 +906,7 @@ export class ProjectManager {
         project.watchRerunPending = false;
         this.scheduleWatcherAnalysis(project, run);
       }
+      this.notifyWatcherIdle(project);
     }
   }
 
@@ -866,6 +923,96 @@ export class ProjectManager {
       project.watchTimer = undefined;
     }
     project.watchRerunPending = false;
+    project.dirtyFiles?.clear();
+    this.notifyWatcherIdle(project);
+  }
+
+  /** Idle means no debounce pending, no analysis running, and no rerun owed. */
+  private isWatcherIdle(project: ProjectInfo): boolean {
+    return (
+      project.closed === true ||
+      (!project.watchTimer &&
+        !project.watchAnalysisInFlight &&
+        !project.watchRerunPending)
+    );
+  }
+
+  /** Wake every `waitForWatcherIdle` waiter when the project became idle. */
+  private notifyWatcherIdle(project: ProjectInfo): void {
+    if (!this.isWatcherIdle(project)) return;
+    const waiters = project.watchIdleResolvers;
+    project.watchIdleResolvers = undefined;
+    waiters?.forEach((resolve) => resolve());
+  }
+
+  /** How long a graph query may wait out a watcher re-analysis (ms). */
+  private staleWaitMs(): number {
+    const raw = process.env.NEXIQ_STALE_WAIT_MS;
+    if (raw === undefined) return 3000;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3000;
+  }
+
+  /**
+   * Wait (bounded) for a watcher's re-analysis to settle so a graph query
+   * does not answer from rows that predate the newest edit. A project that
+   * is not open in this process — or already idle — resolves immediately;
+   * the query path then opens it, and the initial analysis blocks as before.
+   */
+  async waitForWatcherIdle(
+    projectPath: string,
+    subProject?: string,
+    timeoutMs?: number,
+  ): Promise<{ idle: boolean; dirtyAt?: number }> {
+    const project = this.findProjectRecord(projectPath, subProject);
+    if (!project || project.closed || this.isWatcherIdle(project)) {
+      return { idle: true };
+    }
+
+    const timeout = timeoutMs ?? this.staleWaitMs();
+    if (timeout <= 0) {
+      return project.dirtyAt !== undefined
+        ? { idle: false, dirtyAt: project.dirtyAt }
+        : { idle: false };
+    }
+
+    await new Promise<void>((resolve) => {
+      const holder: { timer?: ReturnType<typeof setTimeout> } = {};
+      const entry = (): void => {
+        if (holder.timer) clearTimeout(holder.timer);
+        resolve();
+      };
+      const onTimeout = (): void => {
+        project.watchIdleResolvers = project.watchIdleResolvers?.filter(
+          (r) => r !== entry,
+        );
+        resolve();
+      };
+      holder.timer = setTimeout(onTimeout, timeout);
+      (project.watchIdleResolvers ??= []).push(entry);
+    });
+
+    if (!project.closed && !this.isWatcherIdle(project)) {
+      return project.dirtyAt !== undefined
+        ? { idle: false, dirtyAt: project.dirtyAt }
+        : { idle: false };
+    }
+    return { idle: true };
+  }
+
+  /**
+   * Files changed by the watcher since the last clean analysis run, or
+   * `undefined` when the project is not open in this process — no dirty
+   * information is available then, which callers must treat as unknown
+   * rather than clean.
+   */
+  getDirtyFiles(
+    projectPath: string,
+    subProject?: string,
+  ): string[] | undefined {
+    const project = this.findProjectRecord(projectPath, subProject);
+    if (!project || project.closed) return undefined;
+    return [...(project.dirtyFiles ?? [])];
   }
 
   private graphCacheEnabled(): boolean {
@@ -1345,17 +1492,19 @@ export class ProjectManager {
             return;
           }
 
-          const hasRelevantChange = events.some((event) => {
-            const filePath = event.path;
-            return (
-              filePath.endsWith(".ts") ||
-              filePath.endsWith(".tsx") ||
-              filePath.endsWith(".js") ||
-              filePath.endsWith(".jsx")
+          const relevantPaths = events
+            .map((event) => event.path)
+            .filter(
+              (filePath) =>
+                filePath.endsWith(".ts") ||
+                filePath.endsWith(".tsx") ||
+                filePath.endsWith(".js") ||
+                filePath.endsWith(".jsx"),
             );
-          });
 
-          if (hasRelevantChange) {
+          if (relevantPaths.length > 0) {
+            const dirtyFiles = (projectInfo.dirtyFiles ??= new Set<string>());
+            for (const filePath of relevantPaths) dirtyFiles.add(filePath);
             const reAnalyze = async (): Promise<void> => {
               if (projectInfo.closed) return;
               console.error(
@@ -5042,6 +5191,239 @@ export class ProjectManager {
       kind: s.kind,
       type: s.type, // Keep database type, UI expects this as symbol type
     }));
+  }
+
+  /**
+   * One-shot task neighborhood: rank likely-involved entities for a free-text
+   * task (or a symbol name), then bundle each candidate's identity block,
+   * usage summary, depth-1 relations, component children, and — budget
+   * permitting, top-ranked first — definition source. Composed from the
+   * existing single-symbol queries so ranking stays in one place
+   * (`searchEntities` tiers) and completeness propagates from each part.
+   */
+  async getTaskContext(
+    projectPath: string,
+    args: {
+      task: string;
+      tokenBudget?: number;
+      maxSymbols?: number;
+      includeSource?: boolean;
+      subProject?: string;
+    },
+  ): Promise<TaskContextResult> {
+    const subProject = args.subProject;
+    const tokenBudget = args.tokenBudget ?? 4000;
+    const maxSymbols = Math.min(25, Math.max(1, args.maxSymbols ?? 8));
+    const includeSource = args.includeSource !== false;
+    const reasons: string[] = [];
+    const noteReason = (reason?: string): void => {
+      if (reason && !reasons.includes(reason)) reasons.push(reason);
+    };
+
+    const tokens = tokenizeTaskText(args.task).slice(0, 10);
+    const queries = [...new Set([args.task.trim(), ...tokens])].filter(
+      (q) => q.length > 0,
+    );
+
+    // Merge per-query fuzzy searches by entity id, keeping the best score.
+    type Scored = EntityCandidate & { matchTier: MatchTier; score: number };
+    const merged = new Map<string, Scored>();
+    let searched = { packages: 0, entities: 0 };
+    for (const [index, q] of queries.entries()) {
+      const res = await this.searchEntities(projectPath, q, {
+        limit: 25,
+        subProject,
+      });
+      if (index === 0) searched = res.searched;
+      for (const match of res.matches) {
+        const prev = merged.get(match.id);
+        if (!prev || match.score > prev.score) merged.set(match.id, match);
+      }
+    }
+
+    const kindWeight: Record<string, number> = {
+      component: 3,
+      hook: 2,
+      function: 2,
+      class: 1,
+      jsx: 1,
+    };
+    const nameHit = (candidate: Scored): number =>
+      tokenizeTaskText(candidate.name).filter((t) => tokens.includes(t))
+        .length;
+    const fileHit = (candidate: Scored): number => {
+      const lower = candidate.filePath.toLowerCase();
+      return tokens.filter((t) => lower.includes(t)).length;
+    };
+
+    const ranked = [...merged.values()]
+      .map((candidate) => ({
+        candidate,
+        score:
+          candidate.score +
+          nameHit(candidate) * 5 +
+          fileHit(candidate) * 2 +
+          (kindWeight[candidate.kind] ?? 0),
+      }))
+      .sort((a, b) => b.score - a.score);
+    const poolTruncated = ranked.length > maxSymbols;
+    const top = ranked.slice(0, maxSymbols);
+
+    // Gather each candidate's neighborhood from the single-symbol queries.
+    const candidates: TaskContextCandidateResult[] = [];
+    for (const { candidate, score } of top) {
+      const entry: TaskContextCandidateResult = {
+        identity: candidate,
+        score,
+        usageCount: 0,
+        usageFiles: [],
+        relationCount: 0,
+        relationKinds: [],
+      };
+
+      try {
+        const info = await this.findSymbol(
+          projectPath,
+          candidate.name,
+          subProject,
+          true,
+          false,
+          true,
+        );
+        noteReason(info.partialReason);
+        const usages = info.externalUsages ?? [];
+        const nested = info.definitions.reduce(
+          (sum, d) => sum + (d.usages?.length ?? 0),
+          0,
+        );
+        entry.usageCount = usages.length + nested;
+        entry.usageFiles = [
+          ...new Set([
+            ...usages.map((u) => u.file),
+            ...(info.references ?? []).map((r) => r.file),
+          ]),
+        ];
+      } catch {
+        noteReason(`usage lookup failed for "${candidate.name}"`);
+      }
+
+      try {
+        const rel = await this.getRelations(
+          projectPath,
+          candidate.id,
+          subProject,
+        );
+        if ("error" in rel) {
+          noteReason(rel.error);
+        } else {
+          entry.relationCount = rel.totalOutgoing + rel.totalIncoming;
+          entry.relationKinds = [
+            ...new Set([
+              ...((rel.outgoing ?? []).map((e) => e.kind) as string[]),
+              ...((rel.incoming ?? []).map((e) => e.kind) as string[]),
+            ]),
+          ];
+          noteReason(rel.partialReason);
+        }
+      } catch {
+        noteReason(`relation lookup failed for "${candidate.name}"`);
+      }
+
+      if (candidate.kind === "component" || candidate.kind === "jsx") {
+        try {
+          const hier = await this.getComponentHierarchy(
+            projectPath,
+            candidate.name,
+            subProject,
+            1,
+          );
+          if (!("error" in hier)) {
+            entry.children = (
+              hier.hierarchies[0]?.children ?? []
+            )
+              .map((c) => c.name)
+              .slice(0, 20);
+            noteReason(hier.partialReason);
+          }
+        } catch {
+          noteReason(`hierarchy lookup failed for "${candidate.name}"`);
+        }
+      }
+
+      candidates.push(entry);
+    }
+
+    // Budget packing: identity/usage payloads first, then source slices
+    // highest-ranked-first until the budget is exhausted.
+    let truncated = poolTruncated;
+    if (includeSource) {
+      let used = candidates.reduce(
+        (sum, c) => sum + estimateTokens(JSON.stringify(c)),
+        0,
+      );
+      for (const [i, entry] of candidates.entries()) {
+        const { candidate } = top[i]!;
+        let source: string | undefined;
+        try {
+          const content = await this.getSymbolContent(
+            projectPath,
+            candidate.name,
+            subProject,
+            0,
+          );
+          if (Array.isArray(content)) {
+            const picked =
+              content.find((c) => c.file === candidate.filePath) ??
+              content[0];
+            source = picked?.content;
+          }
+        } catch {
+          noteReason(`source lookup failed for "${candidate.name}"`);
+        }
+        if (!source) continue;
+        const cost = estimateTokens(source);
+        if (used + cost <= tokenBudget) {
+          entry.source = source;
+          used += cost;
+        } else {
+          truncated = true;
+        }
+      }
+    }
+    if (truncated) noteReason("source packing truncated at token budget");
+
+    const usageFreq = new Map<string, number>();
+    for (const c of candidates) {
+      for (const f of c.usageFiles) {
+        usageFreq.set(f, (usageFreq.get(f) ?? 0) + 1);
+      }
+    }
+    const filesToChange = [
+      ...new Set([
+        ...candidates.map((c) => c.identity.filePath),
+        ...[...usageFreq.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .map(([f]) => f),
+      ]),
+    ].slice(0, 20);
+
+    const estimatedTokens = estimateTokens(JSON.stringify(candidates));
+    const neighborhoodComplete =
+      candidates.length > 0 &&
+      !truncated &&
+      (!includeSource || candidates.every((c) => c.source !== undefined));
+
+    return {
+      task: args.task,
+      candidates,
+      filesToChange,
+      neighborhoodComplete,
+      truncated,
+      estimatedTokens,
+      completeness: reasons.length > 0 ? "partial" : "verified",
+      ...(reasons.length > 0 ? { partialReason: reasons.join("; ") } : {}),
+      searched,
+    };
   }
 
   async getSymbolContent(

@@ -95,6 +95,257 @@ describe("BackendServer", () => {
       expect(content.externalUsages).toHaveLength(0);
     });
 
+    it("downgrades graph answers to partial when the stale gate times out", async () => {
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 42,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            type: "definition" as const,
+            kind: "component",
+            name: "App",
+            file: "src/App.tsx",
+            loc: { line: 1, column: 1 },
+            usages: [],
+          },
+        ],
+        externalUsages: [],
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "App" },
+      });
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(content.completeness).toBe("partial");
+      expect(content.partialReason).toContain("stale");
+    });
+
+    it("does not gate excluded tools like read_file", async () => {
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 42,
+      });
+      vi.mocked(mockProjectManager.readFile).mockResolvedValue("hello");
+
+      const result = await server.handleCallTool({
+        name: "read_file",
+        args: { projectPath: "/test", filePath: "src/App.tsx" },
+      });
+      expect(mockProjectManager.waitForWatcherIdle).not.toHaveBeenCalled();
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(content.content).toBe("hello");
+    });
+
+    it("should handle get_task_context tool", async () => {
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: true,
+      });
+      vi.mocked(mockProjectManager.getTaskContext).mockResolvedValue({
+        task: "fix the Sidebar",
+        candidates: [],
+        filesToChange: [],
+        neighborhoodComplete: false,
+        truncated: false,
+        estimatedTokens: 0,
+        completeness: "verified",
+        searched: { packages: 1, entities: 0 },
+      });
+
+      const result = await server.handleCallTool({
+        name: "get_task_context",
+        args: { projectPath: "/test", task: "fix the Sidebar" },
+      });
+      expect(mockProjectManager.getTaskContext).toHaveBeenCalledWith(
+        "/test",
+        expect.objectContaining({ task: "fix the Sidebar" }),
+      );
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(content.task).toBe("fix the Sidebar");
+      expect(content.completeness).toBe("verified");
+    });
+
+    it("skips the stale wait for a symbol disjoint from dirty files", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            kind: "component",
+            name: "App",
+            file: "src/App.tsx",
+            loc: { line: 1, column: 1 },
+          },
+        ],
+        externalUsages: [],
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "App" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).not.toHaveBeenCalled();
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+      expect(structured.completeness).toBe("verified");
+    });
+
+    it("still gates and downgrades when the symbol is in a dirty file", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            kind: "component",
+            name: "App",
+            file: "src/Dirty.tsx",
+            loc: { line: 1, column: 1 },
+          },
+        ],
+        externalUsages: [],
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "App" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).toHaveBeenCalledTimes(1);
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("stale");
+    });
+
+    it("gates when the symbol cannot be resolved against the stale graph", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [],
+        externalUsages: [],
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "BrandNew" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).toHaveBeenCalledTimes(1);
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+      expect(structured.completeness).toBe("partial");
+    });
+
+    it("skips the stale wait for get_file_imports on a clean file", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.getFileImports).mockResolvedValue({
+        file: "src/App.tsx",
+        imports: [],
+      } as never);
+
+      await server.handleCallTool({
+        name: "get_file_imports",
+        args: { projectPath: "/test", filePath: "src/App.tsx" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).not.toHaveBeenCalled();
+    });
+
+    it("should batch get_symbol_info over queries[] with aggregated completeness", async () => {
+      vi.mocked(mockProjectManager.findSymbol).mockImplementation(
+        async (_path, name) =>
+          ({
+            definitions:
+              name === "App"
+                ? [
+                    {
+                      kind: "component",
+                      name: "App",
+                      file: "src/App.tsx",
+                      loc: { line: 1, column: 1 },
+                    },
+                  ]
+                : [],
+            externalUsages: [],
+            completeness: name === "App" ? "verified" : "partial",
+            ...(name === "App"
+              ? {}
+              : { partialReason: "resolved via barrel only" }),
+          }) as never,
+      );
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", queries: ["App", "Missing"] },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      expect(mockProjectManager.findSymbol).toHaveBeenCalledTimes(2);
+      expect(structured.queries).toEqual(["App", "Missing"]);
+      const perQuery = structured.results as Array<Record<string, unknown>>;
+      expect(perQuery).toHaveLength(2);
+      expect(perQuery[0]!.completeness).toBe("verified");
+      expect(perQuery[1]!.completeness).toBe("partial");
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("Missing:");
+      expect(String(structured.hint)).toContain("Missing");
+    });
+
+    it("should reject get_symbol_info without query or queries", async () => {
+      await expect(
+        server.handleCallTool({
+          name: "get_symbol_info",
+          args: { projectPath: "/test" },
+        }),
+      ).rejects.toThrow(/requires `query` or a non-empty `queries` array/);
+    });
+
     it("should handle get_symbol_info tool with loc: false", async () => {
       const mockResult = {
         definitions: [
@@ -517,6 +768,24 @@ describe("BackendServer", () => {
       const content = (result as unknown as { structuredContent: Record<string, unknown> }).structuredContent as { totalFiles: number; files: { path: string; exports?: unknown }[] };
       expect(content.totalFiles).toBe(101);
       expect(content.files[0]).not.toHaveProperty("exports");
+    });
+
+    it("keeps total tool description bytes under the ceiling", async () => {
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{ name: string; description?: string }>;
+      }>;
+      const { tools } = await listToolsHandler();
+      const total = tools.reduce(
+        (sum, tool) => sum + Buffer.byteLength(tool.description ?? "", "utf8"),
+        0,
+      );
+      // Descriptions are re-sent to the model on every turn; this guards the
+      // per-turn schema tax from creeping back up. Raise only with a reason.
+      expect(total).toBeLessThanOrEqual(5000);
     });
 
     it("should register get_change_impact with an exact seed schema", async () => {
