@@ -17,8 +17,11 @@ import type {
  * The correctness test runs on exactly one model: DeepSeek V4.1 Flash served
  * by OpenCode Go. No other model is used for the agent layer.
  */
-export const TEST_MODEL = "deepseek-v4.1-flash";
-export const TEST_MODEL_DISPLAY = "DeepSeek V4.1 Flash (OpenCode Go)";
+export const TEST_MODEL =
+  process.env.NEXIQ_BENCH_MODEL ?? "deepseek-v4.1-flash";
+export const TEST_MODEL_DISPLAY =
+  process.env.NEXIQ_BENCH_MODEL ??
+  "DeepSeek V4.1 Flash (OpenCode Go)";
 export const OPENCODE_GO_BASE_URL =
   process.env.OPENCODE_GO_BASE_URL ?? "http://127.0.0.1:17321/v1";
 
