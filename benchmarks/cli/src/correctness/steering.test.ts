@@ -109,6 +109,28 @@ describe("buildSystemPrompt", () => {
     expect(steered).not.toContain("GRAPH FIRST");
   });
 
+  it("carries the skill call-budget rule in both steered arms, and only there", () => {
+    const base = {
+      projectRoot,
+      extractor: "definitionFiles" as const,
+      declaredSubProjects: [],
+    };
+    const plain = buildSystemPrompt({ ...base, steer: false });
+    expect(plain).not.toContain("BUDGET YOUR CALLS");
+
+    const graph = buildSystemPrompt({ ...base, steer: true });
+    expect(graph).toContain("BUDGET YOUR CALLS");
+    expect(graph).toContain("~6 calls");
+    expect(graph).toContain("queries[]");
+    expect(graph).toContain("get_task_context");
+
+    const grep = buildSystemPrompt({ ...base, steer: false, grepSteer: true });
+    expect(grep).toContain("BUDGET YOUR CALLS");
+    expect(grep).toContain("~6 calls");
+    expect(grep).not.toContain("get_task_context");
+    expect(grep).not.toContain("queries[]");
+  });
+
   it("tells the agent not to guess barrel paths", () => {
     const prompt = buildSystemPrompt({
       projectRoot,
