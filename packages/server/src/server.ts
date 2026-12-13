@@ -261,6 +261,11 @@ export interface CancelAnalysisArgs {
   subProject?: string;
 }
 
+export interface ToolsSearchArgs {
+  query?: string;
+  names?: string[];
+}
+
 export interface ToolArgsMap {
   get_analysis_status: GetAnalysisStatusArgs;
   cancel_analysis: CancelAnalysisArgs;
@@ -293,6 +298,7 @@ export interface ToolArgsMap {
   write_file: WriteFileArgs;
   replace_file_content: ReplaceFileContentArgs;
   multi_replace_file_content: MultiReplaceFileContentArgs;
+  tools_search: ToolsSearchArgs;
 }
 
 type KnownToolCall = {
@@ -347,12 +353,112 @@ const DEFAULT_EXCLUDES = [
   "**/.nexiq/**",
 ];
 
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  outputSchema?: unknown;
+}
+
+export type ToolProfile = "full" | "core";
+
+/**
+ * Tools listed by default under the `core` profile: the discovery/traversal
+ * set the skill steers agents to, plus bounded file fallback. Everything
+ * else (edits, shell, labels, package/file niche queries, extension tools)
+ * stays callable but unlisted, discoverable via `tools_search`. Tool
+ * schemas are re-sent every turn, so listing fewer tools is a per-turn
+ * token saving independent of result size.
+ */
+export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "get_task_context",
+  "find_entity",
+  "get_symbol_info",
+  "get_field_accesses",
+  "get_prop_definitions",
+  "get_relations",
+  "get_component_hierarchy",
+  "trace_data_flow",
+  "get_change_impact",
+  "find_unused_exports",
+  "get_symbol_content",
+  "find_files",
+  "get_workspace_info",
+  "get_analysis_status",
+  "list_directory",
+  "read_file",
+  "grep_search",
+]);
+
+export const TOOLS_SEARCH_TOOL: ToolDefinition = {
+  name: "tools_search",
+  description:
+    "Search the tools not listed by default (core profile) and return their full schemas. Pass names[] for exact tools or query for a keyword match on name/description. Returned tools can be called by name as usual.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Keyword matched against deferred tool names and descriptions",
+      },
+      names: {
+        type: "array",
+        items: { type: "string" },
+        description: "Exact deferred tool names to return schemas for",
+      },
+    },
+  },
+  outputSchema: {
+    type: "object",
+    properties: { tools: { type: "array" }, hint: { type: "string" } },
+  },
+};
+
+export function resolveToolProfile(
+  envValue: string | undefined,
+): ToolProfile {
+  return envValue?.trim().toLowerCase() === "core" ? "core" : "full";
+}
+
+export function applyToolProfile(
+  tools: ToolDefinition[],
+  profile: ToolProfile,
+): ToolDefinition[] {
+  if (profile === "full") {
+    return tools;
+  }
+  const core = tools.filter((tool) => CORE_TOOL_NAMES.has(tool.name));
+  return [...core, TOOLS_SEARCH_TOOL];
+}
+
+export function searchDeferredTools(
+  tools: ToolDefinition[],
+  query: string | undefined,
+  names: string[] | undefined,
+): ToolDefinition[] {
+  const deferred = tools.filter((tool) => !CORE_TOOL_NAMES.has(tool.name));
+  const wanted = new Set(
+    (names ?? []).map((name) => name.trim()).filter((name) => name.length > 0),
+  );
+  const keyword = query?.trim().toLowerCase();
+  return deferred
+    .filter(
+      (tool) =>
+        wanted.has(tool.name) ||
+        (keyword !== undefined &&
+          keyword.length > 0 &&
+          `${tool.name} ${tool.description}`.toLowerCase().includes(keyword)),
+    )
+    .slice(0, 20);
+}
+
 export class BackendServer {
   private mcpServer: Server;
   private wss: WebSocketServer | null = null;
   private uiConnections = 0;
   private mcpConnected = false;
   private exitTimeout: NodeJS.Timeout | null = null;
+  private buildAllTools: (() => ToolDefinition[]) | undefined;
 
   constructor(
     private projectManager: ProjectManager,
@@ -373,9 +479,13 @@ export class BackendServer {
     this.setupMcpHandlers();
   }
 
+  private toolProfile(): ToolProfile {
+    return resolveToolProfile(process.env.NEXIQ_TOOL_PROFILE);
+  }
+
   private setupMcpHandlers() {
-    this.mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
-      const baseTools = [
+    const buildAllTools = (): ToolDefinition[] => {
+      const baseTools: ToolDefinition[] = [
         {
           name: "get_symbol_info",
           description: "Get symbol definitions and usages. Usages include tests and identifier references (imports, expression-position), not just JSX renders — get_component_hierarchy is render-only. references lists files exposing the symbol via re-exports (barrels); always present, empty when not re-exported. partial + partialReason when resolved only via a workspace package/barrel; grep only when the reason calls for it. Unknown name: find_entity first. Batch: pass queries[] instead of query to fetch many symbols in one call.",
@@ -959,7 +1069,7 @@ export class BackendServer {
       ];
 
       const extensions = this.projectManager.getAllExtensions();
-      const extensionTools = extensions.flatMap((ext) =>
+      const extensionTools: ToolDefinition[] = extensions.flatMap((ext) =>
         (ext.mcpTools || []).map((tool) => ({
           name: `${ext.id}_${tool.name}`,
           description: tool.description,
@@ -968,9 +1078,13 @@ export class BackendServer {
         })),
       );
 
-      return {
-        tools: [...baseTools, ...extensionTools],
-      };
+      return [...baseTools, ...extensionTools];
+    };
+    this.buildAllTools = buildAllTools;
+
+    this.mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
+      const allTools = buildAllTools();
+      return { tools: applyToolProfile(allTools, this.toolProfile()) };
     });
 
     this.mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -1030,6 +1144,7 @@ export class BackendServer {
     "run_shell_command",
     "get_analysis_status",
     "cancel_analysis",
+    "tools_search",
     "get_workspace_info",
     "list_directory",
     "get_file_outline",
@@ -1915,6 +2030,23 @@ export class BackendServer {
           replacements,
         );
         return this.toStructuredResult({ success });
+      }
+
+      case "tools_search": {
+        const { query, names } = knownCall.args;
+        const tools = searchDeferredTools(
+          this.buildAllTools?.() ?? [],
+          query,
+          names,
+        );
+        return this.toStructuredResult({
+          tools,
+          ...(tools.length === 0
+            ? {
+                hint: "No deferred tool matched; try names[] with an exact tool name or a broader query.",
+              }
+            : {}),
+        });
       }
 
       default:
