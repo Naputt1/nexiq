@@ -1108,6 +1108,33 @@ describe("ProjectManager", () => {
       }
     });
 
+    it("tracks dirty files from events and clears them on a clean run", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+        expect(projectManager.getDirtyFiles(projectPath)).toEqual([]);
+
+        harness.callback!(null, [
+          ...event(`${projectPath}/src/A.tsx`),
+          ...event(`${projectPath}/README.md`),
+        ]);
+        expect(projectManager.getDirtyFiles(projectPath)).toEqual([
+          `${projectPath}/src/A.tsx`,
+        ]);
+
+        await vi.advanceTimersByTimeAsync(250);
+        expect(projectManager.getDirtyFiles(projectPath)).toEqual([]);
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("reports undefined dirty files before the project is open", async () => {
+      expect(projectManager.getDirtyFiles("/never-opened")).toBeUndefined();
+    });
+
     it("runs immediately when NEXIQ_WATCHER_DEBOUNCE_MS is 0", async () => {
       vi.stubEnv("NEXIQ_WATCHER_DEBOUNCE_MS", "0");
       try {

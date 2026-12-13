@@ -371,6 +371,8 @@ export interface ProjectInfo {
   lastRunAt?: number;
   /** Timestamp of the newest relevant watcher event not yet reflected in a run. */
   dirtyAt?: number;
+  /** Files with relevant watcher events not yet reflected in a clean run. */
+  dirtyFiles?: Set<string>;
   /** Pending trailing-debounce timer for a watcher-triggered re-analysis. */
   watchTimer?: ReturnType<typeof setTimeout>;
   /** True while a watcher-triggered re-analysis is running. */
@@ -891,6 +893,7 @@ export class ProjectManager {
       // clean run clears the dirty marker.
       if (!project.watchRerunPending) {
         project.dirtyAt = undefined;
+        project.dirtyFiles?.clear();
       }
     } catch (error) {
       console.error(
@@ -920,6 +923,7 @@ export class ProjectManager {
       project.watchTimer = undefined;
     }
     project.watchRerunPending = false;
+    project.dirtyFiles?.clear();
     this.notifyWatcherIdle(project);
   }
 
@@ -994,6 +998,21 @@ export class ProjectManager {
         : { idle: false };
     }
     return { idle: true };
+  }
+
+  /**
+   * Files changed by the watcher since the last clean analysis run, or
+   * `undefined` when the project is not open in this process — no dirty
+   * information is available then, which callers must treat as unknown
+   * rather than clean.
+   */
+  getDirtyFiles(
+    projectPath: string,
+    subProject?: string,
+  ): string[] | undefined {
+    const project = this.findProjectRecord(projectPath, subProject);
+    if (!project || project.closed) return undefined;
+    return [...(project.dirtyFiles ?? [])];
   }
 
   private graphCacheEnabled(): boolean {
@@ -1473,17 +1492,19 @@ export class ProjectManager {
             return;
           }
 
-          const hasRelevantChange = events.some((event) => {
-            const filePath = event.path;
-            return (
-              filePath.endsWith(".ts") ||
-              filePath.endsWith(".tsx") ||
-              filePath.endsWith(".js") ||
-              filePath.endsWith(".jsx")
+          const relevantPaths = events
+            .map((event) => event.path)
+            .filter(
+              (filePath) =>
+                filePath.endsWith(".ts") ||
+                filePath.endsWith(".tsx") ||
+                filePath.endsWith(".js") ||
+                filePath.endsWith(".jsx"),
             );
-          });
 
-          if (hasRelevantChange) {
+          if (relevantPaths.length > 0) {
+            const dirtyFiles = (projectInfo.dirtyFiles ??= new Set<string>());
+            for (const filePath of relevantPaths) dirtyFiles.add(filePath);
             const reAnalyze = async (): Promise<void> => {
               if (projectInfo.closed) return;
               console.error(

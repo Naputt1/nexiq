@@ -64,7 +64,12 @@ Status: implemented on branch `feat/server-stale-gate-task-context` (worktree
 ## Next steps
 
 - Tune `NEXIQ_STALE_WAIT_MS` default against MCP client timeouts on the large
-  fixture; consider the `dirtyFiles` scope-intersection refinement only if
-  measurements show the bounded wait hurting.
+  fixture.
+- Done: `dirtyFiles` scope-intersection refinement — the watcher tracks dirty
+  source paths (`ProjectInfo.dirtyFiles`, cleared on a clean re-analysis);
+  the stale gate skips the bounded wait for symbol/file queries whose
+  definition+usage files are disjoint from the dirty set, and still waits
+  for intersecting, unknown, or unresolvable scopes. E2E (sample project):
+  disjoint query 5 ms vs intersecting 224 ms.
 - Rerun the correctness A/B harness with current skills + batch
   `get_symbol_info` to refresh the stale token-saving numbers.

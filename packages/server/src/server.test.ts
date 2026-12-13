@@ -173,6 +173,126 @@ describe("BackendServer", () => {
       expect(content.completeness).toBe("verified");
     });
 
+    it("skips the stale wait for a symbol disjoint from dirty files", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            kind: "component",
+            name: "App",
+            file: "src/App.tsx",
+            loc: { line: 1, column: 1 },
+          },
+        ],
+        externalUsages: [],
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "App" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).not.toHaveBeenCalled();
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+      expect(structured.completeness).toBe("verified");
+    });
+
+    it("still gates and downgrades when the symbol is in a dirty file", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            kind: "component",
+            name: "App",
+            file: "src/Dirty.tsx",
+            loc: { line: 1, column: 1 },
+          },
+        ],
+        externalUsages: [],
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "App" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).toHaveBeenCalledTimes(1);
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("stale");
+    });
+
+    it("gates when the symbol cannot be resolved against the stale graph", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [],
+        externalUsages: [],
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "BrandNew" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).toHaveBeenCalledTimes(1);
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+      expect(structured.completeness).toBe("partial");
+    });
+
+    it("skips the stale wait for get_file_imports on a clean file", async () => {
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Dirty.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.getFileImports).mockResolvedValue({
+        file: "src/App.tsx",
+        imports: [],
+      } as never);
+
+      await server.handleCallTool({
+        name: "get_file_imports",
+        args: { projectPath: "/test", filePath: "src/App.tsx" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).not.toHaveBeenCalled();
+    });
+
     it("should batch get_symbol_info over queries[] with aggregated completeness", async () => {
       vi.mocked(mockProjectManager.findSymbol).mockImplementation(
         async (_path, name) =>

@@ -1061,6 +1061,28 @@ export class BackendServer {
     } catch {
       return undefined;
     }
+    // Scope refinement: when the watcher has reported dirty files and this
+    // query provably does not touch any of them, skip the bounded wait.
+    // `undefined` (project not open / no dirty tracking) keeps the plain
+    // wait behaviour below.
+    const dirtyFiles = this.projectManager.getDirtyFiles?.(
+      resolvedPath,
+      subProject,
+    );
+    if (dirtyFiles !== undefined) {
+      if (dirtyFiles.length === 0) return undefined;
+      const dirty = new Set(
+        dirtyFiles.map((file) => path.resolve(resolvedPath, file)),
+      );
+      const intersects = await this.scopeIntersectsDirtyFiles(
+        toolCall.name,
+        args,
+        resolvedPath,
+        subProject,
+        dirty,
+      );
+      if (!intersects) return undefined;
+    }
     const wait = this.projectManager.waitForWatcherIdle?.(
       resolvedPath,
       subProject,
@@ -1069,6 +1091,106 @@ export class BackendServer {
     const outcome = await wait;
     if (outcome.idle) return undefined;
     return "graph may be stale: a watcher re-analysis was still running when this query was served";
+  }
+
+  /**
+   * Symbol names a tool query is scoped to, when the answer is bounded by
+   * those symbols' definition and usage files. Tools not listed here
+   * (id-based lookups, free-text tasks, transitive traversals, extension
+   * tools) return `undefined` and always take the bounded wait.
+   */
+  private static symbolNamesForTool(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): string[] | undefined {
+    const str = (value: unknown): string | undefined =>
+      typeof value === "string" && value.length > 0 ? value : undefined;
+    switch (toolName) {
+      case "get_symbol_info": {
+        const queries = Array.isArray(args.queries)
+          ? args.queries.filter(
+              (q): q is string => typeof q === "string" && q.length > 0,
+            )
+          : [];
+        const query = str(args.query);
+        const names = query ? [...queries, query] : queries;
+        return names.length > 0 ? names : undefined;
+      }
+      case "get_field_accesses":
+      case "get_symbol_location":
+      case "get_symbol_content": {
+        const query = str(args.query);
+        return query ? [query] : undefined;
+      }
+      case "get_prop_definitions":
+      case "get_component_hierarchy": {
+        const componentName = str(args.componentName);
+        return componentName ? [componentName] : undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * Whether a graph query could be affected by the currently dirty files.
+   * Conservative: anything unresolvable (unknown symbol, lookup errors,
+   * tools without a bounded scope) counts as intersecting, so the caller
+   * falls back to the bounded watcher wait. Only positively disjoint
+   * queries skip the wait.
+   */
+  private async scopeIntersectsDirtyFiles(
+    toolName: string,
+    args: Record<string, unknown>,
+    resolvedPath: string,
+    subProject: string | undefined,
+    dirtyFiles: Set<string>,
+  ): Promise<boolean> {
+    const normalize = (file: string): string =>
+      path.resolve(resolvedPath, file);
+    try {
+      if (toolName === "get_file_imports") {
+        const filePath = args.filePath;
+        return (
+          typeof filePath === "string" &&
+          dirtyFiles.has(normalize(filePath))
+        );
+      }
+      if (toolName === "find_files") {
+        const pattern = args.pattern;
+        if (typeof pattern !== "string") return true;
+        return [...dirtyFiles].some((abs) =>
+          minimatch(path.relative(resolvedPath, abs), pattern, {
+            dot: true,
+            nocase: true,
+          }),
+        );
+      }
+      const names = BackendServer.symbolNamesForTool(toolName, args);
+      if (!names) return true;
+      for (const name of names) {
+        const info = await this.projectManager.findSymbol(
+          resolvedPath,
+          name,
+          subProject,
+          false,
+          false,
+          true,
+        );
+        if (info.definitions.length === 0) return true;
+        const files = [
+          ...info.definitions,
+          ...(info.externalUsages ?? []),
+          ...(info.references ?? []),
+        ]
+          .map((item) => item.file)
+          .filter((f): f is string => typeof f === "string");
+        if (files.some((f) => dirtyFiles.has(normalize(f)))) return true;
+      }
+      return false;
+    } catch {
+      return true;
+    }
   }
 
   /** Fold a stale-graph caveat into the completeness contract of a result. */
