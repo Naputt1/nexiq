@@ -395,7 +395,9 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
     const row = source.db
       .prepare(
         `SELECT 1 AS hit FROM relations
-         WHERE kind = 'usage-read' AND from_id = ? AND to_id = ? LIMIT 1`,
+         WHERE kind = 'usage-read'
+           AND from_id = (SELECT n FROM id_map WHERE txt = ?)
+           AND to_id = (SELECT n FROM id_map WHERE txt = ?) LIMIT 1`,
       )
       .get(importId, `scope:module:${rawPath}`) as { hit: number } | undefined;
     return row !== undefined;
@@ -533,8 +535,9 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
 
     const reExport = source.db
       .prepare(
-        `SELECT r.to_id AS id
+        `SELECT mt.txt AS id
          FROM relations r
+         JOIN id_map mt ON mt.n = r.to_id
          JOIN files f ON r.file_id = f.id
          WHERE r.kind = 're-export'
            AND f.path = ?
@@ -643,9 +646,11 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
           const placeholders = idChunk.map(() => "?").join(",");
           const rows = source.db
             .prepare(
-              `SELECT r.from_id AS from_id, r.to_id AS to_id
+              `SELECT mf.txt AS from_id, mt.txt AS to_id
                FROM relations r
-               WHERE r.kind = 're-export' AND r.to_id IN (${placeholders})`,
+               JOIN id_map mf ON mf.n = r.from_id
+               JOIN id_map mt ON mt.n = r.to_id
+               WHERE r.kind = 're-export' AND mt.txt IN (${placeholders})`,
             )
             .all(...idChunk) as Array<{ from_id: string; to_id: string }>;
           for (const row of rows) {
@@ -675,11 +680,13 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
           const placeholders = nameChunk.map(() => "?").join(",");
           const rows = source.db
             .prepare(
-              `SELECT r.from_id AS from_id, r.to_id AS to_id
+              `SELECT mf.txt AS from_id, mt.txt AS to_id
                FROM relations r
+               JOIN id_map mf ON mf.n = r.from_id
+               JOIN id_map mt ON mt.n = r.to_id
                WHERE json_extract(r.data_json, '$.displayLabel') IN (${placeholders})
-                 AND (r.from_id LIKE '${IMPORT_SYMBOL_PREFIX}%'
-                      OR r.to_id LIKE '${IMPORT_SYMBOL_PREFIX}%')`,
+                 AND (mf.txt LIKE '${IMPORT_SYMBOL_PREFIX}%'
+                      OR mt.txt LIKE '${IMPORT_SYMBOL_PREFIX}%')`,
             )
             .all(...nameChunk) as Array<{ from_id: string; to_id: string }>;
           const seenImports = new Set<string>();
@@ -778,17 +785,20 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
  * the BFS can find the frontier entry the row extends.
  */
 function consumerSelect(consumerSide: "from_id" | "to_id"): string {
-  const parentSide = consumerSide === "from_id" ? "to_id" : "from_id";
+  const consumerTxt = consumerSide === "from_id" ? "mf.txt" : "mt.txt";
+  const parentTxt = consumerSide === "from_id" ? "mt.txt" : "mf.txt";
   return `
-    SELECT r.from_id, r.to_id, r.kind,
+    SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind,
            NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
            c.id AS entity_id, c.name AS entity_name, c.kind AS entity_kind,
            s.id AS symbol_id, s.name AS symbol_name,
            COALESCE(f.path, rf.path) AS file,
-           r.${parentSide} AS parent_id,
-           COALESCE(c.id, r.${consumerSide}) AS consumer_id
+           ${parentTxt} AS parent_id,
+           COALESCE(c.id, ${consumerTxt}) AS consumer_id
     FROM relations r
-    LEFT JOIN entities c ON r.${consumerSide} = c.id
+    JOIN id_map mf ON mf.n = r.from_id
+    JOIN id_map mt ON mt.n = r.to_id
+    LEFT JOIN entities c ON ${consumerTxt} = c.id
     LEFT JOIN scopes sc ON c.scope_id = sc.id
     LEFT JOIN files f ON sc.file_id = f.id
     LEFT JOIN symbols s ON s.entity_id = c.id
@@ -861,7 +871,7 @@ function collectConsumers(
         consumerSelect("to_id"),
         chunk(ids, ID_CHUNK),
         (placeholders) => `
-          WHERE r.from_id IN (${placeholders})
+          WHERE r.from_id IN (SELECT n FROM id_map WHERE txt IN (${placeholders}))
             AND r.kind IN (${kindPlaceholders})
           ORDER BY r.kind, file, s.name`,
         forwardKinds,
@@ -874,7 +884,7 @@ function collectConsumers(
         consumerSelect("from_id"),
         chunk(ids, ID_CHUNK),
         (placeholders) => `
-          WHERE r.to_id IN (${placeholders})
+          WHERE r.to_id IN (SELECT n FROM id_map WHERE txt IN (${placeholders}))
             AND r.kind IN (${kindPlaceholders})
           ORDER BY r.kind, file, s.name`,
         backwardKinds,
@@ -887,7 +897,7 @@ function collectConsumers(
         chunk(files, ID_CHUNK),
         (placeholders) => `
           WHERE r.kind = 'dynamic-import'
-            AND r.to_id IN (${placeholders})
+            AND r.to_id IN (SELECT n FROM id_map WHERE txt IN (${placeholders}))
           ORDER BY r.kind, file, s.name`,
         [],
       );

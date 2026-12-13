@@ -511,19 +511,47 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
 
                     INSERT OR IGNORE INTO main.exports (id, scope_id, symbol_id, entity_id, name, is_default)
                     SELECT '{}' || id, '{}' || scope_id, CASE WHEN symbol_id IS NOT NULL THEN '{}' || symbol_id ELSE NULL END, CASE WHEN entity_id IS NOT NULL THEN '{}' || entity_id ELSE NULL END, name, is_default FROM {}.exports;
-
-                    INSERT OR IGNORE INTO main.relations (from_id, to_id, kind, line, column, data_json)
-                    SELECT '{}' || from_id, '{}' || to_id, kind, line, column, data_json FROM {}.relations;
-                ", 
+                ",
                     pkg_id, name, version.as_deref().unwrap_or("0.0.0"), pkg_path,
                     offset, path_expr, pkg_id, pkg_alias,
                     prefix, offset, prefix, prefix, pkg_alias,
                     prefix, prefix, pkg_alias,
                     prefix, prefix, prefix, pkg_alias,
                     prefix, offset, prefix, prefix, prefix, pkg_alias,
-                    prefix, prefix, prefix, prefix, pkg_alias,
-                    prefix, prefix, pkg_alias
+                    prefix, prefix, prefix, prefix, pkg_alias
                 )).unwrap();
+
+                // Relations endpoints are id_map integers in schema v21+
+                // caches; reconstruct text ids (prefixed as before).
+                // Older caches without id_map copy verbatim.
+                let has_id_map: bool = conn
+                    .query_row(
+                        &format!(
+                            "SELECT COUNT(*) FROM {}.sqlite_master WHERE type = 'table' AND name = 'id_map'",
+                            pkg_alias
+                        ),
+                        [],
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map(|n| n > 0)
+                    .unwrap_or(false);
+                let relations_batch = if has_id_map {
+                    format!(
+                        "INSERT OR IGNORE INTO main.relations (from_id, to_id, kind, line, column, data_json) \
+                         SELECT '{0}' || mf.txt, '{0}' || mt.txt, r.kind, r.line, r.column, r.data_json \
+                         FROM {1}.relations r \
+                         JOIN {1}.id_map mf ON mf.n = r.from_id \
+                         JOIN {1}.id_map mt ON mt.n = r.to_id;",
+                        prefix, pkg_alias
+                    )
+                } else {
+                    format!(
+                        "INSERT OR IGNORE INTO main.relations (from_id, to_id, kind, line, column, data_json) \
+                         SELECT '{0}' || from_id, '{0}' || to_id, kind, line, column, data_json FROM {1}.relations;",
+                        prefix, pkg_alias
+                    )
+                };
+                conn.execute_batch(&relations_batch).unwrap();
 
                 conn.execute(&format!("DETACH DATABASE {}", pkg_alias), [])
                     .unwrap();
@@ -539,8 +567,22 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                 .filter_map(|r| r.ok())
                 .collect();
 
+            // Relations endpoints are id_map integers in schema v21+
+            // caches; older caches copy relations verbatim.
+            let source_has_id_map = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM source.sqlite_master WHERE type = 'table' AND name = 'id_map'",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .map(|n| n > 0)
+                .unwrap_or(false);
+
             for table in tables {
-                if !table.starts_with("sqlite_") && !table.starts_with("out_") {
+                if !table.starts_with("sqlite_")
+                    && !table.starts_with("out_")
+                    && !(source_has_id_map && table == "relations")
+                {
                     conn.execute_batch(&format!(
                         "DROP TABLE IF EXISTS main.\"{0}\"; CREATE TABLE main.\"{0}\" AS SELECT * FROM source.\"{0}\"",
                         table
@@ -548,6 +590,19 @@ pub fn run_component_task_sqlite(context: TaskContext) -> Result<Buffer> {
                         Error::from_reason(format!("Failed to copy table {}: {}", table, e))
                     })?;
                 }
+            }
+            if source_has_id_map {
+                conn.execute_batch(
+                    "DROP TABLE IF EXISTS main.relations;
+                     CREATE TABLE main.relations AS
+                     SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id,
+                            r.kind, r.line, r.column, r.data_json
+                     FROM source.relations r
+                     JOIN source.id_map mf ON mf.n = r.from_id
+                     JOIN source.id_map mt ON mt.n = r.to_id",
+                ).map_err(|e| {
+                    Error::from_reason(format!("Failed to copy table relations: {}", e))
+                })?;
             }
         }
     }

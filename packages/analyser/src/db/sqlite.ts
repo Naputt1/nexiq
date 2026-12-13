@@ -253,6 +253,16 @@ export class SqliteDB extends BaseSqliteDB {
    * one grouped pass per connection keeps warm analysis at blob-path speed.
    */
   private varRowsByFile: Map<number, FileVarRows> | undefined;
+  /**
+   * Relations endpoint dictionary (schema v21): text id -> integer key,
+   * loaded lazily on first write and extended append-only. Pruned in
+   * deleteStaleFiles when no relation references an entry any more.
+   * Single-writer by construction (the package master owns writes), so
+   * no cross-process coordination is needed.
+   */
+  private idMap: Map<string, number> | undefined;
+  private nextId = 1;
+  private insertIdMapStmt!: Database.Statement;
   constructor(dbPath: string, options: { readonly?: boolean } = {}) {
     let resolvedPath = dbPath;
 
@@ -393,8 +403,8 @@ export class SqliteDB extends BaseSqliteDB {
     // file_id delete cannot reach; symbols are included alongside entities.
     this.deleteRelationsByScopeStmt = this.db.prepare(
       "DELETE FROM relations WHERE from_id IN (" +
-        "SELECT e.id FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? " +
-        "UNION SELECT sym.id FROM symbols sym JOIN scopes s ON sym.scope_id = s.id WHERE s.file_id = ?)",
+        "SELECT m.n FROM id_map m JOIN entities e ON e.id = m.txt JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? " +
+        "UNION SELECT m.n FROM id_map m JOIN symbols sym ON sym.id = m.txt JOIN scopes s ON sym.scope_id = s.id WHERE s.file_id = ?)",
     );
 
     this.deleteRelationsByFileStmt = this.db.prepare(
@@ -427,6 +437,10 @@ export class SqliteDB extends BaseSqliteDB {
       ON CONFLICT(from_id, to_id, kind, line, column) DO UPDATE SET
         data_json = COALESCE(excluded.data_json, relations.data_json)
     `);
+
+    this.insertIdMapStmt = this.db.prepare(
+      "INSERT INTO id_map (n, txt) VALUES (?, ?)",
+    );
 
     this.insertFileRunStatusStmt = this.db.prepare(`
       INSERT OR REPLACE INTO file_run_status
@@ -463,8 +477,12 @@ export class SqliteDB extends BaseSqliteDB {
       // not be rehydrated into a file's in-memory relations, or a warm run
       // would differ from a cold one. The file path is selected for the usage
       // occurrence rebuild (`data_json` no longer duplicates it).
-      `SELECT rel.*, f.path AS row_file_path FROM relations rel
+      `SELECT rel.file_id, mf.txt AS from_id, mt.txt AS to_id, rel.kind,
+              rel.line, rel.column, rel.data_json, f.path AS row_file_path
+       FROM relations rel
        JOIN files f ON f.id = rel.file_id
+       JOIN id_map mf ON mf.n = rel.from_id
+       JOIN id_map mt ON mt.n = rel.to_id
        WHERE rel.file_id = ? AND rel.kind != 'import'
        ORDER BY rel.rowid`,
     );
@@ -614,7 +632,8 @@ export class SqliteDB extends BaseSqliteDB {
     // file_blobs/file_blocked_vars JSON gzip-compressed and drops
     // idx_entities_scope (the (scope_id, kind) composite covers it). v20
     // drops idx_renders_hierarchy / idx_file_run_status_file (no SQL
-    // filters by those columns). WITHOUT ROWID relations was tried for
+    // filters by those columns). v21 interns relations endpoints as
+    // integers into id_map. WITHOUT ROWID relations was tried for
     // v20 and reverted: fresh DBs measured larger (secondary indexes
     // carry the full PK; clustered inserts land in analysis order).
     // Package DBs are rebuildable
@@ -625,6 +644,7 @@ export class SqliteDB extends BaseSqliteDB {
       // Force recreation of affected tables to apply new schema/FK changes
       this.db.exec(`
         DROP TABLE IF EXISTS relations;
+        DROP TABLE IF EXISTS id_map;
         DROP TABLE IF EXISTS exports;
         DROP TABLE IF EXISTS renders;
         DROP TABLE IF EXISTS symbols;
@@ -839,10 +859,15 @@ export class SqliteDB extends BaseSqliteDB {
         FOREIGN KEY (scope_id) REFERENCES scopes (id) ON DELETE CASCADE
       );
 
+      -- v21: endpoints are INTEGER keys into id_map (text id stored once
+      -- per DB instead of in every row + PK autoindex + both secondary
+      -- indexes; measured -28.5% whole-DB on the relations-inclusive
+      -- prototype). Readers reconstruct text via id_map joins; the
+      -- logical contract (string ids) is unchanged above this layer.
       CREATE TABLE IF NOT EXISTS relations (
         file_id INTEGER, -- Optional, for cascading deletes
-        from_id TEXT NOT NULL, -- Can be symbol_id or entity_id depending on context
-        to_id TEXT NOT NULL,
+        from_id INTEGER NOT NULL, -- id_map.n; can be symbol_id or entity_id depending on context
+        to_id INTEGER NOT NULL,
         kind TEXT NOT NULL,
         line INTEGER,
         column INTEGER,
@@ -850,6 +875,12 @@ export class SqliteDB extends BaseSqliteDB {
         PRIMARY KEY (from_id, to_id, kind, line, column),
         FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS id_map (
+        n INTEGER PRIMARY KEY,
+        txt TEXT NOT NULL
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_id_map_txt ON id_map (txt);
 
       -- No idx_entities_scope: idx_entities_scope_kind below serves every
       -- scope_id-only lookup via its (scope_id) prefix, so a standalone
@@ -1627,8 +1658,8 @@ export class SqliteDB extends BaseSqliteDB {
       for (const rel of batch.relations) {
         rows.push([
           fileId,
-          rel.from_id,
-          rel.to_id,
+          this.internId(rel.from_id),
+          this.internId(rel.to_id),
           rel.kind,
           rel.line ?? 0,
           rel.column ?? -1,
@@ -1641,6 +1672,47 @@ export class SqliteDB extends BaseSqliteDB {
         rows,
       );
     }
+  }
+
+  /** Load (once) the id dictionary and continue numbering after its max. */
+  private loadIdMap(): Map<string, number> {
+    if (!this.idMap) {
+      this.idMap = new Map();
+      let max = 0;
+      const rows = this.db
+        .prepare("SELECT n, txt FROM id_map")
+        .all() as { n: number; txt: string }[];
+      for (const row of rows) {
+        this.idMap.set(row.txt, row.n);
+        if (row.n > max) max = row.n;
+      }
+      this.nextId = max + 1;
+    }
+    return this.idMap;
+  }
+
+  /** Integer key for a text id, inserting a dictionary row when new. */
+  private internId(txt: string): number {
+    const map = this.loadIdMap();
+    const hit = map.get(txt);
+    if (hit !== undefined) return hit;
+    const n = this.nextId++;
+    map.set(txt, n);
+    this.insertIdMapStmt.run(n, txt);
+    return n;
+  }
+
+  /**
+   * Drop dictionary entries no relation references anymore (deleted
+   * files' entities). Only relations endpoints use the dictionary in
+   * this schema phase, so the anti-join is exact.
+   */
+  private pruneIdMap(): void {
+    this.db.exec(
+      "DELETE FROM id_map WHERE n NOT IN (" +
+        "SELECT from_id FROM relations UNION SELECT to_id FROM relations)",
+    );
+    this.idMap = undefined;
   }
 
   public deleteFile(filePath: string) {
@@ -1681,6 +1753,7 @@ export class SqliteDB extends BaseSqliteDB {
         this.invalidateVarBackfill(stalePath);
       }
       this.varRowsByFile = undefined;
+      this.pruneIdMap();
       this.vacuumIfNeeded();
       this.checkpointWal();
     }
@@ -2078,12 +2151,14 @@ export class SqliteDB extends BaseSqliteDB {
       const chunk = filePaths.slice(i, i + chunkSize);
       const placeholders = chunk.map(() => "?").join(", ");
       const ownedIds = `
-        SELECT e.id FROM entities e
+        SELECT m.n FROM id_map m
+        JOIN entities e ON e.id = m.txt
         JOIN scopes s ON e.scope_id = s.id
         JOIN files f ON s.file_id = f.id
         WHERE f.path IN (${placeholders})
         UNION
-        SELECT sy.id FROM symbols sy
+        SELECT m.n FROM id_map m
+        JOIN symbols sy ON sy.id = m.txt
         JOIN scopes s ON sy.scope_id = s.id
         JOIN files f ON s.file_id = f.id
         WHERE f.path IN (${placeholders})
@@ -2113,8 +2188,8 @@ export class SqliteDB extends BaseSqliteDB {
       (edgeList: DataEdge[]) => {
         for (const edge of edgeList) {
           this.upsertEdgeStmt.run(
-            edge.from,
-            edge.to,
+            this.internId(edge.from),
+            this.internId(edge.to),
             edge.label,
             edge.line ?? 0,
             edge.column ?? -1,
@@ -2150,8 +2225,8 @@ export class SqliteDB extends BaseSqliteDB {
             | undefined;
           this.insertRelationStmt.run(
             fileRow?.id ?? null,
-            row.fromId,
-            row.toId,
+            this.internId(row.fromId),
+            this.internId(row.toId),
             "import",
             0,
             -1,

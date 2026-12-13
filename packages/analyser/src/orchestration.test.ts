@@ -1993,7 +1993,7 @@ export function ClosureHost() {
       try {
         const rows = db
           .prepare(
-            "SELECT from_id, to_id, line FROM relations WHERE file_id IS NULL AND kind = 'render' ORDER BY rowid",
+            "SELECT mf.txt AS from_id, mt.txt AS to_id, r.line FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.file_id IS NULL AND r.kind = 'render' ORDER BY r.rowid",
           )
           .all() as { from_id: string; to_id: string; line: number }[];
         return rows.map((row) => `${row.from_id}:${row.to_id}:${row.line}`);

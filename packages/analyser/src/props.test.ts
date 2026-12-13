@@ -127,7 +127,7 @@ describe("prop access extraction", () => {
     const tagsProp = props.find((p) => p.name === "tags")!;
     const relations = db.db
       .prepare(
-        "SELECT from_id, to_id, kind, data_json FROM relations WHERE kind = 'usage-read' AND from_id = ?",
+        "SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-read' AND mf.txt = ?",
       )
       .all(tagsProp.id) as RelationRow[];
     expect(relations.length).toBeGreaterThan(0);
@@ -169,7 +169,7 @@ describe("prop access extraction", () => {
     const titleProp = props.find((p) => p.name === "title")!;
     const read = db.db
       .prepare(
-        "SELECT * FROM relations WHERE kind = 'usage-read' AND from_id = ?",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-read' AND mf.txt = ?",
       )
       .get(titleProp.id) as RelationRow | undefined;
     expect(read?.to_id).toBe(component);
@@ -197,7 +197,7 @@ describe("prop access extraction", () => {
 
     const relation = db.db
       .prepare(
-        "SELECT * FROM relations WHERE kind = 'usage-read' AND from_id = ?",
+        "SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'usage-read' AND mf.txt = ?",
       )
       .get(userProp!.id) as RelationRow | undefined;
     expect(relation?.to_id).toBe(component);

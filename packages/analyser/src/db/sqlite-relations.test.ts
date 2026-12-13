@@ -100,7 +100,7 @@ describe("relations persistence across runs", () => {
     db.saveEdges(edges);
 
     const rows = db.db
-      .prepare("SELECT file_id FROM relations ORDER BY kind, from_id")
+      .prepare("SELECT r.file_id FROM relations r JOIN id_map mf ON mf.n = r.from_id ORDER BY r.kind, mf.txt")
       .all() as { file_id: number | null }[];
     expect(rows).toHaveLength(3);
     expect(rows.every((r) => r.file_id !== null)).toBe(true);
@@ -180,7 +180,7 @@ describe("cross-package import relations", () => {
   function importRows(db: SqliteDB) {
     return db.db
       .prepare(
-        "SELECT from_id, to_id, kind, line, column, file_id FROM relations WHERE kind = 'import' ORDER BY to_id",
+        "SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind, r.line, r.column, r.file_id FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'import' ORDER BY mt.txt",
       )
       .all() as {
       from_id: string;

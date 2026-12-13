@@ -1808,10 +1808,11 @@ export class ProjectManager {
             e_to.line,
             e_to.column
           FROM relations rel
-          JOIN entities e_to ON rel.to_id = e_to.id
+          JOIN id_map mt ON mt.n = rel.to_id
+          JOIN entities e_to ON e_to.id = mt.txt
           JOIN scopes sc_to ON e_to.scope_id = sc_to.id
           JOIN files f ON sc_to.file_id = f.id
-          WHERE rel.from_id = ? AND rel.kind = 'render'
+          WHERE rel.from_id = (SELECT n FROM id_map WHERE txt = ?) AND rel.kind = 'render'
         `,
           )
           .all(def.entity_id) as Array<{
@@ -1845,7 +1846,7 @@ export class ProjectManager {
     const reExports = project
       .db!.db.prepare(
         `
-        SELECT rel.from_id, rel.to_id,
+        SELECT mf.txt AS from_id, mt.txt AS to_id,
                NULLIF(rel.line, 0) AS line, NULLIF(rel.column, -1) AS column,
                rel.data_json,
                f.path AS barrel_file,
@@ -1853,8 +1854,10 @@ export class ProjectManager {
                e.line AS target_line, e.column AS target_column,
                tf.path AS target_file
         FROM relations rel
+        JOIN id_map mf ON mf.n = rel.from_id
+        JOIN id_map mt ON mt.n = rel.to_id
         JOIN files f ON rel.file_id = f.id
-        LEFT JOIN entities e ON e.id = rel.to_id
+        LEFT JOIN entities e ON e.id = mt.txt
         LEFT JOIN scopes sc ON e.scope_id = sc.id
         LEFT JOIN files tf ON sc.file_id = tf.id
         WHERE rel.kind = 're-export'
@@ -1986,16 +1989,18 @@ export class ProjectManager {
                e_from.name as in_name,
                f.path as file
         FROM relations rel
-        JOIN entities e_from ON rel.from_id = e_from.id
+        JOIN id_map mf ON mf.n = rel.from_id
+        JOIN id_map mt ON mt.n = rel.to_id
+        JOIN entities e_from ON e_from.id = mf.txt
         JOIN scopes sc_from ON e_from.scope_id = sc_from.id
         JOIN files f ON sc_from.file_id = f.id
         WHERE rel.kind = 'usage-render-call'
           AND json_extract(rel.data_json, '$.displayLabel') IN (${labelPlaceholders})
           AND (
-            rel.to_id LIKE 'symbol:import:%'
+            mt.txt LIKE 'symbol:import:%'
             OR EXISTS (
               SELECT 1 FROM entities e_to
-              WHERE e_to.id = rel.to_id AND e_to.kind = 'component'
+              WHERE e_to.id = mt.txt AND e_to.kind = 'component'
             )
           )
       `,
@@ -2097,9 +2102,10 @@ export class ProjectManager {
                ur.data_json,
                f.path as file
         FROM relations ur
+        JOIN id_map mf ON mf.n = ur.from_id
         JOIN files f ON ur.file_id = f.id
         WHERE ur.kind = 'usage-read'
-          AND ur.from_id LIKE 'symbol:import:%'
+          AND mf.txt LIKE 'symbol:import:%'
           AND json_extract(ur.data_json, '$.displayLabel') IN (${labelPlaceholders})
       `,
         )
@@ -2617,10 +2623,12 @@ export class ProjectManager {
         .prepare(
           `SELECT f1.path AS a, f2.path AS b, fr.path AS rec
            FROM relations r
-           JOIN entities e1 ON e1.id = r.from_id
+           JOIN id_map mf ON mf.n = r.from_id
+           JOIN id_map mt ON mt.n = r.to_id
+           JOIN entities e1 ON e1.id = mf.txt
            JOIN scopes s1 ON s1.id = e1.scope_id
            JOIN files f1 ON f1.id = s1.file_id
-           JOIN entities e2 ON e2.id = r.to_id
+           JOIN entities e2 ON e2.id = mt.txt
            JOIN scopes s2 ON s2.id = e2.scope_id
            JOIN files f2 ON f2.id = s2.file_id
            JOIN files fr ON fr.id = r.file_id
@@ -3604,11 +3612,12 @@ export class ProjectManager {
                         COALESCE(s.name, e_parent.name, '') as name,
                         f.path as file
         FROM relations rel
-        JOIN entities e_parent ON rel.to_id = e_parent.id
+        JOIN id_map mt ON mt.n = rel.to_id
+        JOIN entities e_parent ON e_parent.id = mt.txt
         LEFT JOIN symbols s ON s.entity_id = e_parent.id
         JOIN scopes sc ON e_parent.scope_id = sc.id
         JOIN files f ON sc.file_id = f.id
-        WHERE rel.from_id = ? AND rel.kind = 'render'
+        WHERE rel.from_id = (SELECT n FROM id_map WHERE txt = ?) AND rel.kind = 'render'
           AND e_parent.kind = 'component'
       `);
       for (const entityId of startEntityIds) {
@@ -3629,8 +3638,9 @@ export class ProjectManager {
     const usageParents: RenderedByRow[] = [];
     for (const source of sources) {
       const usageOwnerStmt = source.db.prepare(`
-        SELECT DISTINCT rel.from_id, f.path as file
+        SELECT DISTINCT mf.txt AS from_id, f.path as file
         FROM relations rel
+        JOIN id_map mf ON mf.n = rel.from_id
         JOIN files f ON rel.file_id = f.id
         WHERE rel.kind = 'usage-render-call'
           AND json_extract(rel.data_json, '$.displayLabel') = ?
@@ -3760,11 +3770,12 @@ export class ProjectManager {
                e_other.kind as other_kind,
                e_other.type as other_type
         FROM relations r
-        JOIN entities e_other ON r.${joinCol} = e_other.id
+        JOIN id_map m_other ON m_other.n = r.${joinCol}
+        JOIN entities e_other ON e_other.id = m_other.txt
         JOIN scopes sc_other ON e_other.scope_id = sc_other.id
         JOIN files f ON sc_other.file_id = f.id
         LEFT JOIN symbols ${selectCols} ON ${selectCols}.entity_id = e_other.id
-        WHERE r.${dirLabel === "outgoing" ? "from_id" : "to_id"} = ? ${kindFilter}
+        WHERE r.${dirLabel === "outgoing" ? "from_id" : "to_id"} = (SELECT n FROM id_map WHERE txt = ?) ${kindFilter}
         ORDER BY r.kind, r.line
       `,
         )
@@ -3900,7 +3911,7 @@ export class ProjectManager {
       resolveFile: (file: string) => string,
     ): UsageSource => ({
       owners: db.prepare(
-        `SELECT DISTINCT from_id FROM relations WHERE kind = 'usage-render-call' AND json_extract(data_json, '$.displayLabel') = ?`,
+        `SELECT DISTINCT mf.txt AS from_id FROM relations r JOIN id_map mf ON mf.n = r.from_id WHERE r.kind = 'usage-render-call' AND json_extract(r.data_json, '$.displayLabel') = ?`,
       ) as unknown as UsageSource["owners"],
       resolve: db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL) as unknown as UsageSource["resolve"],
       mapFile: resolveFile,
@@ -3911,15 +3922,16 @@ export class ProjectManager {
     const traceSources: TraceSource[] = sources.map((source) => ({
       source,
       findParent: source.db.prepare(`
-        SELECT DISTINCT rel.to_id as parent_entity_id,
+        SELECT DISTINCT mt.txt as parent_entity_id,
                COALESCE(s_parent.name, e_parent.name, '') as parent_name,
                f_parent.path as parent_file
         FROM relations rel
-        JOIN entities e_parent ON rel.to_id = e_parent.id
+        JOIN id_map mt ON mt.n = rel.to_id
+        JOIN entities e_parent ON e_parent.id = mt.txt
         LEFT JOIN symbols s_parent ON s_parent.entity_id = e_parent.id
         JOIN scopes sc_parent ON e_parent.scope_id = sc_parent.id
         JOIN files f_parent ON sc_parent.file_id = f_parent.id
-        WHERE rel.from_id = ? AND rel.kind = 'render'
+        WHERE rel.from_id = (SELECT n FROM id_map WHERE txt = ?) AND rel.kind = 'render'
           AND e_parent.kind = 'component'
       `),
       findRender: source.db.prepare(`

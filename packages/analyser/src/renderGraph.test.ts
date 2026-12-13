@@ -116,7 +116,7 @@ describe("render graph extraction", () => {
     }
 
     const relations = db.db
-      .prepare("SELECT from_id, to_id, kind FROM relations WHERE kind = 'render'")
+      .prepare("SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'render'")
       .all() as RelationRow[];
     expect(relations).toEqual(
       expect.arrayContaining([
@@ -202,7 +202,7 @@ describe("render graph extraction", () => {
 
       const edge = db.db
         .prepare(
-          "SELECT from_id, to_id FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
+          "SELECT mf.txt AS from_id, mt.txt AS to_id FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'render' AND mf.txt = ? AND mt.txt = ?",
         )
         .get(entity!.id, consumer!.id) as RelationRow | undefined;
       expect(edge).toBeDefined();
@@ -278,7 +278,7 @@ describe("render graph extraction", () => {
     for (const sourceId of [real!.id, defaultThing!.id]) {
       const edge = db.db
         .prepare(
-          "SELECT from_id, to_id FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
+          "SELECT mf.txt AS from_id, mt.txt AS to_id FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'render' AND mf.txt = ? AND mt.txt = ?",
         )
         .get(sourceId, consumer!.id) as RelationRow | undefined;
       expect(edge).toBeDefined();
@@ -337,7 +337,7 @@ describe("render graph extraction", () => {
 
       const edge = db.db
         .prepare(
-          "SELECT from_id, to_id FROM relations WHERE kind = 'render' AND from_id = ? AND to_id = ?",
+          "SELECT mf.txt AS from_id, mt.txt AS to_id FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'render' AND mf.txt = ? AND mt.txt = ?",
         )
         .get(child!.id, app!.id) as RelationRow | undefined;
       expect(edge).toBeDefined();

@@ -10,6 +10,17 @@ import {
   type UnusedExportsOptions,
 } from "./unusedExports.js";
 
+/** Relations endpoints are id_map integers (schema v21); intern text ids. */
+function internId(db: Database.Database, txt: string): number {
+  const row = db
+    .prepare("SELECT n FROM id_map WHERE txt = ?")
+    .get(txt) as { n: number } | undefined;
+  if (row) return row.n;
+  return Number(
+    db.prepare("INSERT INTO id_map (txt) VALUES (?)").run(txt).lastInsertRowid,
+  );
+}
+
 interface FixtureExport {
   name: string | null;
   kind?: string;
@@ -133,8 +144,8 @@ describe("findUnusedExportCandidates", () => {
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         fileIds.get(relation.filePath) ?? null,
-        relation.from,
-        relation.to,
+        internId(db, relation.from),
+        internId(db, relation.to),
         relation.kind,
         relation.line ?? relationCounter,
         relation.column ?? 0,

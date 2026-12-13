@@ -73,7 +73,7 @@ describe("multi-row INSERT OR REPLACE duplicate keys", () => {
   function rows() {
     return db.db
       .prepare(
-        "SELECT from_id, to_id, kind, data_json FROM relations ORDER BY from_id, to_id",
+        "SELECT mf.txt AS from_id, mt.txt AS to_id, r.kind, r.data_json FROM relations r JOIN id_map mf ON mf.n = r.from_id JOIN id_map mt ON mt.n = r.to_id ORDER BY mf.txt, mt.txt",
       )
       .all() as {
       from_id: string;

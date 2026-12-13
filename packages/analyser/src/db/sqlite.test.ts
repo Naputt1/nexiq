@@ -201,6 +201,62 @@ describe("SqliteDB Recovery", () => {
     db.close();
   });
 
+  it("stores relations endpoints as id_map integers and reads text back", () => {
+    const file = new AnalyserFile();
+    file.load(
+      {
+        path: "/intern.ts",
+        fingerPrint: "1:1",
+        hash: "intern-hash",
+        package_id: undefined,
+        import: {},
+        export: {},
+        starExports: [],
+        defaultExport: null,
+        tsTypes: {},
+        var: {},
+        relations: [
+          {
+            from_id: "a",
+            to_id: "b",
+            kind: "usage-read",
+            line: 1,
+            column: 2,
+            data_json: null,
+          },
+        ],
+      },
+      true,
+    );
+    const db = new SqliteDB(path.join(tmpDir, "intern.sqlite"));
+    db.db
+      .prepare(
+        "INSERT INTO analysis_runs (id, src_dir, status, started_at) VALUES (?, ?, ?, ?)",
+      )
+      .run("run-intern", tmpDir, "running", new Date().toISOString());
+    db.saveFileResultsBatch([file], "run-intern");
+
+    const row = db.db
+      .prepare("SELECT from_id, to_id FROM relations")
+      .get() as { from_id: number; to_id: number };
+    expect(Number.isInteger(row.from_id)).toBe(true);
+    expect(
+      (
+        db.db
+          .prepare("SELECT txt FROM id_map WHERE n = ?")
+          .get(row.from_id) as { txt: string }
+      ).txt,
+    ).toBe("a");
+    expect(db.loadFileResults("/intern.ts")?.relations?.[0]?.from_id).toBe("a");
+
+    // Dictionary rows with no remaining references are pruned.
+    db.deleteStaleFiles(new Set());
+    expect(
+      db.db.prepare("SELECT COUNT(*) AS n FROM id_map").get() as { n: number },
+    ).toEqual({ n: 0 });
+    db.close();
+  });
+
   it("saveFileResultsBatch writes the same rows as per-file saveFileResultsForRun", async () => {
     const projectDir = path.join(tmpDir, "project");
     fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });

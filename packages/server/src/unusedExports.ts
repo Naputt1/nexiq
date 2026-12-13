@@ -338,13 +338,13 @@ function buildEvidenceReader(sources: readonly UnusedExportSource[]) {
       SELECT
         (SELECT COUNT(*) FROM relations
          WHERE kind NOT IN ('parent-child', 're-export', 'render')
-           AND (to_id = ? OR (kind = 'import' AND from_id = ?)))
+           AND (to_id = (SELECT n FROM id_map WHERE txt = ?) OR (kind = 'import' AND from_id = (SELECT n FROM id_map WHERE txt = ?))))
           AS incoming_uses,
         (SELECT COUNT(*) FROM relations
-         WHERE from_id = ? AND kind = 'render')
+         WHERE from_id = (SELECT n FROM id_map WHERE txt = ?) AND kind = 'render')
           AS outgoing_renders,
         (SELECT COUNT(*) FROM relations
-         WHERE to_id = ? OR (kind = 'import' AND from_id = ?))
+         WHERE to_id = (SELECT n FROM id_map WHERE txt = ?) OR (kind = 'import' AND from_id = (SELECT n FROM id_map WHERE txt = ?)))
           AS relations_checked
     `,
     ),
@@ -376,7 +376,7 @@ function buildEvidenceReader(sources: readonly UnusedExportSource[]) {
  */
 function buildDynamicImportTargetReader(source: UnusedExportSource) {
   const statement = source.db.prepare(
-    "SELECT DISTINCT to_id FROM relations WHERE kind = 'dynamic-import'",
+    "SELECT DISTINCT mt.txt AS to_id FROM relations r JOIN id_map mt ON mt.n = r.to_id WHERE r.kind = 'dynamic-import'",
   );
   return (): Set<string> => {
     const rows = statement.all() as Array<{ to_id: string }>;
@@ -392,7 +392,7 @@ function buildBarrelReader(source: UnusedExportSource) {
     SELECT DISTINCT f.path AS file
     FROM relations r
     JOIN files f ON f.id = r.file_id
-    WHERE r.kind = 're-export' AND r.to_id = ?
+    WHERE r.kind = 're-export' AND r.to_id = (SELECT n FROM id_map WHERE txt = ?)
   `,
   );
   return (evidenceId: string): Set<string> => {
