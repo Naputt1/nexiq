@@ -1,8 +1,10 @@
 # Next phase: make the nexiq agent arm cheaper than grep (post phase 11)
 
 Status: planning. Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
-evergreen rerun (`correctness_2026-12-13T17-38-32.759Z.json`), per-query
-attribution over all three artifacts. Tuned Muse run in flight at writing.
+reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
++0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
+advantage +0.02, API −39.9%, calls +35.4%), per-query attribution over all
+four artifacts.
 
 ## What the attribution shows (2026-12-13)
 

@@ -675,7 +675,15 @@ after switching the `.env`-pinned key to the second account; no run in
 either suite errored on quota.
 
 Artifacts: evergreen `correctness_2026-12-13T15-58-43.452Z.json`,
-tuned `correctness_2026-12-13T17-10-01.008Z.json`.
+tuned `correctness_2026-12-13T17-10-01.008Z.json`. Same suites under
+Muse Ember 1.1 Free (`NEXIQ_BENCH_MODEL=muse-ember-1.1-free`):
+evergreen `correctness_2026-12-13T17-38-32.759Z.json` (agent 0.66 vs
+0.51, advantage +0.15; API −93.3%, local −20.5%, calls −10.7%) and
+tuned `correctness_2026-12-13T18-08-44.989Z.json` (agent 0.88 vs 0.86,
+advantage +0.02, silent-miss 4% both arms; API −39.9%, local −45.5%,
+calls +35.4%; tool hard-F1 0.85 again). Accuracy advantage is
+model-dependent; the token deficit is not — see
+`plan/agent-cost-next-phase.md` for per-query attribution.
 
 | corpus | arm | macro-F1 | mean API tok | mean local tok | calls |
 |---|---|---|---|---|---|

@@ -52,8 +52,9 @@ Two different numbers, often conflated:
   tokens **+74%** (156k vs 90k mean), tool calls −14%; evergreen (10
   queries) macro-F1 0.59 vs 0.66, API tokens **+152%** (198k vs 79k),
   calls +21%. Tool layer on the same runs: evergreen hard macro-F1 0.90 /
-  silent-miss 0% (pass), tuned 0.85 / 4% (below the 0.90 gate). Full
-  tables in VERDICT.md, phase 11.
+  silent-miss 0% (pass), tuned 0.85 / 4% (below the 0.90 gate). The same
+  pattern holds under Muse Ember 1.1 Free: F1 advantage +0.15/+0.02 but
+  API tokens +93%/+40%. Full tables in VERDICT.md, phase 11.
 
 > Earlier figures (−35% tokens tuned, −23% evergreen, equal accuracy)
 > came from local once-per-message token estimates in a prior harness
