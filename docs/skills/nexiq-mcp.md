@@ -28,18 +28,25 @@ Two rules keep the win:
 2. **Do not re-verify a verified answer with grep.** If the graph returned a non-empty answer with
    `completeness: "verified"` (or no `completeness` field), it is the answer; grep costs the tokens
    the graph just saved.
+3. **Budget your calls.** Every tool call re-sends the whole conversation, so iterate sparingly:
+   batch symbol lookups (`queries[]`), prefer one `get_task_context` over several single-symbol
+   calls, and if ~6 calls in the answer still isn't converging, fall back to grep once — then answer
+   with the best evidence instead of hunting further.
 
 Measured with graph-first steering on renderer queries: 3 tool calls instead of 6, ~50% fewer
-tokens than an unsteered agent. Across the full 15-sample head-to-head, graph-first was −32% tokens
-and −38% tool calls at identical accuracy.
+tokens than an unsteered agent (local token estimates, earlier harness). Under provider-reported
+usage the agent-loop cost advantage currently does **not** hold (see
+`benchmarks/cli/src/correctness/VERDICT.md`, phase 11) — the rules above are the mitigation being
+measured, not a settled win.
 
 ### What to expect
 
 Graph answers are equal-or-better *structured*: exact symbol usage sets, resolved render trees,
 prop chains, and raw tool output ~87% smaller than reading files. They are **not** guaranteed more
-correct than grep. Accuracy is a tie; the measured win is fewer tokens and calls. On a query the
-graph cannot answer, trying it first costs a penalty (worst measured +32% tokens), so a quick
-fallback matters more than persistence.
+correct than grep, and current measurements do not show a token win in the agent loop (VERDICT.md
+phase 11) — the win, when it holds, comes from the agent stopping early: structured answers plus
+the budget rule above, not from re-checking everything with grep. On a query the graph cannot
+answer, trying it first costs a penalty, so a quick fallback matters more than persistence.
 
 ### Completeness signal
 

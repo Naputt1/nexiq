@@ -95,6 +95,20 @@ describe("buildSystemPrompt", () => {
     expect(prompt).not.toContain("Declared workspace package roots");
   });
 
+  it("adds the symmetric grep strategy only when grepSteer is set", () => {
+    const base = {
+      projectRoot,
+      extractor: "definitionFiles" as const,
+      steer: false,
+      declaredSubProjects: [],
+    };
+    const plain = buildSystemPrompt(base);
+    expect(plain).not.toContain("TARGETED SEARCH FIRST");
+    const steered = buildSystemPrompt({ ...base, grepSteer: true });
+    expect(steered).toContain("TARGETED SEARCH FIRST");
+    expect(steered).not.toContain("GRAPH FIRST");
+  });
+
   it("tells the agent not to guess barrel paths", () => {
     const prompt = buildSystemPrompt({
       projectRoot,

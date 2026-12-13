@@ -132,6 +132,12 @@ export interface ScoredResult {
   apiTotalTokens?: number;
   /** Agent runs only: MCP tool calls made during the run. */
   toolCalls?: number;
+  /** Agent runs only: local tiktoken size of the tool schema sent per turn. */
+  schemaTokensPerTurn?: number;
+  /** Agent runs only: sum of local tiktoken sizes of tool results. */
+  toolResultTokens?: number;
+  /** Agent runs only: LLM turns taken. */
+  turns?: number;
 }
 
 export interface AggregateScore {
@@ -150,6 +156,12 @@ export interface AggregateScore {
   meanApiTotalTokens: number | null;
   /** Agent runs only: total MCP tool calls across runs; 0 for tool-layer aggregates. */
   totalToolCalls: number;
+  /** Agent runs only: mean per-turn tool-schema tokens; 0 for tool-layer aggregates. */
+  meanSchemaTokensPerTurn: number;
+  /** Agent runs only: mean summed tool-result tokens per run; 0 for tool-layer aggregates. */
+  meanToolResultTokens: number;
+  /** Agent runs only: mean LLM turns per run; 0 for tool-layer aggregates. */
+  meanTurns: number;
 }
 
 /** Percent token/call savings of the nexiq arm vs grep; null when not computable. */
