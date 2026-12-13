@@ -8,7 +8,7 @@ import type { Database } from "better-sqlite3";
  * cached database from a different version instead of silently reading a
  * partial schema.
  */
-export const ANALYSIS_SCHEMA_VERSION = 18; // v18: files.analysis_tier records index vs full completeness.
+export const ANALYSIS_SCHEMA_VERSION = 20; // v20: idx_renders_hierarchy and idx_file_run_status_file dropped (no SQL filters by those columns).
 
 /** Source tables every graph view consumer must be able to read. */
 export const ANALYSIS_SOURCE_TABLES = [

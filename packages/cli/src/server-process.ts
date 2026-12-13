@@ -305,7 +305,7 @@ export async function getServerStatus(port: number = BACKEND_PORT): Promise<Serv
 // ---------------------------------------------------------------------------
 
 export interface CacheEntry {
-  /** Project path (dir name inside ~/.nexiq/<hash>/<projectPath>) */
+  /** Project path (in-project .nexiq entry) or legacy ~/.nexiq dir name */
   label: string;
   /** Absolute path to the cache dir */
   cachePath: string;
@@ -337,24 +337,46 @@ function dirSizeBytes(dirPath: string): number {
   return total;
 }
 
-export function getCacheEntries(): CacheEntry[] {
-  if (!fs.existsSync(GLOBAL_NEXIQ_DIR)) return [];
-
+export function getCacheEntries(cwd: string = process.cwd()): CacheEntry[] {
   const entries: CacheEntry[] = [];
+  const seen = new Set<string>();
 
-  // The server stores project caches directly in ~/.nexiq/<encoded-project-path>/
-  const items = fs.readdirSync(GLOBAL_NEXIQ_DIR, { withFileTypes: true });
-  for (const item of items) {
-    if (!item.isDirectory()) continue;
-    const fullPath = path.join(GLOBAL_NEXIQ_DIR, item.name);
-    const stat = fs.statSync(fullPath);
-    const sizeBytes = dirSizeBytes(fullPath);
-    entries.push({
-      label: decodeURIComponent(item.name.replace(/_/g, "/")),
-      cachePath: fullPath,
-      sizeBytes,
-      lastModified: stat.mtime,
-    });
+  // Current server layout: caches live in-project at <project>/.nexiq.
+  const localDir = path.join(cwd, ".nexiq");
+  try {
+    if (fs.existsSync(localDir)) {
+      const stat = fs.statSync(localDir);
+      const sizeBytes = dirSizeBytes(localDir);
+      if (stat.isDirectory() && sizeBytes > 0) {
+        entries.push({
+          label: cwd,
+          cachePath: localDir,
+          sizeBytes,
+          lastModified: stat.mtime,
+        });
+        seen.add(path.resolve(localDir));
+      }
+    }
+  } catch {
+    // ignore unreadable in-project cache
+  }
+
+  // Legacy layout: ~/.nexiq/<encoded-project-path>/
+  if (fs.existsSync(GLOBAL_NEXIQ_DIR)) {
+    const items = fs.readdirSync(GLOBAL_NEXIQ_DIR, { withFileTypes: true });
+    for (const item of items) {
+      if (!item.isDirectory()) continue;
+      const fullPath = path.join(GLOBAL_NEXIQ_DIR, item.name);
+      if (seen.has(path.resolve(fullPath))) continue;
+      const stat = fs.statSync(fullPath);
+      const sizeBytes = dirSizeBytes(fullPath);
+      entries.push({
+        label: decodeURIComponent(item.name.replace(/_/g, "/")),
+        cachePath: fullPath,
+        sizeBytes,
+        lastModified: stat.mtime,
+      });
+    }
   }
 
   return entries.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());

@@ -1,5 +1,6 @@
 import path from "node:path";
 import type Database from "better-sqlite3";
+import { decodeBlobPayload } from "@nexiq/shared/db";
 
 import { isTestFile as isTestFilePath } from "./testFile.js";
 
@@ -497,11 +498,11 @@ function createAliasResolver(sources: ImpactSource[]): AliasResolver {
   ): string | null => {
     const row = source.db
       .prepare("SELECT data_json AS data FROM file_blobs WHERE path = ?")
-      .get(rawPath) as { data: string | null } | undefined;
+      .get(rawPath) as { data: string | Buffer | null } | undefined;
     if (!row?.data) return null;
     let parsed: unknown;
     try {
-      parsed = JSON.parse(row.data);
+      parsed = JSON.parse(decodeBlobPayload(row.data));
     } catch {
       return null;
     }

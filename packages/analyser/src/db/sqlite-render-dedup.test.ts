@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { analyzeProject } from "../lib.ts";
 import { SqliteDB } from "./sqlite.ts";
+import { decodeBlobPayload } from "@nexiq/shared/db";
 import type { ComponentFile, ComponentFileVar, ComponentInfoRender } from "@nexiq/shared";
 
 const APP = [
@@ -101,8 +102,8 @@ describe("sqlite blob render dedup", () => {
         expect(blobPath).toBeDefined();
         const row = db.db
           .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
-          .get(blobPath) as { data_json: string };
-        const stored = JSON.parse(row.data_json) as ComponentFile;
+          .get(blobPath) as { data_json: string | Buffer };
+        const stored = JSON.parse(decodeBlobPayload(row.data_json)) as ComponentFile;
 
         const refs = renderRefs(stored.var);
         expect(refs.some((r) => r.marker)).toBe(true);

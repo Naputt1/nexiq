@@ -140,6 +140,31 @@ describe("WorkspaceSqliteDB run pruning", () => {
     db.close();
   });
 
+  it("prunes package DB files no longer in the workspace registry", () => {
+    const pkgDir = path.join(tmpDir, "packages");
+    fs.mkdirSync(pkgDir, { recursive: true });
+    const keepPath = path.join(pkgDir, "keep.sqlite");
+    const stalePath = path.join(pkgDir, "stale.sqlite");
+    fs.writeFileSync(keepPath, "keep");
+    fs.writeFileSync(stalePath, "stale");
+    fs.writeFileSync(`${stalePath}-wal`, "wal");
+
+    const db = new WorkspaceSqliteDB(dbPath);
+    db.upsertWorkspacePackage({
+      package_id: "pkg@1.0.0",
+      name: "pkg",
+      version: "1.0.0",
+      path: path.join(tmpDir, "pkg"),
+      db_path: keepPath,
+    });
+    db.pruneStalePackageDbs();
+    db.close();
+
+    expect(fs.existsSync(keepPath)).toBe(true);
+    expect(fs.existsSync(stalePath)).toBe(false);
+    expect(fs.existsSync(`${stalePath}-wal`)).toBe(false);
+  });
+
   it("keeps retained runs readable after older runs are pruned", () => {
     const db = new WorkspaceSqliteDB(dbPath);
     for (let i = 0; i < 4; i++) {

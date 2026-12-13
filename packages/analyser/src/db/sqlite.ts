@@ -20,7 +20,11 @@ import type {
   ScopeRow,
 } from "@nexiq/shared";
 import { ANALYSIS_SCHEMA_VERSION } from "@nexiq/shared";
-import { SqliteDB as BaseSqliteDB } from "@nexiq/shared/db";
+import {
+  SqliteDB as BaseSqliteDB,
+  decodeBlobPayload,
+  encodeBlobPayload,
+} from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import { getDeterministicId } from "../utils/hash.ts";
 import type { AnalyserTier, FileRunStatus } from "../types.ts";
@@ -290,7 +294,7 @@ export class SqliteDB extends BaseSqliteDB {
       }
       db = new Database(resolvedPath, options);
     }
-    super(db);
+    super(db, options);
     // Package DBs are rebuildable caches: WAL + synchronous=OFF trades
     // crash-durability for write throughput on the bulk persist transaction
     // (a torn write costs a re-analysis, and the constructor recovery path
@@ -384,8 +388,13 @@ export class SqliteDB extends BaseSqliteDB {
 
     this.selectFileIdStmt = this.db.prepare("SELECT id FROM files WHERE path = ?");
 
+    // Relations owned by this file's declarations include NULL-file_id
+    // cross edges upserted by from_id (entity or symbol ids), which the
+    // file_id delete cannot reach; symbols are included alongside entities.
     this.deleteRelationsByScopeStmt = this.db.prepare(
-      "DELETE FROM relations WHERE from_id IN (SELECT e.id FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ?)",
+      "DELETE FROM relations WHERE from_id IN (" +
+        "SELECT e.id FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? " +
+        "UNION SELECT sym.id FROM symbols sym JOIN scopes s ON sym.scope_id = s.id WHERE s.file_id = ?)",
     );
 
     this.deleteRelationsByFileStmt = this.db.prepare(
@@ -502,9 +511,19 @@ export class SqliteDB extends BaseSqliteDB {
 
     const fileId = (this.selectFileIdStmt.get(file.path) as { id: number }).id;
 
-    // Purge stale relations for this file before persisting fresh ones,
-    // so relations removed from the current source aren't resurrected.
+    // Purge stale rows for this file before persisting fresh ones, so
+    // declarations removed/renamed in the current source aren't
+    // resurrected — and don't accumulate as orphan rows on every
+    // re-analysis (measured +65% DB growth after one edit round when
+    // only relations were purged; see plan/sqlite-cache-size.md).
+    // Scopes go last: deleting them cascades to their entities (and any
+    // symbols/exports not already removed above).
     this.deleteRelationsByFileStmt.run(fileId);
+    this.deleteRelationsByScopeStmt.run(fileId, fileId);
+    this.deleteRendersStmt.run(fileId);
+    this.deleteExportsStmt.run(fileId);
+    this.deleteSymbolsStmt.run(fileId);
+    this.deleteScopesStmt.run(fileId);
 
     // Serialize the file once: the blob needs it anyway, and the per-variable
     // skeletons written into entity rows are derived from the same tree so the
@@ -560,7 +579,7 @@ export class SqliteDB extends BaseSqliteDB {
     } else {
       dataJson = JSON.stringify(data);
     }
-    this.insertFileBlobStmt.run(file.path, dataJson);
+    this.insertFileBlobStmt.run(file.path, encodeBlobPayload(dataJson));
 
     // Block-scoped variables are not part of getData()'s var tree (Scope
     // serialization only covers root and function-nested variables). Persist
@@ -569,7 +588,7 @@ export class SqliteDB extends BaseSqliteDB {
     if (Object.keys(blockedVars).length > 0) {
       this.insertFileBlockedVarsStmt.run(
         file.path,
-        JSON.stringify(blockedVars),
+        encodeBlobPayload(JSON.stringify(blockedVars)),
       );
     } else {
       this.deleteFileBlockedVarsStmt.run(file.path);
@@ -591,7 +610,14 @@ export class SqliteDB extends BaseSqliteDB {
     // no longer repeat row columns, usage occurrences no longer repeat
     // file/line/column, and scope-derived parent-child rows are no longer
     // written. v17 replaces a JSX variable's duplicated root render in the file
-    // blob with a reference to its children copy. Package DBs are rebuildable
+    // blob with a reference to its children copy. v19 stores
+    // file_blobs/file_blocked_vars JSON gzip-compressed and drops
+    // idx_entities_scope (the (scope_id, kind) composite covers it). v20
+    // drops idx_renders_hierarchy / idx_file_run_status_file (no SQL
+    // filters by those columns). WITHOUT ROWID relations was tried for
+    // v20 and reverted: fresh DBs measured larger (secondary indexes
+    // carry the full PK; clustered inserts land in analysis order).
+    // Package DBs are rebuildable
     // caches: an older DB is dropped and the package is re-analyzed once.
     const targetVersion = ANALYSIS_SCHEMA_VERSION;
 
@@ -616,6 +642,10 @@ export class SqliteDB extends BaseSqliteDB {
         DROP TABLE IF EXISTS analysis_runs;
         PRAGMA user_version = ${targetVersion};
       `);
+      // All tables dropped: lock in INCREMENTAL auto-vacuum on the empty
+      // file so freed pages return instead of becoming freelist.
+      this.db.pragma("auto_vacuum = INCREMENTAL");
+      this.db.exec("VACUUM;");
     }
 
     // Drop old views if they exist (they conflict with the new tables)
@@ -821,7 +851,9 @@ export class SqliteDB extends BaseSqliteDB {
         FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE
       );
 
-      CREATE INDEX IF NOT EXISTS idx_entities_scope ON entities (scope_id);
+      -- No idx_entities_scope: idx_entities_scope_kind below serves every
+      -- scope_id-only lookup via its (scope_id) prefix, so a standalone
+      -- index duplicated a whole b-tree on every insert (dropped in v19).
       -- loadImportTypeRows filters kind IN ('import','type') while walking a
       -- file's scopes. Without the composite index it reads every entity of
       -- every scope and discards most of them (5.7x rows fetched vs kept).
@@ -836,7 +868,8 @@ export class SqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_symbols_scope ON symbols (scope_id);
       CREATE INDEX IF NOT EXISTS idx_symbols_entity ON symbols (entity_id);
       CREATE INDEX IF NOT EXISTS idx_renders_parent ON renders (parent_entity_id);
-      CREATE INDEX IF NOT EXISTS idx_renders_hierarchy ON renders (parent_render_id);
+      -- No idx_renders_hierarchy: no SQL query filters by parent_render_id
+      -- (render trees are assembled in JS from per-file loads). Dropped v20.
       CREATE INDEX IF NOT EXISTS idx_renders_file ON renders (file_id);
       CREATE INDEX IF NOT EXISTS idx_exports_scope ON exports (scope_id);
       -- No idx_relations_from: the PRIMARY KEY autoindex on
@@ -848,7 +881,8 @@ export class SqliteDB extends BaseSqliteDB {
       CREATE INDEX IF NOT EXISTS idx_package_dependencies_package ON package_dependencies (package_id);
       CREATE INDEX IF NOT EXISTS idx_analysis_runs_package ON analysis_runs (package_id);
       CREATE INDEX IF NOT EXISTS idx_file_run_status_run ON file_run_status (run_id);
-      CREATE INDEX IF NOT EXISTS idx_file_run_status_file ON file_run_status (file_path);
+      -- No idx_file_run_status_file: nothing selects run status by file_path
+      -- (pruning is by run_id above). Dropped v20.
       CREATE INDEX IF NOT EXISTS idx_file_analysis_errors_run ON file_analysis_errors (run_id);
       CREATE INDEX IF NOT EXISTS idx_resolve_errors_run ON resolve_errors (run_id);
     `);
@@ -991,10 +1025,10 @@ export class SqliteDB extends BaseSqliteDB {
     filePath: string,
   ): Record<string, Record<string, ComponentFileVar>> | undefined {
     const row = this.loadFileBlockedVarsStmt.get(filePath) as
-      | { data_json: string }
+      | { data_json: string | Buffer }
       | undefined;
     if (!row?.data_json) return undefined;
-    return JSON.parse(row.data_json) as Record<
+    return JSON.parse(decodeBlobPayload(row.data_json)) as Record<
       string,
       Record<string, ComponentFileVar>
     >;
@@ -1618,6 +1652,8 @@ export class SqliteDB extends BaseSqliteDB {
     this.deleteFileBlockedVarsStmt.run(filePath);
     this.varRowsByFile = undefined;
     this.invalidateVarBackfill(filePath);
+    this.vacuumIfNeeded();
+    this.checkpointWal();
   }
 
   /**
@@ -1645,6 +1681,8 @@ export class SqliteDB extends BaseSqliteDB {
         this.invalidateVarBackfill(stalePath);
       }
       this.varRowsByFile = undefined;
+      this.vacuumIfNeeded();
+      this.checkpointWal();
     }
   }
 
@@ -1799,26 +1837,29 @@ export class SqliteDB extends BaseSqliteDB {
     // them, the same key-driven path rebuilds them from scope/entity/render/
     // occurrence rows. Complete blobs from older DBs still return unchanged
     // and plain-object blobs keep their verbatim payload.
-    const blob = this.loadFileBlobStmt.get(filePath) as
-      | { data_json: string }
+    const blobRow = this.loadFileBlobStmt.get(filePath) as
+      | { data_json: string | Buffer }
       | undefined;
-    if (blob?.data_json) {
+    const blob = blobRow?.data_json
+      ? decodeBlobPayload(blobRow.data_json)
+      : undefined;
+    if (blob) {
       const cacheKey = this.varCacheKey(filePath);
       const memo = fileResultCache.get(cacheKey);
       // Hashing 18KB of JSON per file only pays off when it either validates a
       // memo entry or feeds one; a cold blob is written and read once, so it
       // skips the hash entirely.
       const digest =
-        memo || remember ? getDeterministicId(blob.data_json) : undefined;
+        memo || remember ? getDeterministicId(blob) : undefined;
       if (memo && memo.digest === digest) {
         memo.uses -= 1;
         if (memo.uses <= 0) fileResultCache.delete(cacheKey);
         return memo.value;
       }
-      const cached = JSON.parse(blob.data_json) as ComponentFile;
+      const cached = JSON.parse(blob) as ComponentFile;
       // Pre-v17 blobs (and blobs whose renders had no children copy) carry no
       // marker, so the search skips the tree walk entirely.
-      if (blob.data_json.includes(RENDER_REF_KEY)) {
+      if (blob.includes(RENDER_REF_KEY)) {
         restoreAliasedRenders(cached.var, filePath);
       }
       const backfillRelations = cached.relations === undefined;

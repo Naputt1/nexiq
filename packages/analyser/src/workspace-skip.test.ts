@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { decodeBlobPayload } from "@nexiq/shared/db";
 import { analyzeProject } from "./lib.ts";
 import { PackageMaster } from "./packageMaster.ts";
 import type { AnalyzeProjectResult } from "./types.ts";
@@ -463,13 +464,13 @@ describe("package-level no-change skip", () => {
         .all() as {
         workspace_run_id: string;
         package_id: string;
-        payload_json: string;
+        payload_json: string | Buffer;
       }[];
       const update = db.prepare(
         "UPDATE package_run_artifacts SET payload_json = ? WHERE workspace_run_id = ? AND package_id = ?",
       );
       for (const row of rows) {
-        const payload = JSON.parse(row.payload_json) as {
+        const payload = JSON.parse(decodeBlobPayload(row.payload_json)) as {
           resolveErrors: number;
           localResolve: unknown[];
         };

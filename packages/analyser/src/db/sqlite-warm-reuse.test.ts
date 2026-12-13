@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { analyzeProject } from "../lib.ts";
 import { SqliteDB } from "./sqlite.ts";
+import { decodeBlobPayload } from "@nexiq/shared/db";
 import { File as AnalyserFile } from "./fileDB.ts";
 
 const tempDirs: string[] = [];
@@ -147,8 +148,8 @@ describe("warm file-result reuse", () => {
 
       const blob = db.db
         .prepare("SELECT data_json FROM file_blobs WHERE path = ?")
-        .get(target) as { data_json: string };
-      const parsed = JSON.parse(blob.data_json) as Record<string, unknown>;
+        .get(target) as { data_json: string | Buffer };
+      const parsed = JSON.parse(decodeBlobPayload(blob.data_json)) as Record<string, unknown>;
       parsed["defaultExport"] = "rewritten";
       db.db
         .prepare("UPDATE file_blobs SET data_json = ? WHERE path = ?")

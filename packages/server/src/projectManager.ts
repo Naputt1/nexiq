@@ -5644,9 +5644,40 @@ export class ProjectManager {
       }
 
       await analyzeProject(analysisPath, undefined, ignorePatterns, sqlitePath);
+      this.pruneCommitCaches(commitCacheDir);
       return { sqlitePath };
     } finally {
       tempDir.removeCallback();
+    }
+  }
+
+  /**
+   * Bound the per-commit caches: each entry is a full copy of the project
+   * DB, so unbounded retention multiplies cache size by the number of
+   * analysed commits. Keeps the newest entries (default 3, tunable via
+   * NEXIQ_COMMIT_CACHE_KEEP). Best-effort housekeeping only.
+   */
+  private pruneCommitCaches(commitCacheDir: string): void {
+    try {
+      const requested = Number(process.env.NEXIQ_COMMIT_CACHE_KEEP);
+      const keep =
+        Number.isInteger(requested) && requested > 0 ? requested : 3;
+      const entries = fs
+        .readdirSync(commitCacheDir)
+        .filter((name) => name.endsWith(".sqlite"))
+        .map((name) => ({
+          name,
+          mtime: fs.statSync(path.join(commitCacheDir, name)).mtimeMs,
+        }))
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const stale of entries.slice(keep)) {
+        const base = path.join(commitCacheDir, stale.name);
+        for (const candidate of [base, `${base}-wal`, `${base}-shm`]) {
+          fs.rmSync(candidate, { force: true });
+        }
+      }
+    } catch {
+      // Pruning must never fail a commit analysis.
     }
   }
 

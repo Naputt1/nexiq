@@ -5,6 +5,7 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import minimist from "minimist";
+import { decodeBlobPayload } from "@nexiq/shared/db";
 import { analyzeProject, deepenFiles } from "../../src/index.ts";
 import type { DeepenReuse } from "../../src/index.ts";
 import { SqliteDB } from "../../src/db/sqlite.ts";
@@ -355,8 +356,10 @@ function readFileBlobs(dbPath: string, keys: string[]): Map<string, string> {
     );
     const blobs = new Map<string, string>();
     for (const key of keys) {
-      const row = statement.get(key) as { data_json: string } | undefined;
-      if (row) blobs.set(key, row.data_json);
+      const row = statement.get(key) as
+        | { data_json: string | Buffer }
+        | undefined;
+      if (row) blobs.set(key, decodeBlobPayload(row.data_json));
     }
     return blobs;
   } finally {
