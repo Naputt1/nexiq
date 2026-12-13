@@ -741,3 +741,39 @@ Findings (n=10, single trial — directional only):
 Next: Phase B of `plan/agent-cost-next-phase.md` (lazy tool presets to
 cut the 4.5k/turn schema tax), result-size diet on the chattiest tools,
 and a ≥3-trial confirmation run before any cost claim returns.
+
+## Phase 13 — skill budget rule actually in context (2026-12-13)
+
+Root cause of the phase-12 surprise: the correctness harness never loaded
+`docs/skills/nexiq-mcp.md` — it builds its prompt from inline constants in
+`steering.ts`, which lacked the skill's budget rule (batch `queries[]`,
+prefer one `get_task_context`, converge-or-fallback at ~6 calls). Only the
+interactive `runner.ts` (`nexiq-skill` approach) loads the skill file. The
+budget rule is now mirrored into both steered prompts (`4fc38c3`, test-pinned).
+
+Evergreen, Muse Ember 1.1 Free, 1 trial, uncapped. Artifacts:
+`correctness_2026-12-13T18-58-34.554Z.json` (steer=both),
+`correctness_2026-12-13T19-09-34.593Z.json` (steer=nexiq).
+
+| config | nexiq F1 | grep F1 | API vs grep | calls/run (n/g) | turns (n/g) |
+|---|---|---|---|---|---|
+| p12 steer=both (no budget rule) | 0.61 | 0.56 | −101.4% | 124 / 82 | 6.3 / 6.2 |
+| p13 steer=both (+ budget rule) | 0.70 | 0.56 | −61.3% | 95 / 77 | 5.4 / 6.1 |
+| p11 steer=nexiq (no budget rule) | 0.66 | 0.51 | −93.3% | — | — |
+| p13 steer=nexiq (+ budget rule) | 0.69 | 0.61 | −64.0% | 103 / 110 | 5.9 / 6.8 |
+
+Decomposition (steer=both, p12 → p13): nexiq mean API 202,777 → 155,450;
+result tokens/run 23,212 → 19,220; calls 124 → 95; turns 6.3 → 5.4. The
+grep arm is the control: F1 identical (0.56), API 100,681 → 96,363. Schema
+tax unchanged at 4,504 tok/turn (Phase B lazy presets still pending).
+
+Interpretation (n=10, single trial — directional): putting the shipped
+skill guidance into the agent's context measurably changes nexiq-arm
+behavior and shrinks the API deficit by ~35–40 points in both steering
+configs, at slightly *better* F1. It does not flip the verdict: nexiq
+still uses ~60% more API tokens, advantage +0.14/+0.08 < +0.20 gate,
+VERDICT STOP. Watch item: nexiq silent-miss 0.10 → 0.20 (1 → 2 of 10
+queries) under the budget rule — recheck at ≥3 trials.
+
+Next: Phase B (lazy presets vs the 4.5k/turn schema tax ≈ 24k/run),
+result-size diet, then a ≥3-trial confirmation run before any cost claim.
