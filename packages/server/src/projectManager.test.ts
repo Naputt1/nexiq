@@ -1255,6 +1255,94 @@ describe("ProjectManager", () => {
       }
     });
 
+    it("waitForWatcherIdle resolves idle immediately when clean", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        await vi.advanceTimersByTimeAsync(250);
+        await expect(
+          projectManager.waitForWatcherIdle(projectPath),
+        ).resolves.toEqual({ idle: true });
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("waitForWatcherIdle waits out the debounce and rerun", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        const waiting = projectManager.waitForWatcherIdle(
+          projectPath,
+          undefined,
+          5000,
+        );
+        await vi.advanceTimersByTimeAsync(250);
+        await expect(waiting).resolves.toEqual({ idle: true });
+        expect(analyzeProject).toHaveBeenCalledTimes(2);
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("waitForWatcherIdle times out non-idle while analysis is in flight", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+
+        const pending = deferredGraph();
+        vi.mocked(analyzeProject).mockReturnValueOnce(pending.promise);
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        await vi.advanceTimersByTimeAsync(250);
+        expect(
+          projectManager.getProject(projectPath)!.watchAnalysisInFlight,
+        ).toBe(true);
+
+        const waiting = projectManager.waitForWatcherIdle(
+          projectPath,
+          undefined,
+          1000,
+        );
+        await vi.advanceTimersByTimeAsync(1000);
+        const outcome = await waiting;
+        expect(outcome.idle).toBe(false);
+        expect(typeof outcome.dirtyAt).toBe("number");
+
+        pending.resolve(graph);
+        await vi.advanceTimersByTimeAsync(0);
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
+    it("waitForWatcherIdle with a zero timeout reports dirty without waiting", async () => {
+      vi.useFakeTimers();
+      try {
+        const harness = captureWatcher();
+        await projectManager.openProject(projectPath);
+        harness.callback!(null, event(`${projectPath}/src/A.tsx`));
+        const outcome = await projectManager.waitForWatcherIdle(
+          projectPath,
+          undefined,
+          0,
+        );
+        expect(outcome.idle).toBe(false);
+        expect(typeof outcome.dirtyAt).toBe("number");
+      } finally {
+        await projectManager.closeAll();
+        vi.useRealTimers();
+      }
+    });
+
     it("clears a pending debounce timer when the project closes", async () => {
       vi.useFakeTimers();
       try {
@@ -1321,6 +1409,118 @@ describe("ProjectManager", () => {
       expect(mockDb.close).toHaveBeenCalledTimes(closeCallsBefore + 1);
       // And the re-open subscribed exactly one replacement watcher.
       expect(harness.subscriptions).toHaveLength(2);
+    });
+  });
+
+  describe("getTaskContext", () => {
+    const sidebar = {
+      id: "txt:Sidebar",
+      kind: "component",
+      name: "Sidebar",
+      packageName: "root",
+      filePath: "/proj/src/Sidebar.tsx",
+      line: 3,
+      column: 1,
+      isExported: true,
+      exportNames: ["Sidebar"],
+      matchTier: "exact" as const,
+      score: 20,
+    };
+    const saveHandler = {
+      id: "txt:handleSave",
+      kind: "function",
+      name: "handleSave",
+      packageName: "root",
+      filePath: "/proj/src/Sidebar.tsx",
+      line: 9,
+      column: 3,
+      isExported: false,
+      exportNames: [],
+      matchTier: "substring" as const,
+      score: 10,
+    };
+
+    function stubQueries(): void {
+      vi.spyOn(projectManager, "searchEntities").mockResolvedValue({
+        found: true,
+        matches: [sidebar, saveHandler],
+        searched: { packages: 1, entities: 2 },
+      });
+      vi.spyOn(projectManager, "findSymbol").mockImplementation(
+        async () =>
+          ({
+            definitions: [],
+            externalUsages: [{ file: "/proj/src/App.tsx" }],
+          }) as never,
+      );
+      vi.spyOn(projectManager, "getRelations").mockResolvedValue({
+        symbolId: "txt:Sidebar",
+        symbolName: "Sidebar",
+        totalOutgoing: 1,
+        totalIncoming: 0,
+        completeness: "verified",
+        outgoing: [{ kind: "renders", toName: "Button" }],
+        incoming: [],
+      } as never);
+      vi.spyOn(projectManager, "getComponentHierarchy").mockResolvedValue({
+        component: "Sidebar",
+        hierarchies: [
+          { name: "Sidebar", kind: "component", children: [{ name: "Button" }] },
+        ],
+        renderedBy: [],
+        completeness: "verified",
+      } as never);
+      vi.spyOn(projectManager, "getSymbolContent").mockImplementation(
+        async (_p: string, q: string) =>
+          ([
+            {
+              name: q,
+              file: "/proj/src/Sidebar.tsx",
+              content:
+                "export function Sidebar() { return <button>Save</button>; }",
+            },
+          ]) as never,
+      );
+    }
+
+    it("bundles the neighborhood in one call", async () => {
+      stubQueries();
+      const result = await projectManager.getTaskContext("/proj", {
+        task: "fix the Sidebar save button",
+      });
+
+      expect(result.candidates).toHaveLength(2);
+      const [first, second] = result.candidates;
+      expect(first!.identity.name).toBe("Sidebar");
+      expect(first!.usageCount).toBe(1);
+      expect(first!.usageFiles).toContain("/proj/src/App.tsx");
+      expect(first!.relationCount).toBe(1);
+      expect(first!.relationKinds).toContain("renders");
+      expect(first!.children).toEqual(["Button"]);
+      expect(first!.source).toContain("Sidebar");
+      expect(second!.identity.name).toBe("handleSave");
+      expect(first!.score).toBeGreaterThan(second!.score);
+      expect(result.filesToChange[0]).toBe("/proj/src/Sidebar.tsx");
+      expect(result.filesToChange).toContain("/proj/src/App.tsx");
+      expect(result.completeness).toBe("verified");
+      expect(result.neighborhoodComplete).toBe(true);
+      expect(result.truncated).toBe(false);
+    });
+
+    it("truncates source packing (not identity) at a tiny budget", async () => {
+      stubQueries();
+      const result = await projectManager.getTaskContext("/proj", {
+        task: "Sidebar save",
+        tokenBudget: 1,
+      });
+
+      expect(result.candidates.length).toBeGreaterThan(0);
+      expect(result.candidates[0]!.identity.name).toBe("Sidebar");
+      expect(result.candidates[0]!.source).toBeUndefined();
+      expect(result.truncated).toBe(true);
+      expect(result.completeness).toBe("partial");
+      expect(result.partialReason).toContain("truncated");
+      expect(result.neighborhoodComplete).toBe(false);
     });
   });
 

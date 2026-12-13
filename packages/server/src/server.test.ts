@@ -95,6 +95,84 @@ describe("BackendServer", () => {
       expect(content.externalUsages).toHaveLength(0);
     });
 
+    it("downgrades graph answers to partial when the stale gate times out", async () => {
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 42,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            type: "definition" as const,
+            kind: "component",
+            name: "App",
+            file: "src/App.tsx",
+            loc: { line: 1, column: 1 },
+            usages: [],
+          },
+        ],
+        externalUsages: [],
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "App" },
+      });
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(content.completeness).toBe("partial");
+      expect(content.partialReason).toContain("stale");
+    });
+
+    it("does not gate excluded tools like read_file", async () => {
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 42,
+      });
+      vi.mocked(mockProjectManager.readFile).mockResolvedValue("hello");
+
+      const result = await server.handleCallTool({
+        name: "read_file",
+        args: { projectPath: "/test", filePath: "src/App.tsx" },
+      });
+      expect(mockProjectManager.waitForWatcherIdle).not.toHaveBeenCalled();
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(content.content).toBe("hello");
+    });
+
+    it("should handle get_task_context tool", async () => {
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: true,
+      });
+      vi.mocked(mockProjectManager.getTaskContext).mockResolvedValue({
+        task: "fix the Sidebar",
+        candidates: [],
+        filesToChange: [],
+        neighborhoodComplete: false,
+        truncated: false,
+        estimatedTokens: 0,
+        completeness: "verified",
+        searched: { packages: 1, entities: 0 },
+      });
+
+      const result = await server.handleCallTool({
+        name: "get_task_context",
+        args: { projectPath: "/test", task: "fix the Sidebar" },
+      });
+      expect(mockProjectManager.getTaskContext).toHaveBeenCalledWith(
+        "/test",
+        expect.objectContaining({ task: "fix the Sidebar" }),
+      );
+      const content = (
+        result as unknown as { structuredContent: Record<string, unknown> }
+      ).structuredContent;
+      expect(content.task).toBe("fix the Sidebar");
+      expect(content.completeness).toBe("verified");
+    });
+
     it("should handle get_symbol_info tool with loc: false", async () => {
       const mockResult = {
         definitions: [

@@ -195,6 +195,16 @@ export interface FindEntityArgs {
   fields?: string[];
 }
 
+export interface GetTaskContextArgs {
+  projectPath: string;
+  subProject?: string;
+  task: string;
+  tokenBudget?: number;
+  maxSymbols?: number;
+  includeSource?: boolean;
+  fields?: string[];
+}
+
 export interface FindUnusedExportsArgs {
   projectPath: string;
   packageName?: string;
@@ -261,6 +271,7 @@ export interface ToolArgsMap {
   get_workspace_info: GetWorkspaceInfoArgs;
   search_workspace_symbol: SearchWorkspaceSymbolArgs;
   find_entity: FindEntityArgs;
+  get_task_context: GetTaskContextArgs;
   find_unused_exports: FindUnusedExportsArgs;
   get_package_imports: GetPackageImportsArgs;
   get_prop_definitions: GetPropDefinitionsArgs;
@@ -366,7 +377,7 @@ export class BackendServer {
       const baseTools = [
         {
           name: "get_symbol_info",
-          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. references lists files that expose the symbol via re-exports (barrels) — renaming or removing the symbol's export breaks these; usages lists consumers. references is always present, empty when the symbol is not re-exported. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; treat partial answers as a cue to verify with grep. When the exact name is unknown, call find_entity first.",
+          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. references lists files that expose the symbol via re-exports (barrels) — renaming or removing the symbol's export breaks these; usages lists consumers. references is always present, empty when the symbol is not re-exported. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; partialReason states what is unverified; grep only when the reason calls for it. When the exact name is unknown, call find_entity first.",
           outputSchema: {
             type: "object",
             properties: {
@@ -395,7 +406,7 @@ export class BackendServer {
         },
         {
           name: "get_field_accesses",
-          description: "Find field accesses on a hook/component. Returns completeness:'partial' with partialReason when the symbol is not defined in the local analysis; treat partial answers as a cue to verify with grep.",
+          description: "Find field accesses on a hook/component. Returns completeness:'partial' with partialReason when the symbol is not defined in the local analysis; partialReason states what is unverified; grep only when the reason calls for it.",
           outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object" } }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
@@ -412,7 +423,7 @@ export class BackendServer {
         },
         {
           name: "get_prop_definitions",
-          description: "Get component prop definitions. Returns completeness:'partial' with partialReason when the component resolves only via a workspace package; treat partial answers as a cue to verify with grep.",
+          description: "Get component prop definitions. Returns completeness:'partial' with partialReason when the component resolves only via a workspace package; partialReason states what is unverified; grep only when the reason calls for it.",
           outputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object" } }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
@@ -444,7 +455,7 @@ export class BackendServer {
         },
         {
           name: "trace_data_flow",
-          description: "Trace a prop/field from a component through its parent chain. Walks up render hierarchy across the root DB and analysed workspace package DBs to find how a field is passed as a prop. Each step shows which parent component passes what expression as the prop value. Returns completeness:'partial' with partialReason when the trace stops before resolving the field; treat partial answers as a cue to verify with grep.",
+          description: "Trace a prop/field from a component through its parent chain. Walks up render hierarchy across the root DB and analysed workspace package DBs to find how a field is passed as a prop. Each step shows which parent component passes what expression as the prop value. Returns completeness:'partial' with partialReason when the trace stops before resolving the field; partialReason states what is unverified; grep only when the reason calls for it.",
           outputSchema: { type: "object", properties: { chain: { type: "array" }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
@@ -584,6 +595,37 @@ export class BackendServer {
               fields: { type: "array", items: { type: "string" } },
             },
             required: ["projectPath", "query"],
+          },
+        },
+        {
+          name: "get_task_context",
+          description: "One-shot first look for a free-text task or a symbol name: ranks likely-involved entities and bundles each candidate's identity block, usage summary, depth-1 relations, component children, and (budget permitting, top-ranked first) definition source, plus filesToChange and neighborhoodComplete. Prefer this over chaining find_entity + get_symbol_info + get_symbol_content when starting a task. partialReason states what, if anything, is unverified; grep only when the reason calls for it.",
+          outputSchema: {
+            type: "object",
+            properties: {
+              task: { type: "string" },
+              candidates: { type: "array", items: { type: "object" } },
+              filesToChange: { type: "array", items: { type: "string" } },
+              neighborhoodComplete: { type: "boolean" },
+              truncated: { type: "boolean" },
+              estimatedTokens: { type: "number" },
+              completeness: { type: "string" },
+              partialReason: { type: "string" },
+              searched: { type: "object" },
+            },
+          },
+          inputSchema: {
+            type: "object",
+            properties: {
+              projectPath: { type: "string" },
+              subProject: { type: "string" },
+              task: { type: "string", description: "Free-text task, e.g. 'fix the Sidebar save handler', or a symbol name" },
+              tokenBudget: { type: "number", description: "Approx token budget for packed source slices (default 4000); identity blocks are always included" },
+              maxSymbols: { type: "number", description: "Maximum ranked neighborhoods returned (default 8)" },
+              includeSource: { type: "boolean", description: "Include definition source slices when the budget allows (default true)" },
+              fields: { type: "array", items: { type: "string" } },
+            },
+            required: ["projectPath", "task"],
           },
         },
         {
@@ -972,7 +1014,93 @@ export class BackendServer {
     });
   }
 
+  /**
+   * Tools that read/write the working tree directly, or report on analysis
+   * itself — they never wait out a watcher re-analysis. Everything else
+   * (graph queries and extension tools) is gated by default.
+   */
+  private static readonly STALE_GATE_EXCLUSIONS = new Set([
+    "read_file",
+    "grep_search",
+    "write_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "run_shell_command",
+    "get_analysis_status",
+    "cancel_analysis",
+    "get_workspace_info",
+    "list_directory",
+    "get_file_outline",
+    "add_label",
+    "list_labels",
+    "search_by_label",
+  ]);
+
+  /**
+   * Bounded wait for the project's watcher to settle before dispatching a
+   * graph query. Returns a stale reason when the wait timed out, so the
+   * answer can be downgraded to `partial` instead of silently serving rows
+   * that predate the newest edit.
+   */
+  private async staleGateReason(toolCall: ToolCall): Promise<string | undefined> {
+    if (BackendServer.STALE_GATE_EXCLUSIONS.has(toolCall.name)) {
+      return undefined;
+    }
+    const args = toolCall.args as Record<string, unknown>;
+    const projectPath = args.projectPath;
+    if (typeof projectPath !== "string" || projectPath.length === 0) {
+      return undefined;
+    }
+    const subProject =
+      typeof args.subProject === "string" ? args.subProject : undefined;
+    let resolvedPath: string;
+    try {
+      resolvedPath = this.resolveProjectPath(projectPath, subProject);
+    } catch {
+      return undefined;
+    }
+    const wait = this.projectManager.waitForWatcherIdle?.(
+      resolvedPath,
+      subProject,
+    );
+    if (!wait) return undefined;
+    const outcome = await wait;
+    if (outcome.idle) return undefined;
+    return "graph may be stale: a watcher re-analysis was still running when this query was served";
+  }
+
+  /** Fold a stale-graph caveat into the completeness contract of a result. */
+  private applyStaleDowngrade(
+    result: {
+      content: { type: string; text: string }[];
+      structuredContent: Record<string, unknown>;
+    },
+    staleReason?: string,
+  ): {
+    content: { type: string; text: string }[];
+    structuredContent: Record<string, unknown>;
+  } {
+    if (!staleReason) return result;
+    const obj = result.structuredContent;
+    const current = obj.partialReason;
+    const partialReason =
+      typeof current === "string" && current.length > 0
+        ? `${staleReason}; ${current}`
+        : staleReason;
+    const next: Record<string, unknown> = {
+      ...obj,
+      completeness: "partial",
+      partialReason,
+    };
+    return {
+      content: [{ type: "text", text: JSON.stringify(next) }],
+      structuredContent: next,
+    };
+  }
+
   public async handleCallTool(toolCall: ToolCall) {
+    const staleReason = await this.staleGateReason(toolCall);
+
     // Handle extension tools
     const extensions = this.projectManager.getAllExtensions();
     for (const ext of extensions) {
@@ -984,14 +1112,18 @@ export class BackendServer {
             ...toolCall.args,
             projectManager: this.projectManager,
           });
-          return this.toStructuredResult(result);
+          return this.applyStaleDowngrade(
+            this.toStructuredResult(result),
+            staleReason,
+          );
         }
       }
     }
 
-    return await withToolTrace(toolCall.name, () =>
+    const result = await withToolTrace(toolCall.name, () =>
       this.handleKnownToolCall(toolCall as KnownToolCall),
     );
+    return this.applyStaleDowngrade(result, staleReason);
   }
 
   private async handleKnownToolCall(knownCall: KnownToolCall) {
@@ -1199,6 +1331,24 @@ export class BackendServer {
             fields,
             subProject,
           },
+        );
+        return this.toStructuredResult(this.filterFields(result, fields));
+      }
+
+      case "get_task_context": {
+        const {
+          projectPath,
+          subProject,
+          task,
+          tokenBudget,
+          maxSymbols,
+          includeSource,
+          fields,
+        } = knownCall.args;
+        const resolvedPath = this.resolveProjectPath(projectPath, subProject);
+        const result = await this.projectManager.getTaskContext(
+          resolvedPath,
+          { task, tokenBudget, maxSymbols, includeSource, subProject },
         );
         return this.toStructuredResult(this.filterFields(result, fields));
       }
