@@ -3,7 +3,12 @@
 Status: Phase A + harness cap done 2026-12-13 (VERDICT phase 12): symmetric
 steering does NOT explain the gap; a 10-call budget halves the API deficit
 (−101% → −50%) at ~zero F1 cost; schema tax measured 4,504 tok/turn vs 318.
-Remaining: Phase B (lazy presets), result-size diet, Phase D ≥3-trial run.
+Phase 13 (VERDICT): the harness never loaded the skill file, so the budget
+rule was absent from agent context; mirrored into steering prompts
+(`4fc38c3`) — evergreen API deficit −101% → −61% (steer=both) at better F1,
+grep control unchanged. Still STOP. Remaining: Phase B (lazy presets vs
+4,504 tok/turn schema tax), result-size diet, Phase D ≥3-trial run;
+watch silent-miss 0.10 → 0.20 under the budget rule.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
