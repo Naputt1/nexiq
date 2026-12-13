@@ -18,5 +18,11 @@
 - Found + fixed a real bug during tuning (issue #267): dirty-scope comparison missed DB leading-slash paths (`/src/...`) vs absolute watcher paths, so the gate never waited. Shared `normalizeScopePath` + regression test; gate probe after fix waited 5060 ms, then `verified`.
 
 ## Next steps
-- Evergreen tool layer refreshed 2026-12-13 (hard-F1 0.90, recall 1.00, silent-miss 0%); agent layer blocked: gateway 429 monthly quota. Rerun evergreen + tuned agent A/B after reset (or balance enabled); headline numbers then come from stored `tokenSavings.apiPct`.
-- Done: full verify green (typecheck 22, lint 45 tasks, server 419, bench-cli 33). VERDICT phase 10 + README staleness note added. Committing on `fix/bench-token-persistence`.
+- Done: full verify green (typecheck 22, lint 45 tasks, server 419, bench-cli 33). VERDICT phase 10 + README staleness note added. Committed on `fix/bench-token-persistence` (PR #268).
+
+## Rerun outcome (done, 2026-12-13, phase 11)
+- Quota unblocked by switching to the second OpenCode Go account: `benchmarks/cli/.env` pinned the exhausted alt-1 key; updated to alt-2 (gitignored file, key fp `defe8e0f`) and flipped the credential table's active flag in `~/.local/share/opencode/opencode.db`.
+- Evergreen (`...15-58-43.452Z.json`): agent nexiq 0.59 vs grep 0.66 macro-F1; API tokens +152%, local +61%, calls +21% vs grep. Tool hard-F1 0.90 PASS.
+- Tuned (`...17-10-01.008Z.json`, n=27): agent 0.81 vs 0.87; API +74%, local +45%, calls −14%. Tool hard-F1 0.85 FAIL, silent-miss 4%.
+- README −35%/−23% claims withdrawn; VERDICT phase 11 records the reversal. Issue #266 (persistence) is addressed by PR #268; close on merge.
+- Open follow-ups: symmetric-steering ablation; per-query cost attribution (worst nexiq-arm iterations); ≥3-trial rerun before any cost claim returns.

@@ -45,38 +45,35 @@ Add the following to your `claude_desktop_config.json`:
 Two different numbers, often conflated:
 
 - **Raw tool output** is ~87% smaller than reading the same files.
-- **In an agent loop**, on the final 13-query head-to-head (3 trials per query,
-  39 samples per arm) against a ripgrep-only agent (deepseek-v4.1-flash,
-  temperature 0, two pinned corpora including mattermost-webapp), nexiq
-  measured **−35% tokens and −30% tool calls at equal accuracy** (macro-F1 0.91
-  both arms, 0% silent misses).
-- **On a never-tuned corpus** (segmentio/evergreen, 5 pre-registered queries ×
-  3 trials, the same agent-vs-grep setup), the advantage held at **−23%
-  tokens** with equal accuracy (macro-F1 0.79 vs 0.76, nexiq slightly ahead).
-  The gain is query-shape dependent: −46% on alias chains and −32% on wrapper
-  families, a small tax (+27%) on trivial queries. Full per-query table in
-  VERDICT.md, phase 9.
+- **In an agent loop (rerun 2026-12-13, provider-reported usage persisted
+  per run)**, nexiq currently costs *more* than the ripgrep-only agent on
+  both corpora (deepseek-v4.1-flash, temperature 0, 1 trial per arm):
+  tuned (27 queries, mid + mattermost-webapp) macro-F1 0.81 vs 0.87, API
+  tokens **+74%** (156k vs 90k mean), tool calls −14%; evergreen (10
+  queries) macro-F1 0.59 vs 0.66, API tokens **+152%** (198k vs 79k),
+  calls +21%. Tool layer on the same runs: evergreen hard macro-F1 0.90 /
+  silent-miss 0% (pass), tuned 0.85 / 4% (below the 0.90 gate). Full
+  tables in VERDICT.md, phase 11.
 
-> These token figures predate the current skills (the agent no longer greps
-> to verify graph answers), and the original harness did not persist per-arm
-> token totals. The harness now records provider-reported API usage and
-> local estimates per run; a rerun under current skills is pending model
-> quota. The evergreen tool layer was refreshed alongside: hard macro-F1
-> 0.90, recall 1.00, silent-miss 0% (2026-12-13).
+> Earlier figures (−35% tokens tuned, −23% evergreen, equal accuracy)
+> came from local once-per-message token estimates in a prior harness
+> under older skills; they did not survive provider-usage counting and
+> are withdrawn. The remaining cost problem is agent iteration behavior —
+> larger tool results compounded by history re-sends — not tool output
+> size.
 
-The graph does not produce more-correct answers than grep. It produces equally
-correct answers with less context, because the agent stops reading whole files.
-On questions the graph cannot answer, trying graph tools first costs a penalty
-(worst measured +61% tokens); the skill therefore steers a quick fallback to
-grep on empty, error, or `completeness: "partial"` answers instead of
-persisting.
+The graph does not produce more-correct answers than grep, and under
+current skills it does not yet produce cheaper agent loops either. On
+questions the graph cannot answer, trying graph tools first costs a
+penalty; the skill therefore steers a quick fallback to grep on empty,
+error, or `completeness: "partial"` answers instead of persisting.
 
 ### How we measure
 
 Scoring is exact match against hand-derived ground truth, no LLM judge, with
 pinned corpus commits and pre-registered gates. The full method, per-query
-results, and phase-by-phase trajectory (−5% → −21% → −35% tokens at unchanged
-accuracy) are in [benchmarks/cli/src/correctness/VERDICT.md](./benchmarks/cli/src/correctness/VERDICT.md).
+results, and phase-by-phase trajectory (including the phase-11 reversal
+under provider-usage counting) are in [benchmarks/cli/src/correctness/VERDICT.md](./benchmarks/cli/src/correctness/VERDICT.md).
 A third, never-tuned corpus (evergreen, 10 pre-registered queries) validates
 generalization: silent-miss 0%, hard macro-F1 0.89 against a 0.90 gate, with
 the residual traced to a documented semantics question.
