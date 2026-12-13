@@ -34,6 +34,13 @@ You have structured query tools over a pre-built React semantic graph. For quest
 
 Fall back to grep_search/read_file/run_shell_command when a graph tool returns an error or an answer that looks incomplete for the question — then combine both. A complete empty result is evidence that nothing matches, not a reason to fall back (see NEGATIVE ANSWERS). Do not re-verify a graph answer that already fully answers the question.`;
 
+// Symmetric counterpart for the grep arm (--steer=both ablation): efficient
+// text-search strategy, the grep-shaped equivalent of GRAPH_STEERING.
+const GREP_STEERING = `
+
+TOOL STRATEGY — TARGETED SEARCH FIRST:
+For structural questions, search precisely instead of browsing: start with ONE grep_search for the exact symbol/component name (scoped to the plausible directory when known); from the hits, follow the import/export chain with read_file on only the files that define or re-export the symbol. For renderer questions, first find the component definition, then grep for its JSX usage (<Name) and for imports of it. For prop-origin questions, find where the component is rendered, then read that call site's props. Prefer a bounded grep_search over reading whole large files; when you must read_file, read only the line range that matters. Stop searching as soon as the evidence fully answers the question — do not re-verify with additional searches.`;
+
 const PATH_RULE = `PATH STYLE:
 'filePath'/'path' arguments are relative to the project root, exactly as grep_search and list_directory return them (a leading '/' is accepted). Do not prepend the project root, do not use '..', and do not guess a barrel path such as 'packages/<name>/src/index.ts': confirm the file with list_directory or grep_search before reading it.`;
 
@@ -56,7 +63,10 @@ This rule covers "searched and found nothing". It does not cover a tool that fai
 export interface SystemPromptOptions {
   projectRoot: string;
   extractor: ExtractorKind;
+  /** Graph-first strategy (nexiq arm). */
   steer: boolean;
+  /** Symmetric grep-first strategy (grep arm, --steer=both ablation). */
+  grepSteer?: boolean;
   declaredSubProjects: readonly string[];
 }
 
@@ -68,7 +78,7 @@ Pass this exact path as the 'projectPath' argument to every tool call.
 
 ${PATH_RULE}
 
-${subProjectRule(options.declaredSubProjects)}${options.steer ? GRAPH_STEERING : ""}
+${subProjectRule(options.declaredSubProjects)}${options.steer ? GRAPH_STEERING : ""}${options.grepSteer ? GREP_STEERING : ""}
 
 ${NEGATIVE_ANSWER_RULE}
 

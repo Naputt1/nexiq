@@ -2,7 +2,7 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { McpRunner } from "../runner.js";
-import { runAgent } from "./agent-runner.js";
+import { runAgent, type SteerMode } from "./agent-runner.js";
 import {
   OPENCODE_GO_BASE_URL,
   OpenCodeGoClient,
@@ -57,9 +57,10 @@ interface CliOptions {
   truth?: string;
   queries: string[];
   maxIterations: number;
+  maxToolCalls?: number;
   trials: number;
   trace: boolean;
-  steer: boolean;
+  steerMode: SteerMode;
 }
 
 function parseArgs(argv: string[]): CliOptions {
@@ -70,7 +71,7 @@ function parseArgs(argv: string[]): CliOptions {
     maxIterations: 12,
     trials: 1,
     trace: false,
-    steer: true,
+    steerMode: "nexiq",
   };
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -108,14 +109,27 @@ function parseArgs(argv: string[]): CliOptions {
       case "--max-iterations":
         options.maxIterations = Number(value());
         break;
+      case "--max-tool-calls":
+        options.maxToolCalls = Number(value());
+        break;
       case "--trials":
         options.trials = Number(value());
         break;
       case "--trace":
         options.trace = true;
         break;
+      case "--steer": {
+        const mode = value();
+        if (mode !== "nexiq" && mode !== "both" && mode !== "off") {
+          throw new Error(
+            `Invalid --steer "${mode}". Use nexiq|both|off.`,
+          );
+        }
+        options.steerMode = mode;
+        break;
+      }
       case "--no-steer":
-        options.steer = false;
+        options.steerMode = "off";
         break;
       default:
         if (flag.startsWith("--")) {
@@ -164,6 +178,15 @@ async function main(): Promise<void> {
   if (!Number.isInteger(options.trials) || options.trials < 1) {
     throw new Error(
       `Invalid --trials "${options.trials}". Use a positive integer.`,
+    );
+  }
+
+  if (
+    options.maxToolCalls !== undefined &&
+    (!Number.isInteger(options.maxToolCalls) || options.maxToolCalls < 1)
+  ) {
+    throw new Error(
+      `Invalid --max-tool-calls "${options.maxToolCalls}". Use a positive integer.`,
     );
   }
 
@@ -261,8 +284,9 @@ async function main(): Promise<void> {
                 client,
                 mcp,
                 maxIterations: options.maxIterations,
+                maxToolCalls: options.maxToolCalls,
                 trace: options.trace,
-                steer: options.steer,
+                steerMode: options.steerMode,
                 onStep: options.trace
                   ? (event) => {
                       console.log(
@@ -310,10 +334,13 @@ async function main(): Promise<void> {
                   }
                 : {}),
               toolCalls: run.toolCalls,
+              schemaTokensPerTurn: run.schemaTokensPerTurn,
+              toolResultTokens: run.toolResultTokens,
+              turns: run.turns,
             };
             agentResults[arm].push(scored);
             console.log(
-              `[agent:${arm}] ${query.id} trial=${trial}/${options.trials} f1=${scored.f1.toFixed(2)} tokens=${run.totalTokens} apiTokens=${run.apiTotalTokens ?? "n/a"} calls=${run.toolCalls} finish=${run.finishReason}`,
+              `[agent:${arm}] ${query.id} trial=${trial}/${options.trials} f1=${scored.f1.toFixed(2)} tokens=${run.totalTokens} apiTokens=${run.apiTotalTokens ?? "n/a"} calls=${run.toolCalls} turns=${run.turns} schema=${run.schemaTokensPerTurn} resultTokens=${run.toolResultTokens} finish=${run.finishReason}`,
             );
           } catch (error) {
             const message =
@@ -418,7 +445,8 @@ async function main(): Promise<void> {
     filled: filled.length,
     trials: options.trials,
     maxIterations: options.maxIterations,
-    steer: options.steer,
+    maxToolCalls: options.maxToolCalls ?? null,
+    steerMode: options.steerMode,
     toolResults,
     agentResults,
     aggregates: {

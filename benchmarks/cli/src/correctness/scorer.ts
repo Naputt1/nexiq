@@ -142,7 +142,21 @@ export function aggregate(scores: ScoredResult[]): AggregateScore {
       (total, score) => total + (score.toolCalls ?? 0),
       0,
     ),
+    meanSchemaTokensPerTurn: meanOptional(scores, "schemaTokensPerTurn"),
+    meanToolResultTokens: meanOptional(scores, "toolResultTokens"),
+    meanTurns: meanOptional(scores, "turns"),
   };
+}
+
+function meanOptional(
+  scores: ScoredResult[],
+  key: "schemaTokensPerTurn" | "toolResultTokens" | "turns",
+): number {
+  const present = scores.filter((score) => score[key] !== undefined);
+  return present.length === 0
+    ? 0
+    : present.reduce((total, score) => total + (score[key] ?? 0), 0) /
+        present.length;
 }
 
 const savingsPct = (nexiq: number, grep: number): number | null =>
@@ -229,6 +243,9 @@ export function runScorerSelftest(): void {
   assert(agg.meanApiTotalTokens === null, "no recorded API usage -> null mean");
   assert(agg.meanLocalTokens === 0, "no recorded local tokens -> 0 mean");
   assert(agg.totalToolCalls === 0, "no recorded tool calls -> 0");
+  assert(agg.meanSchemaTokensPerTurn === 0, "no recorded schema tokens -> 0");
+  assert(agg.meanToolResultTokens === 0, "no recorded result tokens -> 0");
+  assert(agg.meanTurns === 0, "no recorded turns -> 0");
 
   const tokenAgg = (local: number, api: number | undefined, calls: number) =>
     aggregate([
@@ -253,6 +270,29 @@ export function runScorerSelftest(): void {
   assert(cheap.meanLocalTokens === 400, "mean local tokens");
   assert(cheap.meanApiTotalTokens === 500, "mean api tokens");
   assert(pricey.totalToolCalls === 10, "total tool calls");
+
+  const decomposed = aggregate([
+    {
+      queryId: "qd",
+      class: "impact",
+      tag: "direct",
+      predicted: [],
+      truth: [],
+      precision: 1,
+      recall: 1,
+      f1: 1,
+      silentMiss: false,
+      flagged: false,
+      localTokens: 100,
+      toolCalls: 3,
+      schemaTokensPerTurn: 200,
+      toolResultTokens: 300,
+      turns: 4,
+    },
+  ]);
+  assert(decomposed.meanSchemaTokensPerTurn === 200, "mean schema tokens");
+  assert(decomposed.meanToolResultTokens === 300, "mean result tokens");
+  assert(decomposed.meanTurns === 4, "mean turns");
   const savings = tokenSavings(cheap, pricey);
   assert(savings.apiPct === 50, "api savings 50%");
   assert(savings.localPct === 60, "local savings 60%");

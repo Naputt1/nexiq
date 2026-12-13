@@ -709,3 +709,35 @@ history re-sends each turn. The graph tool layer itself remains accurate
 symmetric-steering ablation (is the gap the extra guidance?), per-query
 cost attribution on the worst nexiq-arm queries, then a ≥3-trial rerun
 before any cost claim returns.
+
+## Phase 12 — ablation: steering symmetry and call budget (2026-12-13)
+
+Evergreen, Muse Ember 1.1 Free, 1 trial. Harness gained `--steer=both`
+(symmetric grep strategy text), `--max-tool-calls=N`, and per-run token
+decomposition (`schemaTokensPerTurn`, `toolResultTokens`, `turns`).
+Artifacts: `correctness_2026-12-13T18-38-09.660Z.json` (steer=both),
+`correctness_2026-12-13T18-43-03.193Z.json` (steer=both, cap=10).
+
+| config | nexiq F1 | grep F1 | API savings | calls savings | schema tok/turn (n/g) | result tok/run (n/g) |
+|---|---|---|---|---|---|---|
+| steer=nexiq (phase 11) | 0.66 | 0.51 | −93.3% | −10.7% | n/a | n/a |
+| steer=both | 0.61 | 0.56 | −101.4% | −51.2% | 4504 / 318 | 23,212 / 14,896 |
+| steer=both, cap 10 | 0.60 | 0.61 | −50.3% | −15.1% | 4504 / 318 | 18,300 / 10,778 |
+
+Findings (n=10, single trial — directional only):
+
+- **Steering asymmetry is not the cause.** Symmetric steering improved
+  the grep arm (0.51 → 0.56) and slightly hurt nexiq (0.66 → 0.61); the
+  API deficit stayed ~2× either way.
+- **Decomposition:** the tool-schema tax is 4,504 tok/turn vs grep's 318
+  (≈25k/run at ~6 turns — worth lazy tool presets, but secondary).
+  Tool-result tokens are the bigger leak: 23.2k vs 14.9k per run, and
+  nexiq makes 124 calls vs grep's 82 at equal turns (6.3 vs 6.2).
+- **A 10-call budget halves the deficit** (−101% → −50%) at ~zero F1
+  cost on the nexiq arm (0.61 → 0.60). Iteration discipline, not
+  steering, is the effective lever — hence the budget rule in
+  `DOCS/skills/nexiq-mcp.md`.
+
+Next: Phase B of `plan/agent-cost-next-phase.md` (lazy tool presets to
+cut the 4.5k/turn schema tax), result-size diet on the chattiest tools,
+and a ≥3-trial confirmation run before any cost claim returns.
