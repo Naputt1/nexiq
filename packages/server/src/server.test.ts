@@ -834,6 +834,57 @@ describe("BackendServer", () => {
       expect(total).toBeLessThanOrEqual(5000);
     });
 
+    it("applies the core tool profile when NEXIQ_TOOL_PROFILE=core and keeps deferred tools searchable", async () => {
+      delete process.env.NEXIQ_TOOL_PROFILE;
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{ name: string; description?: string }>;
+      }>;
+      const full = await listToolsHandler();
+      const fullNames = full.tools.map((tool) => tool.name);
+      expect(fullNames).toContain("write_file");
+      expect(fullNames).not.toContain("tools_search");
+
+      process.env.NEXIQ_TOOL_PROFILE = "core";
+      try {
+        const core = await listToolsHandler();
+        const coreNames = core.tools.map((tool) => tool.name);
+        expect(coreNames).toContain("get_task_context");
+        expect(coreNames).toContain("tools_search");
+        expect(coreNames).not.toContain("write_file");
+        expect(coreNames).not.toContain("run_shell_command");
+        expect(coreNames).not.toContain("search_by_label");
+        expect(JSON.stringify(core.tools).length).toBeLessThan(
+          JSON.stringify(full.tools).length * 0.8,
+        );
+
+        const byName = (await server.handleCallTool({
+          name: "tools_search",
+          args: { names: ["write_file"] },
+        })) as unknown as {
+          structuredContent: { tools: Array<{ name: string }> };
+        };
+        expect(
+          byName.structuredContent.tools.map((tool) => tool.name),
+        ).toEqual(["write_file"]);
+
+        const byQuery = (await server.handleCallTool({
+          name: "tools_search",
+          args: { query: "label" },
+        })) as unknown as {
+          structuredContent: { tools: Array<{ name: string }> };
+        };
+        expect(
+          byQuery.structuredContent.tools.map((tool) => tool.name),
+        ).toContain("add_label");
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
+    });
+
     it("should register get_change_impact with an exact seed schema", async () => {
       const listToolsHandler = vi
         .mocked((server as unknown as { mcpServer: Server }).mcpServer)
