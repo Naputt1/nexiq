@@ -703,6 +703,26 @@ export function getTaskData(context: TaskContext): DatabaseData {
         // Schema v21+ interned ids into id_map; pre-v21 package DBs store
         // TEXT ids (and may be TEXT staging copies) — read those verbatim.
         const hasIdMap = pkgTableExists("id_map");
+        const pkgColumnExists = (table: string, column: string): boolean =>
+          pkgDb
+            .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
+            .get(table, column) !== undefined;
+        // scopes.parent_ref exists in real cache DBs but not in every TEXT
+        // staging copy; relations.label landed in schema v22. Select each
+        // only when the column is present.
+        const hasParentRef = pkgColumnExists("scopes", "parent_ref");
+        const parentRefSelect = !hasParentRef
+          ? ""
+          : hasIdMap
+            ? `CASE WHEN s.parent_ref IS NOT NULL THEN '${pkgPrefix}' || m_pref.txt ELSE NULL END as parent_ref,`
+            : `CASE WHEN parent_ref IS NOT NULL THEN '${pkgPrefix}' || parent_ref ELSE NULL END as parent_ref,`;
+        const parentRefJoin =
+          hasParentRef && hasIdMap
+            ? `LEFT JOIN id_map m_pref ON m_pref.n = s.parent_ref`
+            : "";
+        const relationsLabelExpr = pkgColumnExists("relations", "label")
+          ? ", r.label"
+          : "";
 
         // 3. Scopes
         const sRows = pkgDb
@@ -713,16 +733,19 @@ export function getTaskData(context: TaskContext): DatabaseData {
               file_id + ${fileIdOffset} as file_id,
               CASE WHEN parent_id IS NOT NULL THEN '${pkgPrefix}' || m_parent.txt ELSE NULL END as parent_id,
               CASE WHEN entity_id IS NOT NULL THEN '${pkgPrefix}' || m_entity.txt ELSE NULL END as entity_id,
+              ${parentRefSelect}
               kind, data_json
             FROM scopes s
             JOIN id_map m_id ON m_id.n = s.id
             LEFT JOIN id_map m_parent ON m_parent.n = s.parent_id
-            LEFT JOIN id_map m_entity ON m_entity.n = s.entity_id`
+            LEFT JOIN id_map m_entity ON m_entity.n = s.entity_id
+            ${parentRefJoin}`
               : `SELECT
               '${pkgPrefix}' || id as id,
               file_id + ${fileIdOffset} as file_id,
               CASE WHEN parent_id IS NOT NULL THEN '${pkgPrefix}' || parent_id ELSE NULL END as parent_id,
               CASE WHEN entity_id IS NOT NULL THEN '${pkgPrefix}' || entity_id ELSE NULL END as entity_id,
+              ${parentRefSelect}
               kind, data_json
             FROM scopes s`,
           )
@@ -840,14 +863,14 @@ export function getTaskData(context: TaskContext): DatabaseData {
               ? `SELECT
               '${pkgPrefix}' || mf.txt as from_id,
               '${pkgPrefix}' || mt.txt as to_id,
-              r.kind, NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column", r.data_json
+              r.kind, NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column", r.data_json${relationsLabelExpr}
             FROM relations r
             JOIN id_map mf ON mf.n = r.from_id
             JOIN id_map mt ON mt.n = r.to_id`
               : `SELECT
               '${pkgPrefix}' || r.from_id as from_id,
               '${pkgPrefix}' || r.to_id as to_id,
-              r.kind, NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column", r.data_json
+              r.kind, NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column", r.data_json${relationsLabelExpr}
             FROM relations r`,
           )
           .all() as RelationRow[];
@@ -905,6 +928,14 @@ export function getTaskData(context: TaskContext): DatabaseData {
   const hasExports = tableExists("exports");
   const hasRoutes = tableExists("routes");
   const hasRouteLinks = tableExists("route_links");
+
+  // relations.label landed in schema v22; select it only when present.
+  const relationsLabelExprSingle =
+    db
+      .prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
+      .get("relations", "label") !== undefined
+      ? ", r.label"
+      : "";
 
   // Schema v21+: id columns are id_map integers; reconstruct TEXT ids.
   const idText = new Map<number, string>();
@@ -976,13 +1007,13 @@ export function getTaskData(context: TaskContext): DatabaseData {
         tableExists("id_map")
           ? `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                r.data_json
+                r.data_json${relationsLabelExprSingle}
          FROM relations r
          JOIN id_map mf ON mf.n = r.from_id
          JOIN id_map mt ON mt.n = r.to_id`
           : `SELECT r.file_id, r.from_id, r.to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                r.data_json
+                r.data_json${relationsLabelExprSingle}
          FROM relations r`,
       )
       .all() as RelationRow[],
