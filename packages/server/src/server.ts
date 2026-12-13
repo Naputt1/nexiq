@@ -24,7 +24,8 @@ import { runWithDeepenProgress } from "./deepenProgress.js";
 export interface GetSymbolInfoArgs {
   projectPath: string;
   subProject?: string;
-  query: string;
+  query?: string;
+  queries?: string[];
   strict?: boolean;
   props?: boolean;
   usages?: boolean;
@@ -377,7 +378,7 @@ export class BackendServer {
       const baseTools = [
         {
           name: "get_symbol_info",
-          description: "Get symbol definitions and usages. Usage/impact sets include test files and identifier references (imports, expression-position references), not just JSX render sites; get_component_hierarchy is render-only. references lists files that expose the symbol via re-exports (barrels) — renaming or removing the symbol's export breaks these; usages lists consumers. references is always present, empty when the symbol is not re-exported. Returns completeness:'partial' with partialReason when the symbol resolves only via a workspace package or a re-exported barrel; partialReason states what is unverified; grep only when the reason calls for it. When the exact name is unknown, call find_entity first.",
+          description: "Get symbol definitions and usages. Usages include tests and identifier references (imports, expression-position), not just JSX renders — get_component_hierarchy is render-only. references lists files exposing the symbol via re-exports (barrels); always present, empty when not re-exported. partial + partialReason when resolved only via a workspace package/barrel; grep only when the reason calls for it. Unknown name: find_entity first. Batch: pass queries[] instead of query to fetch many symbols in one call.",
           outputSchema: {
             type: "object",
             properties: {
@@ -393,7 +394,8 @@ export class BackendServer {
             properties: {
               projectPath: { type: "string" },
               subProject: { type: "string" },
-              query: { type: "string", description: "Symbol name" },
+              query: { type: "string", description: "Symbol name (omit when queries is set)" },
+              queries: { type: "array", items: { type: "string" }, description: "Batch mode: symbol names to fetch in one call; one result per name, in order" },
               strict: { type: "boolean" },
               props: { type: "boolean" },
               usages: { type: "boolean" },
@@ -401,7 +403,7 @@ export class BackendServer {
               exclude: { type: "array", items: { type: "string" } },
               fields: { type: "array", items: { type: "string" } },
             },
-            required: ["projectPath", "query"],
+            required: ["projectPath"],
           },
         },
         {
@@ -455,7 +457,7 @@ export class BackendServer {
         },
         {
           name: "trace_data_flow",
-          description: "Trace a prop/field from a component through its parent chain. Walks up render hierarchy across the root DB and analysed workspace package DBs to find how a field is passed as a prop. Each step shows which parent component passes what expression as the prop value. Returns completeness:'partial' with partialReason when the trace stops before resolving the field; partialReason states what is unverified; grep only when the reason calls for it.",
+          description: "Trace a prop/field from a component up its parent render chain (across root + workspace DBs): each step shows which parent passes what expression as the prop value. partial + partialReason when the trace stops before resolving the field; grep only when the reason calls for it.",
           outputSchema: { type: "object", properties: { chain: { type: "array" }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" } } },
           inputSchema: {
             type: "object",
@@ -472,7 +474,7 @@ export class BackendServer {
         },
         {
           name: "get_change_impact",
-          description: "Answer \"what breaks if I change X\" in one call: transitive reverse impact (who renders, imports, uses, or depends on a symbol, directly or through a chain) over the relation graph. Seeds from exactly one of symbolId or symbol (an exact entity name). Walks the root DB and every analysed workspace package DB, follows the requested relation kinds, and reports each affected symbol with its hop distance and the relation chain (via). Returns completeness:'partial' with partialReason because dynamic imports, HOCs, and string-based references are not visible to the graph; when the answer looks insufficient, fall back to grep_search rather than retrying. Optionally appends route hits (includeRoutes) and test-file consumers (includeTests, off by default).",
+          description: "Answer \"what breaks if I change X\": transitive reverse impact over the relation graph (render/import/usage/dependency edges, any hop), each affected symbol with hop distance and via chain. Seed exactly one of symbolId or symbol (exact name). Always partial — dynamic imports/HOCs/string refs are invisible; grep rather than retry if insufficient. includeRoutes/includeTests default off.",
           outputSchema: { type: "object", properties: { seed: { type: "object" }, affected: { type: "array" }, files: { type: "array" }, total: { type: "number" }, truncated: { type: "boolean" }, completeness: { type: "string", enum: ["verified", "partial"] }, partialReason: { type: "string" }, routes: { type: "array" } } },
           inputSchema: {
             type: "object",
@@ -530,7 +532,7 @@ export class BackendServer {
         },
         {
           name: "get_workspace_info",
-          description: "List all workspace packages in the monorepo with their analysis status and file counts. Use when exploring a monorepo structure. Also reports freshness: lastRunAt is when the analysis last completed successfully, and stale is true while changes are waiting to be picked up by a re-analysis.",
+          description: "List workspace packages with analysis status and file counts (monorepo orientation). Reports freshness: lastRunAt (last successful analysis) and stale (changes awaiting re-analysis).",
           outputSchema: {
             type: "object",
             properties: {
@@ -572,7 +574,7 @@ export class BackendServer {
         },
         {
           name: "find_entity",
-          description: "Find entity identity when the exact name is unknown but the kind is. Tiered fuzzy matching (exact → case-insensitive → naming variants like SideBar/side-bar → substring → word tokens → typo distance). Returns chainable identity blocks (entity id, kind, packageName, filePath, line, isExported, exportNames, matchTier). Use BEFORE get_symbol_info/get_component_hierarchy/search_workspace_symbol when the exact name is not known.",
+          description: "Find entity identity when the exact name is unknown but the kind is: tiered fuzzy matching (exact → case-insensitive → naming variants → substring → word tokens → typo distance). Returns chainable identity blocks (id, kind, packageName, filePath, line, isExported, exportNames, matchTier). Use before get_symbol_info/get_component_hierarchy/search_workspace_symbol when the name is not known.",
           outputSchema: {
             type: "object",
             properties: {
@@ -599,7 +601,7 @@ export class BackendServer {
         },
         {
           name: "get_task_context",
-          description: "One-shot first look for a free-text task or a symbol name: ranks likely-involved entities and bundles each candidate's identity block, usage summary, depth-1 relations, component children, and (budget permitting, top-ranked first) definition source, plus filesToChange and neighborhoodComplete. Prefer this over chaining find_entity + get_symbol_info + get_symbol_content when starting a task. partialReason states what, if anything, is unverified; grep only when the reason calls for it.",
+          description: "One-shot first look for a free-text task or symbol name: ranked likely-involved entities, each bundled with identity block, usage summary, depth-1 relations, component children, and budget-packed definition source (top-ranked first; identities always included), plus filesToChange and neighborhoodComplete. Prefer over chaining find_entity + get_symbol_info + get_symbol_content to start a task.",
           outputSchema: {
             type: "object",
             properties: {
@@ -630,7 +632,7 @@ export class BackendServer {
         },
         {
           name: "find_unused_exports",
-          description: "Find LIKELY-unused exports as cleanup candidates. Conservative and candidate-based: an export is listed only when the graph has no usage reference, no render edge, and no incoming relation. Barrel members are medium confidence, default exports are low, and entry-file defaults, test files, framework route/page defaults, and exclude globs are skipped. Each candidate carries evidence: its declaration site, how many incoming relations were examined, and similar used names when a near-miss exists. This is never a final verdict — dynamic import() targets and aliased default imports are not modelled — but a 'high' candidate with a declaration site, zero incoming usages and no similarNames may be reported directly; verify medium and low candidates with grep_search before deleting. Returns completeness:'partial' with partialReason.",
+          description: "Find LIKELY-unused exports as cleanup candidates (never a verdict): listed only with no usage reference, render edge, or incoming relation. Evidence per candidate: declaration site, incoming examined, similar used names. Confidence: barrel members medium, default exports low; entry/test/route defaults skipped. High with zero incoming may be reported directly; verify medium/low with grep_search before deleting. Always partial.",
           outputSchema: {
             type: "object",
             properties: {
@@ -687,7 +689,7 @@ export class BackendServer {
         },
         {
           name: "get_component_hierarchy",
-          description: "Get component render hierarchy. Children are resolved across the root DB and every analysed workspace package DB, so app-local children of package-local components are included. Returns completeness:'verified' when every locally defined child was resolved; completeness:'partial' with partialReason only when a rendered component is outside all analysed packages. When the exact name is unknown, call find_entity first.",
+          description: "Get component render hierarchy (render edges only). Children resolve across root + workspace package DBs, so app-local children of package-local components are included. verified when every locally defined child resolved; partial only when a rendered component is outside all analysed packages. Unknown name: find_entity first.",
           outputSchema: {
             type: "object",
             properties: {
@@ -915,7 +917,7 @@ export class BackendServer {
         {
           name: "get_analysis_status",
           description:
-            "Report the analysis tier state of a project: stored tier (full/index), total/index/full file counts across package databases, cumulative on-demand deepening stats for this session, and whether a deepen run is currently in flight. On index-tier projects, graph tools deepen files on demand and report progress via notifications/progress when the client supplies _meta.progressToken; counts here move from indexFiles to deepenedFiles as that happens.",
+            "Report analysis tier state: stored tier (full/index), total/index/full file counts, session deepening stats, deepen-in-progress. On index-tier projects graph tools deepen on demand (progress via notifications when the client supplies _meta.progressToken); counts move indexFiles → deepenedFiles as that happens.",
           outputSchema: {
             type: "object",
             properties: {
@@ -1133,6 +1135,7 @@ export class BackendServer {
           projectPath,
           subProject,
           query,
+          queries,
           strict,
           props,
           usages,
@@ -1142,31 +1145,40 @@ export class BackendServer {
         } = knownCall.args;
         const resolvedPath = this.resolveProjectPath(projectPath, subProject);
 
+        const names = (queries ?? []).filter(
+          (q): q is string => typeof q === "string" && q.length > 0,
+        );
+        if (names.length === 0 && query) names.push(query);
+        if (names.length === 0) {
+          throw new Error(
+            "get_symbol_info requires `query` or a non-empty `queries` array",
+          );
+        }
+
         const includeContext = (contextLines ?? 0) > 0;
 
         // When contextLines is set, return flat usage results with source context
         if (includeContext) {
-          const results = await this.projectManager.getSymbolUsagesWithContext(
-            resolvedPath,
-            query,
-            subProject,
-            strict !== false,
-            contextLines ?? 2,
-            exclude || DEFAULT_EXCLUDES,
+          const perQuery = await Promise.all(
+            names.map((name) =>
+              this.projectManager.getSymbolUsagesWithContext(
+                resolvedPath,
+                name,
+                subProject,
+                strict !== false,
+                contextLines ?? 2,
+                exclude || DEFAULT_EXCLUDES,
+              ),
+            ),
           );
-          return this.toStructuredResult(results);
+          return this.toStructuredResult(
+            names.length === 1
+              ? perQuery[0]
+              : { queries: names, results: perQuery },
+          );
         }
 
         const includeUsage = usages === true;
-        const results = await this.projectManager.findSymbol(
-          resolvedPath,
-          query,
-          subProject,
-          strict !== false,
-          props === true,
-          includeUsage,
-          exclude || DEFAULT_EXCLUDES,
-        );
 
         const processItem = (item: SymbolSearchResult) => {
           const processed = { ...item };
@@ -1183,31 +1195,78 @@ export class BackendServer {
           return processed;
         };
 
-        const result: SymbolInfo = {
-          definitions: results.definitions.map((d) => processItem(d)),
-          references: (results.references ?? []).map((r) => ({ ...r })),
-          completeness: results.completeness ?? "verified",
-          ...(results.partialReason
-            ? { partialReason: results.partialReason }
-            : {}),
-        };
+        const fetchOne = async (name: string): Promise<SymbolInfo> => {
+          const results = await this.projectManager.findSymbol(
+            resolvedPath,
+            name,
+            subProject,
+            strict !== false,
+            props === true,
+            includeUsage,
+            exclude || DEFAULT_EXCLUDES,
+          );
 
-        if (includeUsage) {
-          result.externalUsages = (results.externalUsages ?? []).map((u) => {
-            const { loc: _loc, ...rest } = u;
-            return rest as SymbolSearchResult;
-          });
-        }
+          const result: SymbolInfo = {
+            definitions: results.definitions.map((d) => processItem(d)),
+            references: (results.references ?? []).map((r) => ({ ...r })),
+            completeness: results.completeness ?? "verified",
+            ...(results.partialReason
+              ? { partialReason: results.partialReason }
+              : {}),
+          };
+
+          if (includeUsage) {
+            result.externalUsages = (results.externalUsages ?? []).map((u) => {
+              const { loc: _loc, ...rest } = u;
+              return rest as SymbolSearchResult;
+            });
+          }
+
+          return result;
+        };
 
         // Map 'usages' field request to 'definitions' (usages are nested inside definitions)
         const effectiveFields = fields?.map((f) =>
           f === "usages" ? "definitions" : f,
         );
-        const structured = this.toStructuredResult(this.filterFields(result, effectiveFields));
-        if (result.definitions.length === 0) {
+
+        if (names.length === 1) {
+          const result = await fetchOne(names[0]!);
+          const structured = this.toStructuredResult(
+            this.filterFields(result, effectiveFields),
+          );
+          if (result.definitions.length === 0) {
+            (structured.structuredContent as Record<string, unknown>).hint =
+              `Symbol "${names[0]}" not found in local index. It may be in a monorepo sibling package. ` +
+              `Use 'search_workspace_symbol' to locate which workspace package exports it, or 'grep_search' as fallback.`;
+          }
+          return structured;
+        }
+
+        const perQuery = await Promise.all(names.map(fetchOne));
+        const reasons = perQuery.flatMap((r, i) =>
+          r.partialReason ? [`${names[i]}: ${r.partialReason}`] : [],
+        );
+        const structured = this.toStructuredResult(
+          this.filterFields(
+            {
+              queries: names,
+              results: perQuery,
+              completeness: reasons.length > 0 ? "partial" : "verified",
+              ...(reasons.length > 0
+                ? { partialReason: reasons.join("; ") }
+                : {}),
+            },
+            effectiveFields,
+          ),
+        );
+        const missing = names.filter(
+          (_, i) => perQuery[i]!.definitions.length === 0,
+        );
+        if (missing.length > 0) {
           (structured.structuredContent as Record<string, unknown>).hint =
-            `Symbol "${query}" not found in local index. It may be in a monorepo sibling package. ` +
-            `Use 'search_workspace_symbol' to locate which workspace package exports it, or 'grep_search' as fallback.`;
+            `Not found in local index: ${missing.join(", ")}. They may be in a monorepo sibling package. ` +
+            `Use 'search_workspace_symbol' to locate which workspace package exports them, or 'grep_search' as fallback.`;
         }
         return structured;
       }

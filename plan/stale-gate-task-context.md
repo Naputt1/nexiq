@@ -1,7 +1,7 @@
 # Stale-graph gate + get_task_context
 
 Status: implemented on branch `feat/server-stale-gate-task-context` (worktree
-`stale-gate`), verified e2e. Not yet pushed / no PR.
+`stale-gate`), verified e2e. Pushed; PR #265 open.
 
 ## Phase 1 — stale-graph gate (done)
 
@@ -48,11 +48,23 @@ Status: implemented on branch `feat/server-stale-gate-task-context` (worktree
   `--foreground` startup from a monorepo build could not resolve
   `packages/server/dist/index.js`. GitHub issue filed with repro.
 
+## Phase 3 — batch + description diet (done)
+
+- `get_symbol_info` accepts `queries: string[]` (batch) in addition to
+  `query`: one result per name in order under
+  `{queries, results, completeness, partialReason?, hint?}`; any partial
+  per-symbol reason downgrades the aggregate and is prefixed with the symbol
+  name. Single-query shape unchanged; missing both args is an error.
+  `contextLines` mode batches the same way.
+- Tool descriptions trimmed ~24% (6506 → 4915 bytes by source measurement,
+  runtime ≤5000) preserving contract semantics (completeness, partialReason,
+  chaining hints); byte-ceiling regression test in `server.test.ts` fails if
+  total description bytes exceed 5000 — raise only with a reason.
+
 ## Next steps
 
-- Push branch, open PR (Closes/Fixes refs above).
 - Tune `NEXIQ_STALE_WAIT_MS` default against MCP client timeouts on the large
   fixture; consider the `dirtyFiles` scope-intersection refinement only if
   measurements show the bounded wait hurting.
-- Phase 3 (optional, not done): batch `get_symbol_info`, tool-description
-  byte diet + byte-ceiling regression test.
+- Rerun the correctness A/B harness with current skills + batch
+  `get_symbol_info` to refresh the stale token-saving numbers.

@@ -173,6 +173,59 @@ describe("BackendServer", () => {
       expect(content.completeness).toBe("verified");
     });
 
+    it("should batch get_symbol_info over queries[] with aggregated completeness", async () => {
+      vi.mocked(mockProjectManager.findSymbol).mockImplementation(
+        async (_path, name) =>
+          ({
+            definitions:
+              name === "App"
+                ? [
+                    {
+                      kind: "component",
+                      name: "App",
+                      file: "src/App.tsx",
+                      loc: { line: 1, column: 1 },
+                    },
+                  ]
+                : [],
+            externalUsages: [],
+            completeness: name === "App" ? "verified" : "partial",
+            ...(name === "App"
+              ? {}
+              : { partialReason: "resolved via barrel only" }),
+          }) as never,
+      );
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", queries: ["App", "Missing"] },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      expect(mockProjectManager.findSymbol).toHaveBeenCalledTimes(2);
+      expect(structured.queries).toEqual(["App", "Missing"]);
+      const perQuery = structured.results as Array<Record<string, unknown>>;
+      expect(perQuery).toHaveLength(2);
+      expect(perQuery[0]!.completeness).toBe("verified");
+      expect(perQuery[1]!.completeness).toBe("partial");
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("Missing:");
+      expect(String(structured.hint)).toContain("Missing");
+    });
+
+    it("should reject get_symbol_info without query or queries", async () => {
+      await expect(
+        server.handleCallTool({
+          name: "get_symbol_info",
+          args: { projectPath: "/test" },
+        }),
+      ).rejects.toThrow(/requires `query` or a non-empty `queries` array/);
+    });
+
     it("should handle get_symbol_info tool with loc: false", async () => {
       const mockResult = {
         definitions: [
@@ -595,6 +648,24 @@ describe("BackendServer", () => {
       const content = (result as unknown as { structuredContent: Record<string, unknown> }).structuredContent as { totalFiles: number; files: { path: string; exports?: unknown }[] };
       expect(content.totalFiles).toBe(101);
       expect(content.files[0]).not.toHaveProperty("exports");
+    });
+
+    it("keeps total tool description bytes under the ceiling", async () => {
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{ name: string; description?: string }>;
+      }>;
+      const { tools } = await listToolsHandler();
+      const total = tools.reduce(
+        (sum, tool) => sum + Buffer.byteLength(tool.description ?? "", "utf8"),
+        0,
+      );
+      // Descriptions are re-sent to the model on every turn; this guards the
+      // per-turn schema tax from creeping back up. Raise only with a reason.
+      expect(total).toBeLessThanOrEqual(5000);
     });
 
     it("should register get_change_impact with an exact seed schema", async () => {
