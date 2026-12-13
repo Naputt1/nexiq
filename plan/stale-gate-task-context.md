@@ -63,8 +63,11 @@ Status: implemented on branch `feat/server-stale-gate-task-context` (worktree
 
 ## Next steps
 
-- Tune `NEXIQ_STALE_WAIT_MS` default against MCP client timeouts on the large
-  fixture.
+- Done: tuned `NEXIQ_STALE_WAIT_MS` on the large fixture — warm re-analysis
+  measured 4.75–5.18 s (5 samples), so the default rose 3000 → 8000 ms.
+  Tuning also exposed issue #267 (dirty-scope path normalization missed
+  DB leading-slash paths; gate never waited) — fixed with a shared
+  `normalizeScopePath` + regression test.
 - Done: `dirtyFiles` scope-intersection refinement — the watcher tracks dirty
   source paths (`ProjectInfo.dirtyFiles`, cleared on a clean re-analysis);
   the stale gate skips the bounded wait for symbol/file queries whose
