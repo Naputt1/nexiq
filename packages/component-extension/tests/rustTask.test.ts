@@ -5,6 +5,7 @@ import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { OutCombo, OutEdge, OutNode } from "@nexiq/extension-sdk";
+import { encodeRowPayload } from "@nexiq/shared/db";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -104,13 +105,13 @@ describe("Rust Component Task", () => {
     v21.exec(`
             CREATE TABLE packages (id TEXT PRIMARY KEY, name TEXT, version TEXT, path TEXT);
             CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT, package_id TEXT, hash TEXT, fingerprint TEXT, entry_point TEXT);
-            CREATE TABLE entities (id TEXT PRIMARY KEY, scope_id TEXT, kind TEXT, name TEXT, type TEXT, line INTEGER, column INTEGER, data_json TEXT);
-            CREATE TABLE scopes (id TEXT PRIMARY KEY, file_id INTEGER, parent_id TEXT, kind TEXT, entity_id TEXT, data_json TEXT);
+            CREATE TABLE entities (id TEXT PRIMARY KEY, scope_id TEXT, kind TEXT, name TEXT, type TEXT, line INTEGER, column INTEGER, end_line INTEGER, end_column INTEGER, declaration_kind TEXT, data_json TEXT);
+            CREATE TABLE scopes (id TEXT PRIMARY KEY, file_id INTEGER, parent_id TEXT, parent_ref TEXT, kind TEXT, entity_id TEXT, data_json TEXT);
             CREATE TABLE symbols (id TEXT PRIMARY KEY, entity_id TEXT, scope_id TEXT, name TEXT, path TEXT, is_alias INTEGER DEFAULT 0, has_default INTEGER DEFAULT 0, data_json TEXT);
-            CREATE TABLE renders (id TEXT PRIMARY KEY, file_id INTEGER, parent_entity_id TEXT, parent_render_id TEXT, symbol_id TEXT, tag TEXT, line INTEGER, column INTEGER, kind TEXT, data_json TEXT);
+            CREATE TABLE renders (id TEXT PRIMARY KEY, file_id INTEGER, parent_entity_id TEXT, parent_render_id TEXT, symbol_id TEXT, tag TEXT, render_index INTEGER, line INTEGER, column INTEGER, kind TEXT, data_json TEXT);
             CREATE TABLE relations (file_id INTEGER, from_id INTEGER, to_id INTEGER, kind TEXT, line INTEGER, column INTEGER, data_json TEXT);
             CREATE TABLE id_map (n INTEGER PRIMARY KEY, txt TEXT NOT NULL);
-            CREATE TABLE exports (id TEXT PRIMARY KEY, scope_id TEXT, symbol_id TEXT, entity_id TEXT, name TEXT, is_default INTEGER);
+            CREATE TABLE exports (id TEXT PRIMARY KEY, scope_id TEXT, symbol_id TEXT, entity_id TEXT, name TEXT, is_default INTEGER, export_kind TEXT);
 
             INSERT INTO packages (id, name, version, path) VALUES ('pkg-1', 'test-pkg', '1.0.0', '/root');
             INSERT INTO files (id, path, package_id, hash, fingerprint) VALUES (1, '/root/src/App.tsx', 'pkg-1', 'h1', 'f1');
@@ -122,6 +123,20 @@ describe("Rust Component Task", () => {
             INSERT INTO id_map (n, txt) VALUES (1, 'ent-button'), (2, 'ent-app');
             INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (1, 1, 2, 'render', 1, 0, NULL);
         `);
+    // Dictionary-compressed usage payload (#260): decoding must restore
+    // the JSON so the occurrence label reaches the output edges.
+    v21.prepare(
+      "INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json) VALUES (1, 1, 2, 'usage-read', 2, 0, ?)",
+    ).run(
+      encodeRowPayload(
+        JSON.stringify({
+          usageId: "u1",
+          line: 2,
+          column: 0,
+          displayLabel: "run",
+        }),
+      ),
+    );
     v21.close();
 
     const resultBuffer = runComponentTaskSqlite({
@@ -135,6 +150,7 @@ describe("Rust Component Task", () => {
       (e: OutEdge) => e.label === "render" || e.kind === "render",
     );
     expect(edge).toBeDefined();
+    expect(JSON.stringify(snapshot.edges)).toContain("run");
   });
 
   it("should filter out setState (index 1) for state hooks", () => {

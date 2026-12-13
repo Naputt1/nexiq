@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { analyzeProject } from "./lib.ts";
 import { SqliteDB } from "./db/sqlite.ts";
+import { decodeRowPayload } from "@nexiq/shared/db";
 
 type PropRow = { id: string; name: string; kind: string; data_json: string };
 type RelationRow = {
@@ -59,18 +60,20 @@ describe("prop access extraction", () => {
       .prepare("SELECT id FROM entities WHERE name = ? AND kind = 'component'")
       .get(name) as { id: string } | undefined;
     expect(row?.id).toBeTruthy();
-    return row!.id;
+    return db.demapId(row!.id) as string;
   }
 
   function propRows(db: SqliteDB, component: string): PropRow[] {
-    return db.db
-      .prepare(
-        `SELECT e.* FROM entities e
+    return (
+      db.db
+        .prepare(
+          `SELECT e.* FROM entities e
            JOIN scopes s ON s.id = e.scope_id
-          WHERE e.kind = 'prop' AND s.entity_id = ?
+          WHERE e.kind = 'prop' AND s.entity_id = (SELECT n FROM id_map WHERE txt = ?)
           ORDER BY e.name`,
-      )
-      .all(component) as PropRow[];
+        )
+        .all(component) as PropRow[]
+    ).map((row) => db.demapRowIds(row, ["id", "scope_id"]));
   }
 
   it("records destructured function component params as prop entities", async () => {
@@ -134,7 +137,7 @@ describe("prop access extraction", () => {
     expect(relations.every((r) => r.to_id === component)).toBe(true);
 
     const labels = relations.map(
-      (r) => (JSON.parse(r.data_json) as { displayLabel?: string }).displayLabel,
+      (r) => (JSON.parse(decodeRowPayload(r.data_json)) as { displayLabel?: string }).displayLabel,
     );
     expect(labels).toContain("tags");
 
@@ -201,7 +204,7 @@ describe("prop access extraction", () => {
       )
       .get(userProp!.id) as RelationRow | undefined;
     expect(relation?.to_id).toBe(component);
-    const data = JSON.parse(relation!.data_json) as {
+    const data = JSON.parse(decodeRowPayload(relation!.data_json)) as {
       accessPath?: string[];
       isOptional?: boolean;
       displayLabel?: string;

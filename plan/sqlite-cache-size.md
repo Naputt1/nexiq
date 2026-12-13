@@ -127,6 +127,23 @@ entities/scopes/symbols/renders/exports. Design constraints:
   fidelity-preserving lever of this size; beyond it lies dropping
   occurrence storage or rehydration payloads (product trades).
 
+## Phase 2 + #260 (2026-12-13, stacked on relations interning)
+
+- All graph-table ids interned (schema v22: entities/scopes/symbols/
+  renders/exports INTEGER keys into the same `id_map`; relations gain a
+  `label` column). Writer pre-interns entity ids in batch order so
+  rowid-ordered rebuilds stay byte-identical; cross-connection adoption
+  in `internId`/demap keeps resident deepen connections safe.
+- `#260` implemented: `entities`/`relations` `data_json` stored
+  dictionary-deflated with a marker byte (`encodeRowPayload` in shared;
+  identical dictionary duplicated in Rust (stored-block priming —
+  flate2 has no decompress-dictionary API) and desktop). Server
+  `json_extract` sites migrated to the `label` column; all JS/Rust/
+  desktop readers decode on read (plain-text passthrough otherwise).
+- Measured: repo caches 35.9 -> 28.8 MB; openchamber 713.5 -> **546.2 MB**
+  (−54% vs the 1189.4 MB pre-#259 baseline, runtime unchanged). Golden
+  self-diffs identical throughout; snapshots unchanged.
+
 ## Id-interning phase 1 — relations (2026-12-13, stacked on #259)
 
 - Schema v21: `relations.from_id/to_id` are INTEGER keys into a new

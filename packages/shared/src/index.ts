@@ -106,6 +106,7 @@ export interface RelationRow {
   line: number | null;
   column: number | null;
   data_json: string | null;
+  label?: string | null;
 }
 
 export type {

@@ -44,6 +44,7 @@ import {
   type RenderRow,
   type UsageOccurrence,
 } from "@nexiq/shared";
+import { decodeRowPayload } from "@nexiq/shared/db";
 import {
   discoverWorkspacePackages,
   getWorkspacePatterns,
@@ -83,23 +84,48 @@ const MAX_GREP_FILE_BYTES = 2 * 1024 * 1024;
 const NODE_DETAIL_CACHE_LIMIT = 256;
 
 /**
+ * Interned-id reconstruction tolerant of DB-like doubles without the
+ * dictionary helpers (test mocks): real analyser DBs demap, anything
+ * else passes values through unchanged.
+ */
+function demapIdValue(db: unknown, value: unknown): unknown {
+  const fn = (db as { demapId?: unknown } | null | undefined)?.demapId;
+  return typeof fn === "function"
+    ? (fn as (v: unknown) => unknown).call(db, value)
+    : value;
+}
+
+function demapRowValues<T extends object>(
+  db: unknown,
+  row: T,
+  cols: readonly string[],
+): T {
+  const fn = (db as { demapRowIds?: unknown } | null | undefined)
+    ?.demapRowIds;
+  return typeof fn === "function"
+    ? (fn as (r: T, c: readonly string[]) => T).call(db, row, cols)
+    : row;
+}
+
+/**
  * Resolve an arbitrary entity to the component that encloses it. `usage-render-call`
  * rows point at the JSX owner (e.g. `jsx@52:12`), whose scope chain ends at a
  * component entity. Only the first component ancestor is returned.
  */
 const RESOLVE_ENCLOSING_COMPONENT_SQL = `
   WITH RECURSIVE ancestry(scope_id) AS (
-    SELECT e.scope_id FROM entities e WHERE e.id = ?
+    SELECT e.scope_id FROM entities e WHERE e.id = (SELECT n FROM id_map WHERE txt = ?)
     UNION
     SELECT sc.parent_id
     FROM scopes sc
     JOIN ancestry a ON sc.id = a.scope_id
     WHERE sc.parent_id IS NOT NULL
   )
-  SELECT e.id as id, e.name as name, f.path as file
+  SELECT mf.txt as id, e.name as name, f.path as file
   FROM ancestry a
   JOIN scopes sc ON sc.id = a.scope_id
   JOIN entities e ON e.id = sc.entity_id
+  JOIN id_map mf ON mf.n = e.id
   JOIN files f ON sc.file_id = f.id
   WHERE e.kind = 'component'
   LIMIT 1
@@ -110,11 +136,12 @@ const RESOLVE_ENCLOSING_COMPONENT_SQL = `
  * prop is attributed to the enclosing component rather than a JSX variable).
  */
 const DIRECT_COMPONENT_SQL = `
-  SELECT e.id as id, e.name as name, f.path as file
+  SELECT mf.txt as id, e.name as name, f.path as file
   FROM entities e
+  JOIN id_map mf ON mf.n = e.id
   JOIN scopes sc ON e.scope_id = sc.id
   JOIN files f ON sc.file_id = f.id
-  WHERE e.id = ? AND e.kind = 'component'
+  WHERE e.id = (SELECT n FROM id_map WHERE txt = ?) AND e.kind = 'component'
   LIMIT 1
 `;
 
@@ -546,10 +573,14 @@ function buildEntityPrefilter(
 const RECALL_POOL_CAP = 2000;
 
 /** Extract `displayLabel` from an entity row's data_json, if present. */
-function extractEntityDisplayName(dataJson: string | null): string | undefined {
+function extractEntityDisplayName(
+  dataJson: string | Buffer | null,
+): string | undefined {
   if (!dataJson) return undefined;
   try {
-    const data = JSON.parse(dataJson) as { displayLabel?: unknown };
+    const data = JSON.parse(decodeRowPayload(dataJson)) as {
+      displayLabel?: unknown;
+    };
     return typeof data.displayLabel === "string" && data.displayLabel
       ? data.displayLabel
       : undefined;
@@ -1556,7 +1587,7 @@ export class ProjectManager {
         JOIN entities e ON s.entity_id = e.id
         JOIN scopes sc ON s.scope_id = sc.id
         JOIN files f ON sc.file_id = f.id
-        WHERE s.id = ? OR ('workspace:' || ? || ':' || s.id) = ?`,
+        WHERE s.id = (SELECT n FROM id_map WHERE txt = ?) OR ('workspace:' || ? || ':' || (SELECT txt FROM id_map WHERE n = s.id)) = ?`,
       )
       .get(nodeId, project.subProject || "", nodeId);
 
@@ -1569,7 +1600,7 @@ export class ProjectManager {
         loc: { line: symbolResult.line || 0, column: symbolResult.column || 0 },
         componentType: symbolResult.componentType,
         raw: symbolResult.data_json
-          ? JSON.parse(symbolResult.data_json)
+          ? JSON.parse(decodeRowPayload(symbolResult.data_json))
           : undefined,
       };
       this.cacheNodeDetail(project, nodeId, detail);
@@ -1605,7 +1636,7 @@ export class ProjectManager {
         projectPath: projectPath,
         loc: { line: renderResult.line || 0, column: renderResult.column || 0 },
         raw: renderResult.data_json
-          ? JSON.parse(renderResult.data_json)
+          ? JSON.parse(decodeRowPayload(renderResult.data_json))
           : undefined,
       };
       this.cacheNodeDetail(project, nodeId, detail);
@@ -1691,7 +1722,9 @@ export class ProjectManager {
           WHERE s.name = ? and e.kind != 'import'
         `,
             )
-            .all(query) as ExtendedSymbolRow[])
+            .all(query) as ExtendedSymbolRow[]).map((row) =>
+            demapRowValues(project.db, row, ["id", "entity_id", "scope_id"]),
+          )
         : (project
             .db!.db.prepare(
               `
@@ -1703,7 +1736,9 @@ export class ProjectManager {
           WHERE (s.name = ? OR s.name LIKE ?) and e.kind != 'import'
         `,
             )
-            .all(query, `%${query}%`) as ExtendedSymbolRow[]);
+            .all(query, `%${query}%`) as ExtendedSymbolRow[]).map((row) =>
+            demapRowValues(project.db, row, ["id", "entity_id", "scope_id"]),
+          );
 
     let definitions = readDefinitions();
     // Index-tier rows carry no props and no render edges: deepen the files
@@ -1786,7 +1821,7 @@ export class ProjectManager {
 
       if (includeProps && def.data_json) {
         try {
-          const data = JSON.parse(def.data_json);
+          const data = JSON.parse(decodeRowPayload(def.data_json));
           definition.props = data.props || [];
         } catch {
           definition.props = [];
@@ -1808,8 +1843,7 @@ export class ProjectManager {
             e_to.line,
             e_to.column
           FROM relations rel
-          JOIN id_map mt ON mt.n = rel.to_id
-          JOIN entities e_to ON e_to.id = mt.txt
+          JOIN entities e_to ON e_to.id = rel.to_id
           JOIN scopes sc_to ON e_to.scope_id = sc_to.id
           JOIN files f ON sc_to.file_id = f.id
           WHERE rel.from_id = (SELECT n FROM id_map WHERE txt = ?) AND rel.kind = 'render'
@@ -1857,11 +1891,11 @@ export class ProjectManager {
         JOIN id_map mf ON mf.n = rel.from_id
         JOIN id_map mt ON mt.n = rel.to_id
         JOIN files f ON rel.file_id = f.id
-        LEFT JOIN entities e ON e.id = mt.txt
+        LEFT JOIN entities e ON e.id = rel.to_id
         LEFT JOIN scopes sc ON e.scope_id = sc.id
         LEFT JOIN files tf ON sc.file_id = tf.id
         WHERE rel.kind = 're-export'
-          AND (json_extract(rel.data_json, '$.name') = ? OR e.name = ?)
+          AND (rel.label = ? OR e.name = ?)
       `,
       )
       .all(query, query) as ReExportRow[];
@@ -1877,7 +1911,7 @@ export class ProjectManager {
       let source: string | undefined;
       if (row.data_json) {
         try {
-          const data = JSON.parse(row.data_json) as {
+          const data = JSON.parse(decodeRowPayload(row.data_json)) as {
             name?: unknown;
             source?: unknown;
           };
@@ -1989,18 +2023,17 @@ export class ProjectManager {
                e_from.name as in_name,
                f.path as file
         FROM relations rel
-        JOIN id_map mf ON mf.n = rel.from_id
         JOIN id_map mt ON mt.n = rel.to_id
-        JOIN entities e_from ON e_from.id = mf.txt
+        JOIN entities e_from ON e_from.id = rel.from_id
         JOIN scopes sc_from ON e_from.scope_id = sc_from.id
         JOIN files f ON sc_from.file_id = f.id
         WHERE rel.kind = 'usage-render-call'
-          AND json_extract(rel.data_json, '$.displayLabel') IN (${labelPlaceholders})
+          AND rel.label IN (${labelPlaceholders})
           AND (
             mt.txt LIKE 'symbol:import:%'
             OR EXISTS (
               SELECT 1 FROM entities e_to
-              WHERE e_to.id = mt.txt AND e_to.kind = 'component'
+              WHERE e_to.id = rel.to_id AND e_to.kind = 'component'
             )
           )
       `,
@@ -2022,7 +2055,7 @@ export class ProjectManager {
         let tag = query;
         if (usage.data_json) {
           try {
-            const data = JSON.parse(usage.data_json);
+            const data = JSON.parse(decodeRowPayload(usage.data_json));
             if (data.displayLabel) tag = data.displayLabel;
           } catch {
             /* empty */
@@ -2052,7 +2085,7 @@ export class ProjectManager {
         FROM relations uc
         JOIN files f ON uc.file_id = f.id
         WHERE uc.kind = 'usage-call'
-          AND json_extract(uc.data_json, '$.displayLabel') IN (${labelPlaceholders})
+          AND uc.label IN (${labelPlaceholders})
       `,
         )
         .all(...familyNames) as {
@@ -2072,7 +2105,7 @@ export class ProjectManager {
         let inName = "unknown";
         if (usage.data_json) {
           try {
-            const data = JSON.parse(usage.data_json);
+            const data = JSON.parse(decodeRowPayload(usage.data_json));
             if (data.displayLabel) tag = data.displayLabel;
             if (data.ownerKind) inName = data.ownerKind;
           } catch {
@@ -2106,7 +2139,7 @@ export class ProjectManager {
         JOIN files f ON ur.file_id = f.id
         WHERE ur.kind = 'usage-read'
           AND mf.txt LIKE 'symbol:import:%'
-          AND json_extract(ur.data_json, '$.displayLabel') IN (${labelPlaceholders})
+          AND ur.label IN (${labelPlaceholders})
       `,
         )
         .all(...familyNames) as {
@@ -2126,7 +2159,7 @@ export class ProjectManager {
         let inName = "unknown";
         if (usage.data_json) {
           try {
-            const data = JSON.parse(usage.data_json);
+            const data = JSON.parse(decodeRowPayload(usage.data_json));
             if (data.displayLabel) tag = data.displayLabel;
             if (data.ownerKind) inName = data.ownerKind;
           } catch {
@@ -2623,12 +2656,10 @@ export class ProjectManager {
         .prepare(
           `SELECT f1.path AS a, f2.path AS b, fr.path AS rec
            FROM relations r
-           JOIN id_map mf ON mf.n = r.from_id
-           JOIN id_map mt ON mt.n = r.to_id
-           JOIN entities e1 ON e1.id = mf.txt
+           JOIN entities e1 ON e1.id = r.from_id
            JOIN scopes s1 ON s1.id = e1.scope_id
            JOIN files f1 ON f1.id = s1.file_id
-           JOIN entities e2 ON e2.id = mt.txt
+           JOIN entities e2 ON e2.id = r.to_id
            JOIN scopes s2 ON s2.id = e2.scope_id
            JOIN files f2 ON f2.id = s2.file_id
            JOIN files fr ON fr.id = r.file_id
@@ -2788,8 +2819,8 @@ export class ProjectManager {
       FROM relations r
       JOIN files f ON f.id = r.file_id
       WHERE r.kind = 'usage-read'
-        AND (json_extract(r.data_json, '$.displayLabel') = ?
-             OR json_extract(r.data_json, '$.displayLabel') LIKE ?)
+        AND (r.label = ?
+             OR r.label LIKE ?)
     `,
       )
       .all(fieldPath, suffixPattern) as Array<{
@@ -2807,7 +2838,7 @@ export class ProjectManager {
             `SELECT DISTINCT e.id FROM entities e JOIN symbols s ON s.entity_id = e.id WHERE s.name = ?`,
           )
           .all(query) as { id: string }[]
-      ).map((r) => r.id),
+      ).map((r) => demapIdValue(project.db, r.id) as string),
     );
 
     const ownerMatched: FieldAccessResult[] = [];
@@ -2815,7 +2846,7 @@ export class ProjectManager {
 
     for (const access of accesses) {
       if (!access.data_json) continue;
-      const data = JSON.parse(access.data_json) as UsageOccurrence;
+      const data = JSON.parse(decodeRowPayload(access.data_json)) as UsageOccurrence;
       const file = access.file;
       if (!file) continue;
 
@@ -2981,7 +3012,7 @@ export class ProjectManager {
       const imports: Record<string, unknown> = {};
       for (const row of rows) {
         if (row.name) {
-          imports[row.name] = JSON.parse(row.data_json || "{}");
+          imports[row.name] = JSON.parse(decodeRowPayload(row.data_json || "{}"));
         }
       }
       return imports;
@@ -2999,8 +3030,13 @@ export class ProjectManager {
     return db
       .prepare(
         `
-        SELECT s.*, f.path as file, e.line, e.column, e.kind, e.type
+        SELECT ms.txt AS id, me.txt AS entity_id, msc.txt AS scope_id,
+               s.name, s.path, s.is_alias, s.has_default, s.data_json,
+               f.path as file, e.line, e.column, e.kind, e.type
         FROM symbols s
+        JOIN id_map ms ON ms.n = s.id
+        JOIN id_map me ON me.n = s.entity_id
+        JOIN id_map msc ON msc.n = s.scope_id
         JOIN entities e ON s.entity_id = e.id
         JOIN scopes sc ON e.scope_id = sc.id
         JOIN files f ON sc.file_id = f.id
@@ -3526,7 +3562,15 @@ export class ProjectManager {
     ): { source: GraphQuerySource; symbol: SymbolRow } | null => {
       if (render.symbol_id) {
         const symbol = source.db
-          .prepare(`SELECT * FROM symbols WHERE id = ?`)
+          .prepare(
+            `SELECT ms.txt AS id, me.txt AS entity_id, msc.txt AS scope_id,
+                    s.name, s.path, s.is_alias, s.has_default, s.data_json
+             FROM symbols s
+             JOIN id_map ms ON ms.n = s.id
+             JOIN id_map me ON me.n = s.entity_id
+             JOIN id_map msc ON msc.n = s.scope_id
+             WHERE s.id = (SELECT n FROM id_map WHERE txt = ?)`,
+          )
           .get(render.symbol_id) as SymbolRow | undefined;
         if (symbol) return { source, symbol };
       }
@@ -3554,7 +3598,15 @@ export class ProjectManager {
     ): ComponentHierarchyNode => {
       const visitKey = `${source.dbPath}:${symbolId}`;
       const sym = source.db
-        .prepare(`SELECT * FROM symbols WHERE id = ?`)
+        .prepare(
+          `SELECT ms.txt AS id, me.txt AS entity_id, msc.txt AS scope_id,
+                  s.name, s.path, s.is_alias, s.has_default, s.data_json
+           FROM symbols s
+           JOIN id_map ms ON ms.n = s.id
+           JOIN id_map me ON me.n = s.entity_id
+           JOIN id_map msc ON msc.n = s.scope_id
+           WHERE s.id = (SELECT n FROM id_map WHERE txt = ?)`,
+        )
         .get(symbolId) as SymbolRow | undefined;
       if (!sym || currentDepth > depth || visited.has(visitKey)) {
         return {
@@ -3568,7 +3620,7 @@ export class ProjectManager {
 
       const children = source.db
         .prepare(
-          `SELECT r.*, f.path as file FROM renders r JOIN files f ON r.file_id = f.id WHERE parent_entity_id = (SELECT entity_id FROM symbols WHERE id = ?)`,
+          `SELECT mf.txt AS id, r.file_id, mt.txt AS parent_entity_id, mp.txt AS parent_render_id, r.render_index, r.tag, ms.txt AS symbol_id, r.line, r.column, r.kind, r.data_json, f.path as file FROM renders r JOIN files f ON r.file_id = f.id JOIN id_map mf ON mf.n = r.id JOIN id_map mt ON mt.n = r.parent_entity_id LEFT JOIN id_map mp ON mp.n = r.parent_render_id LEFT JOIN id_map ms ON ms.n = r.symbol_id WHERE r.parent_entity_id = (SELECT entity_id FROM symbols WHERE id = (SELECT n FROM id_map WHERE txt = ?))`,
         )
         .all(symbolId) as ExtendedRenderRow[];
 
@@ -3608,12 +3660,12 @@ export class ProjectManager {
     const relationParents: RenderedByRow[] = [];
     for (const source of sources) {
       const relationParentStmt = source.db.prepare(`
-        SELECT DISTINCT e_parent.id as id,
+        SELECT DISTINCT mf.txt as id,
                         COALESCE(s.name, e_parent.name, '') as name,
                         f.path as file
         FROM relations rel
-        JOIN id_map mt ON mt.n = rel.to_id
-        JOIN entities e_parent ON e_parent.id = mt.txt
+        JOIN entities e_parent ON e_parent.id = rel.to_id
+        JOIN id_map mf ON mf.n = e_parent.id
         LEFT JOIN symbols s ON s.entity_id = e_parent.id
         JOIN scopes sc ON e_parent.scope_id = sc.id
         JOIN files f ON sc.file_id = f.id
@@ -3643,7 +3695,7 @@ export class ProjectManager {
         JOIN id_map mf ON mf.n = rel.from_id
         JOIN files f ON rel.file_id = f.id
         WHERE rel.kind = 'usage-render-call'
-          AND json_extract(rel.data_json, '$.displayLabel') = ?
+          AND rel.label = ?
       `);
       const resolveOwnerStmt = source.db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL);
       const directOwnerStmt = source.db.prepare(DIRECT_COMPONENT_SQL);
@@ -3735,12 +3787,13 @@ export class ProjectManager {
       JOIN entities e ON s.entity_id = e.id
       JOIN scopes sc ON sc.id = e.scope_id
       JOIN files f ON f.id = sc.file_id
-      WHERE s.id = ?
+      WHERE s.id = (SELECT n FROM id_map WHERE txt = ?)
     `;
     type SymbolRow = { id: string; name: string; entity_id: string; file: string };
     let symbol = project.db!.db.prepare(symbolQuery).get(symbolId) as
       | SymbolRow
       | undefined;
+    if (symbol) symbol = demapRowValues(project.db, symbol, ["id", "entity_id"]);
     let tierReason: string | undefined;
     if (symbol) {
       tierReason = await this.graphTierReason(project, [symbol.file]);
@@ -3749,6 +3802,7 @@ export class ProjectManager {
       symbol = project.db!.db.prepare(symbolQuery).get(symbolId) as
         | SymbolRow
         | undefined;
+      if (symbol) symbol = demapRowValues(project.db, symbol, ["id", "entity_id"]);
     }
 
     if (!symbol) {
@@ -3759,8 +3813,8 @@ export class ProjectManager {
     const kindParams = kind ? [kind] : [];
 
     const queryEdge = (selectCols: string, joinCol: string, dirLabel: string) =>
-      project
-        .db!.db.prepare(
+      (
+        project.db!.db.prepare(
           `
         SELECT r.kind, NULLIF(r.line, 0) AS line, NULLIF(r.column, -1) AS column,
                r.data_json,
@@ -3770,8 +3824,7 @@ export class ProjectManager {
                e_other.kind as other_kind,
                e_other.type as other_type
         FROM relations r
-        JOIN id_map m_other ON m_other.n = r.${joinCol}
-        JOIN entities e_other ON e_other.id = m_other.txt
+        JOIN entities e_other ON e_other.id = r.${joinCol}
         JOIN scopes sc_other ON e_other.scope_id = sc_other.id
         JOIN files f ON sc_other.file_id = f.id
         LEFT JOIN symbols ${selectCols} ON ${selectCols}.entity_id = e_other.id
@@ -3789,7 +3842,10 @@ export class ProjectManager {
         file: string;
         other_kind: string;
         other_type: string;
-      }[];
+      }[]).map((row) => ({
+        ...row,
+        other_id: demapIdValue(project.db, row.other_id) as string,
+      }));
 
     const outgoing =
       direction !== "incoming"
@@ -3911,7 +3967,7 @@ export class ProjectManager {
       resolveFile: (file: string) => string,
     ): UsageSource => ({
       owners: db.prepare(
-        `SELECT DISTINCT mf.txt AS from_id FROM relations r JOIN id_map mf ON mf.n = r.from_id WHERE r.kind = 'usage-render-call' AND json_extract(r.data_json, '$.displayLabel') = ?`,
+        `SELECT DISTINCT mf.txt AS from_id FROM relations r JOIN id_map mf ON mf.n = r.from_id WHERE r.kind = 'usage-render-call' AND r.label = ?`,
       ) as unknown as UsageSource["owners"],
       resolve: db.prepare(RESOLVE_ENCLOSING_COMPONENT_SQL) as unknown as UsageSource["resolve"],
       mapFile: resolveFile,
@@ -3927,7 +3983,7 @@ export class ProjectManager {
                f_parent.path as parent_file
         FROM relations rel
         JOIN id_map mt ON mt.n = rel.to_id
-        JOIN entities e_parent ON e_parent.id = mt.txt
+        JOIN entities e_parent ON e_parent.id = rel.to_id
         LEFT JOIN symbols s_parent ON s_parent.entity_id = e_parent.id
         JOIN scopes sc_parent ON e_parent.scope_id = sc_parent.id
         JOIN files f_parent ON sc_parent.file_id = f_parent.id
@@ -3937,7 +3993,7 @@ export class ProjectManager {
       findRender: source.db.prepare(`
         SELECT r.*
         FROM renders r
-        WHERE r.parent_entity_id = ? AND r.tag = ?
+        WHERE r.parent_entity_id = (SELECT n FROM id_map WHERE txt = ?) AND r.tag = ?
         LIMIT 1
       `),
       usage: makeUsageSource(source.db, source.mapFile),
@@ -4047,7 +4103,7 @@ export class ProjectManager {
         let nextField = currentField;
         if (render?.data_json) {
           try {
-            const data = JSON.parse(render.data_json) as {
+            const data = JSON.parse(decodeRowPayload(render.data_json)) as {
               dependencies?: Array<{
                 name: string;
                 value: { type: string; name: string; refType?: string };
@@ -4558,10 +4614,11 @@ export class ProjectManager {
         : buildEntityPrefilter(query, queryNorm.length >= 12 ? 3 : 2);
 
     const entitySelect = (whereClause: string) => `
-      SELECT e.id, e.kind, e.name, e.line, e."column", e.data_json,
+      SELECT mf.txt AS id, e.kind, e.name, e.line, e."column", e.data_json,
              f.path as file,
              ex.name as export_name, ex.is_default as export_is_default
       FROM entities e
+      JOIN id_map mf ON mf.n = e.id
       JOIN scopes sc ON e.scope_id = sc.id
       JOIN files f ON sc.file_id = f.id
       LEFT JOIN symbols s ON s.entity_id = e.id
@@ -4874,7 +4931,7 @@ export class ProjectManager {
     }>;
 
     const imports = localImports.map((imp) => {
-      const data = imp.data_json ? JSON.parse(imp.data_json) : {};
+      const data = imp.data_json ? JSON.parse(decodeRowPayload(imp.data_json)) : {};
       return {
         localName: imp.name,
         importedName: data.importedName || null,
@@ -4978,7 +5035,7 @@ export class ProjectManager {
 
       .all(query) as ExtendedSymbolRow[];
     return symbols.map((s) => ({
-      id: s.id,
+      id: demapIdValue(project.db, s.id) as string,
       name: s.name,
       file: s.file,
       loc: { line: s.line || 0, column: s.column || 0 },
@@ -5218,7 +5275,7 @@ export class ProjectManager {
       return rows
         .filter((r) => !getDisplayName(r.name).startsWith("jsx@"))
         .map((r) => ({
-          id: r.id,
+          id: demapIdValue(project.db, r.id) as string,
           name: getDisplayName(r.name),
           kind: r.kind,
           type: r.type,

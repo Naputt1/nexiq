@@ -1535,9 +1535,9 @@ describe("ProjectManager", () => {
       });
       mockDb.prepare.mockImplementation((sql: string) => {
         const s = createMockStmt();
-        if (sql.includes("SELECT s.*, f.path as file, e.line")) {
+        if (sql.includes("FROM symbols s") && sql.includes("e.kind = 'component'")) {
           s.all.mockReturnValue([{ id: "btn-id", name: "Button" }]);
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "btn-id", name: "Button" });
         } else if (sql.includes("FROM renders r")) {
           s.all.mockReturnValue([{ tag: "div", symbol_id: null }]);
@@ -2612,7 +2612,7 @@ describe("ProjectManager", () => {
               file: "/src/App.tsx",
             },
           ]);
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-app", name: "App" });
         } else if (sql.includes("FROM renders r")) {
           s.all.mockReturnValue([]);
@@ -2669,7 +2669,7 @@ describe("ProjectManager", () => {
               file: "/src/external_link/index.tsx",
             },
           ]);
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-ext", name: "ExternalLink" });
         } else if (sql.includes("FROM renders r")) {
           s.all.mockReturnValue([]);
@@ -2753,7 +2753,7 @@ describe("ProjectManager", () => {
               file: "/src/post_list_virtualized.tsx",
             },
           ]);
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-plain", name: "PostList" });
         } else if (sql.includes("FROM renders r")) {
           s.all.mockReturnValue([]);
@@ -2833,7 +2833,7 @@ describe("ProjectManager", () => {
                   },
                 ],
           );
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-gm", name: "GenericModal" });
         } else if (sql.includes("FROM renders r")) {
           s.all.mockReturnValue([]);
@@ -2906,7 +2906,7 @@ describe("ProjectManager", () => {
                   },
                 ],
           );
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-loading", name: "LoadingScreen" });
         } else if (sql.includes("FROM renders r")) {
           s.all.mockReturnValue([]);
@@ -2970,7 +2970,7 @@ describe("ProjectManager", () => {
                 ]
               : [],
           );
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-widget", name: "Widget" });
         } else if (sql.includes("FROM renders r")) {
           s.all.mockImplementation((symbolId: string) =>
@@ -3028,7 +3028,7 @@ describe("ProjectManager", () => {
                 ]
               : [],
           );
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockImplementation((id: string) =>
             id === "sym-app-child"
               ? { id: "sym-app-child", name: "AppChild" }
@@ -3085,7 +3085,7 @@ describe("ProjectManager", () => {
               file: "/src/widget.tsx",
             },
           ]);
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-widget", name: "Widget" });
         }
         return s as unknown as Database.Statement;
@@ -3157,7 +3157,7 @@ describe("ProjectManager", () => {
               file: "/src/widget.tsx",
             },
           ]);
-        } else if (sql.includes("SELECT * FROM symbols WHERE id = ?")) {
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
           s.get.mockReturnValue({ id: "sym-widget", name: "Widget" });
         }
         return s as unknown as Database.Statement;
@@ -3536,7 +3536,7 @@ describe("ProjectManager", () => {
       const alls: { args: unknown[]; sql: string }[] = [];
       mockDb.prepare.mockImplementation((sql: string) => {
         const stmt = createMockStmt();
-        if (sql.includes("FROM symbols s") && sql.includes("WHERE s.id = ?")) {
+        if (sql.includes("FROM symbols s") && sql.includes("WHERE s.id =")) {
           stmt.get.mockReturnValue(symbol);
         } else if (sql.includes("FROM relations r")) {
           stmt.all = vi.fn((...args: unknown[]) => {

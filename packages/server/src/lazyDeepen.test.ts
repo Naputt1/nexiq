@@ -822,11 +822,13 @@ describe("ProjectManager lazy tier", () => {
 
     // Relations for Button: the App -> Button render edge is incoming.
     const db = new SqliteDB(projectDbPath(root), { readonly: true });
-    const symbolId = (
-      db.db.prepare("SELECT id FROM symbols WHERE name = 'Button'").get() as
-        | { id: string }
-        | undefined
-    )?.id;
+    const symbolId = db.demapId(
+      (
+        db.db.prepare("SELECT id FROM symbols WHERE name = 'Button'").get() as
+          | { id: string }
+          | undefined
+      )?.id,
+    ) as string | undefined;
     db.close();
     expect(symbolId).toBeTruthy();
     const relations = await manager.getRelations(root, symbolId!);

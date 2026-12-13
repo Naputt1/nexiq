@@ -1,3 +1,4 @@
+import { decodeRowPayload } from "@nexiq/shared/db";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import path from "node:path";
 import fs from "node:fs";
@@ -78,7 +79,7 @@ describe("re-export relations", () => {
       )
       .get(name, kind) as EntityRow | undefined;
     expect(row).toBeDefined();
-    return row!;
+    return db.demapRowIds(row!, ["id"]);
   }
 
   function reExports(db: SqliteDB): ReExportRow[] {
@@ -106,7 +107,7 @@ describe("re-export relations", () => {
     expect(row!.line).toBe(1);
     expect(row!.column).toBeGreaterThanOrEqual(0);
 
-    const data = JSON.parse(row!.data_json ?? "{}") as {
+    const data = JSON.parse(decodeRowPayload(row!.data_json ?? "{}")) as {
       name?: string;
       importedName?: string;
       source?: string;
@@ -135,7 +136,7 @@ describe("re-export relations", () => {
     expect(row!.file_id).toBe(barrel.id);
     expect(row!.to_id).toBe(target.id);
 
-    const data = JSON.parse(row!.data_json ?? "{}") as {
+    const data = JSON.parse(decodeRowPayload(row!.data_json ?? "{}")) as {
       name?: string;
       importedName?: string;
     };
@@ -163,7 +164,7 @@ describe("re-export relations", () => {
     expect(middleEdge?.to_id).toBe(real.id);
     expect(barrelEdge?.to_id).toBe(real.id);
 
-    const barrelData = JSON.parse(barrelEdge?.data_json ?? "{}") as {
+    const barrelData = JSON.parse(decodeRowPayload(barrelEdge?.data_json ?? "{}")) as {
       name?: string;
       importedName?: string;
     };

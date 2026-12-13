@@ -8,7 +8,7 @@ import type { Database } from "better-sqlite3";
  * cached database from a different version instead of silently reading a
  * partial schema.
  */
-export const ANALYSIS_SCHEMA_VERSION = 21; // v21: relations endpoints stored as INTEGER keys into id_map (logical string ids reconstructed on read); idx_renders_hierarchy and idx_file_run_status_file dropped (v20).
+export const ANALYSIS_SCHEMA_VERSION = 22; // v22: entities/scopes/symbols/renders/exports ids are INTEGER keys into id_map; relations gain a label column. v21: relations endpoints interned.
 
 /** Source tables every graph view consumer must be able to read. */
 export const ANALYSIS_SOURCE_TABLES = [
@@ -95,7 +95,7 @@ export const ANALYSIS_SOURCE_COLUMNS = {
     "is_default",
     "export_kind",
   ],
-  relations: ["file_id", "from_id", "to_id", "kind", "line", "column", "data_json"],
+  relations: ["file_id", "from_id", "to_id", "kind", "line", "column", "data_json", "label"],
 } as const satisfies Record<AnalysisSourceTable, readonly string[]>;
 
 /**
@@ -196,6 +196,7 @@ export const ANALYSIS_SOURCE_DDL = `
     line INTEGER,
     column INTEGER,
     data_json TEXT,
+    label TEXT,
     PRIMARY KEY (from_id, to_id, kind, line, column),
     FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE
   );

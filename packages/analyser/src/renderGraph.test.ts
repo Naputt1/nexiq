@@ -94,19 +94,22 @@ describe("render graph extraction", () => {
     const parent = db.db
       .prepare("SELECT id FROM entities WHERE name = 'Parent' AND kind = 'component'")
       .get() as { id: string } | undefined;
+    if (parent) parent.id = db.demapId(parent.id) as string;
     const functionChild = db.db
       .prepare("SELECT id FROM entities WHERE name = 'FunctionChild'")
       .get() as { id: string } | undefined;
+    if (functionChild) functionChild.id = db.demapId(functionChild.id) as string;
     const classChild = db.db
       .prepare("SELECT id FROM entities WHERE name = 'ClassChild'")
       .get() as { id: string } | undefined;
+    if (classChild) classChild.id = db.demapId(classChild.id) as string;
     expect(parent?.id).toBeTruthy();
     expect(functionChild?.id).toBeTruthy();
     expect(classChild?.id).toBeTruthy();
 
-    const renders = db.db
+    const renders = (db.db
       .prepare("SELECT * FROM renders")
-      .all() as RenderRow[];
+      .all() as RenderRow[]).map((r) => db.demapRowIds(r, ["id", "parent_entity_id", "parent_render_id", "symbol_id"]));
     const tags = renders.map((r) => r.tag);
     expect(tags).toEqual(expect.arrayContaining(["FunctionChild", "ClassChild"]));
 
@@ -170,6 +173,7 @@ describe("render graph extraction", () => {
     const consumer = db.db
       .prepare("SELECT id FROM entities WHERE name = 'Consumer'")
       .get() as EntityRow | undefined;
+    if (consumer) Object.assign(consumer, db.demapRowIds(consumer, ["id", "scope_id"]));
     expect(consumer?.id).toBeTruthy();
 
     for (const [fileName, componentName] of [
@@ -181,6 +185,7 @@ describe("render graph extraction", () => {
           "SELECT id FROM entities WHERE name = ? AND kind = 'component'",
         )
         .get(componentName) as EntityRow | undefined;
+    if (entity) Object.assign(entity, db.demapRowIds(entity, ["id", "scope_id"]));
       expect(entity?.id).toBeTruthy();
 
       const exported = db.db
@@ -191,13 +196,15 @@ describe("render graph extraction", () => {
             WHERE f.path LIKE ? AND e.is_default = 1`,
         )
         .get(`%${fileName}`) as ExportRow | undefined;
+      if (exported) Object.assign(exported, db.demapRowIds(exported, ["id", "scope_id", "symbol_id", "entity_id"]));
 
       expect(exported?.id).toBe(entity!.id);
       expect(exported?.entity_id).toBe(entity!.id);
 
       const viaEntity = db.db
-        .prepare("SELECT id, kind FROM entities WHERE id = ?")
+        .prepare("SELECT id, kind FROM entities WHERE id = (SELECT n FROM id_map WHERE txt = ?)")
         .get(exported!.id) as EntityRow | undefined;
+    if (viaEntity) Object.assign(viaEntity, db.demapRowIds(viaEntity, ["id", "scope_id"]));
       expect(viaEntity?.kind).toBe("component");
 
       const edge = db.db
@@ -249,21 +256,27 @@ describe("render graph extraction", () => {
     const real = db.db
       .prepare("SELECT id FROM entities WHERE name = 'Real'")
       .get() as EntityRow | undefined;
+    if (real) Object.assign(real, db.demapRowIds(real, ["id", "scope_id"]));
     const defaultThing = db.db
       .prepare("SELECT id FROM entities WHERE name = 'DefaultThing'")
       .get() as EntityRow | undefined;
+    if (defaultThing) Object.assign(defaultThing, db.demapRowIds(defaultThing, ["id", "scope_id"]));
     expect(real?.id).toBeTruthy();
     expect(defaultThing?.id).toBeTruthy();
 
-    const exports = db.db
-      .prepare(
-        `SELECT e.* FROM exports e
+    const exports = (
+      db.db
+        .prepare(
+          `SELECT e.* FROM exports e
            JOIN scopes s ON s.id = e.scope_id
            JOIN files f ON f.id = s.file_id
           WHERE f.path LIKE '%barrel.ts'
           ORDER BY e.name`,
-      )
-      .all() as ExportRow[];
+        )
+        .all() as ExportRow[]
+    ).map((row) =>
+      db.demapRowIds(row, ["id", "scope_id", "symbol_id", "entity_id"]),
+    );
 
     expect(exports.find((e) => e.name === "Real")?.entity_id).toBe(real!.id);
     expect(exports.find((e) => e.name === "default")?.entity_id).toBe(
@@ -273,6 +286,7 @@ describe("render graph extraction", () => {
     const consumer = db.db
       .prepare("SELECT id FROM entities WHERE name = 'BarrelConsumer'")
       .get() as EntityRow | undefined;
+    if (consumer) Object.assign(consumer, db.demapRowIds(consumer, ["id", "scope_id"]));
     expect(consumer?.id).toBeTruthy();
 
     for (const sourceId of [real!.id, defaultThing!.id]) {
@@ -326,6 +340,7 @@ describe("render graph extraction", () => {
     const app = db.db
       .prepare("SELECT id FROM entities WHERE name = 'App'")
       .get() as EntityRow | undefined;
+    if (app) Object.assign(app, db.demapRowIds(app, ["id", "scope_id"]));
 
     for (const name of ["Thing", "Other"]) {
       const child = db.db
@@ -333,6 +348,7 @@ describe("render graph extraction", () => {
           "SELECT id FROM entities WHERE name = ? AND kind NOT IN ('import', 'type')",
         )
         .get(name) as EntityRow | undefined;
+    if (child) Object.assign(child, db.demapRowIds(child, ["id", "scope_id"]));
       expect(child?.id).toBeTruthy();
 
       const edge = db.db
@@ -390,9 +406,10 @@ describe("render graph extraction", () => {
     const propId = (component: string, prop: string): string => {
       const row = db.db
         .prepare(
-          "SELECT id FROM entities WHERE name = ? AND kind = 'prop' AND id LIKE ?",
+          "SELECT mf.txt AS id FROM entities e JOIN id_map mf ON mf.n = e.id WHERE e.name = ? AND e.kind = 'prop' AND mf.txt LIKE ?",
         )
         .get(prop, `%:prop:${prop}`) as { id: string } | undefined;
+    if (row) row.id = db.demapId(row.id) as string;
       const scoped = db.db
         .prepare(
           `SELECT e.id FROM entities e
@@ -401,6 +418,7 @@ describe("render graph extraction", () => {
               AND s.entity_id = (SELECT id FROM entities WHERE name = ?)`,
         )
         .get(prop, component) as { id: string } | undefined;
+    if (scoped) scoped.id = db.demapId(scoped.id) as string;
       expect(row?.id).toBeTruthy();
       expect(scoped?.id).toBeTruthy();
       return scoped!.id;
@@ -414,9 +432,9 @@ describe("render graph extraction", () => {
       valueId?: string;
       valuePath?: string[];
     };
-    const renders = db.db
+    const renders = (db.db
       .prepare("SELECT * FROM renders WHERE tag IN ('ArticlePreview', 'Item')")
-      .all() as RenderRow[];
+      .all() as RenderRow[]).map((r) => db.demapRowIds(r, ["id", "parent_entity_id", "parent_render_id", "symbol_id"]));
 
     const articleRender = renders.find((r) => r.tag === "ArticlePreview");
     const articleDeps = (
@@ -471,15 +489,16 @@ describe("render graph extraction", () => {
         `SELECT e.id FROM entities e
            JOIN scopes s ON s.id = e.scope_id
           WHERE e.kind = 'prop' AND e.name = 'posts'
-            AND s.entity_id = (SELECT id FROM entities WHERE name = 'Post')`,
+            AND s.entity_id = (SELECT id FROM entities WHERE name = 'Post' AND kind = 'component')`,
       )
       .get() as { id: string } | undefined;
+    if (postsProp) postsProp.id = db.demapId(postsProp.id) as string;
     expect(postsProp?.id).toBeTruthy();
 
     type Dep = { name?: string; valueId?: string; valuePath?: string[] };
-    const loops = db.db
+    const loops = (db.db
       .prepare("SELECT * FROM renders WHERE tag = 'Loop' AND kind = 'loop'")
-      .all() as RenderRow[];
+      .all() as RenderRow[]).map((r) => db.demapRowIds(r, ["id", "parent_entity_id", "parent_render_id", "symbol_id"]));
     expect(loops.length).toBe(2);
 
     const innerLoop = loops.find((r) => {
@@ -530,11 +549,22 @@ describe("render graph extraction", () => {
         "SELECT id FROM entities WHERE name = 'Child' AND kind NOT IN ('import', 'type')",
       )
       .get() as EntityRow | undefined;
+    if (child) Object.assign(child, db.demapRowIds(child, ["id", "scope_id"]));
     expect(child?.id).toBeTruthy();
 
     const render = db.db
       .prepare("SELECT * FROM renders WHERE tag = 'Child'")
       .get() as RenderRow | undefined;
+    if (render)
+      Object.assign(
+        render,
+        db.demapRowIds(render, [
+          "id",
+          "parent_entity_id",
+          "parent_render_id",
+          "symbol_id",
+        ]),
+      );
     expect(render).toBeDefined();
     expect(render!.id).not.toBe(child!.id);
 

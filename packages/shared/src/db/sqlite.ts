@@ -1,5 +1,5 @@
 import type { Database, Statement } from "better-sqlite3";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { gzipSync, gunzipSync, deflateRawSync, inflateRawSync } from "node:zlib";
 
 /**
  * Blob payloads (analyser file_blobs/file_blocked_vars, workspace
@@ -14,6 +14,42 @@ export function encodeBlobPayload(text: string): Buffer {
 
 export function decodeBlobPayload(value: string | Buffer): string {
   return Buffer.isBuffer(value) ? gunzipSync(value).toString("utf8") : value;
+}
+
+/**
+ * Row payload codec for the many small per-row JSON texts
+ * (entities/relations `data_json`): raw deflate with a fixed preset
+ * dictionary (the repeated JSON key shapes), marker-prefixed so plain
+ * legacy text is unambiguous. Measured at build time: relations
+ * 3.31MB -> 1.61MB, entities 2.32MB -> 1.17MB on a 17MB package DB.
+ *
+ * The dictionary bytes MUST stay identical in the Rust
+ * component-extension and the desktop snapshot reader, which decode
+ * without importing this module.
+ */
+const ROW_PAYLOAD_DICTIONARY = Buffer.from(
+  '{"usageId":"","ownerId":"","ownerKind":"component","accessPath":[],"isOptional":false,"isComputed":false,"displayLabel":""}' +
+    '{"name":"","hash":"","dependencies":{},"loc":{"line":0,"column":0},"parentId":"","scopeId":"","isStatic":false,"memberKind":"","declarationKind":"const","type":"function","kind":"variable","file":"","id":"","var":{},"children":{},"render":null,"__childrenIds":[],"__renderId":null}' +
+    '{"type":"identifier","refType":"named","symbol_id":"","entity_id":"","instanceId":"","srcId":"","tag":"","kind":"normal","data":null,"value":null}',
+  "utf8",
+);
+const ROW_PAYLOAD_MARKER = 1;
+
+export function encodeRowPayload(text: string): Buffer {
+  return Buffer.concat([
+    Buffer.from([ROW_PAYLOAD_MARKER]),
+    deflateRawSync(text, { level: 6, dictionary: ROW_PAYLOAD_DICTIONARY }),
+  ]);
+}
+
+export function decodeRowPayload(value: string | Buffer): string {
+  if (typeof value === "string") return value;
+  if (value.length > 0 && value[0] === ROW_PAYLOAD_MARKER) {
+    return inflateRawSync(value.subarray(1), {
+      dictionary: ROW_PAYLOAD_DICTIONARY,
+    }).toString("utf8");
+  }
+  return value.toString("utf8");
 }
 import type {
   AnalysisRunRow,
@@ -92,6 +128,46 @@ export class SqliteDB {
     return rows;
   }
 
+  private idTextByN: Map<number, string> | undefined;
+
+  /**
+   * Integer id -> text id (schema v21+ interned ids). Text values pass
+   * through (pre-interning rows / staging copies). Public so server and
+   * extension readers of raw rows can reconstruct logical ids the same
+   * way `getAllData` does.
+   */
+  public demapId(value: unknown): unknown {
+    if (typeof value !== "number") return value;
+    if (!this.idTextByN) {
+      this.idTextByN = new Map();
+      if (this.tableExists("id_map")) {
+        const rows = this.db
+          .prepare("SELECT n, txt FROM id_map")
+          .all() as { n: number; txt: string }[];
+        for (const row of rows) this.idTextByN.set(row.n, row.txt);
+      }
+    }
+    return this.idTextByN.get(value) ?? value;
+  }
+
+  public demapRowIds<T extends object>(row: T, cols: readonly string[]): T {
+    const out: Record<string, unknown> = {
+      ...(row as Record<string, unknown>),
+    };
+    for (const col of cols) {
+      if (col in out) {
+        out[col] =
+          col === "data_json" && Buffer.isBuffer(out[col])
+            ? decodeRowPayload(out[col] as Buffer)
+            : this.demapId(out[col]);
+      }
+    }
+    if (Buffer.isBuffer(out.data_json)) {
+      out.data_json = decodeRowPayload(out.data_json as Buffer);
+    }
+    return out as T;
+  }
+
   public getAllData() {
     const packages = this.db
       .prepare("SELECT * FROM packages")
@@ -100,36 +176,58 @@ export class SqliteDB {
       .prepare("SELECT * FROM package_dependencies")
       .all() as PackageDependencyRow[];
     const files = this.db.prepare("SELECT * FROM files").all() as FileRow[];
-    const entities = this.db
-      .prepare("SELECT * FROM entities")
-      .all() as EntityRow[];
-    const scopes = this.db.prepare("SELECT * FROM scopes").all() as ScopeRow[];
-    const symbols = this.db
-      .prepare("SELECT * FROM symbols")
-      .all() as SymbolRow[];
-    const renders = this.db
-      .prepare("SELECT * FROM renders")
-      .all() as RenderRow[];
-    const exports = this.db
-      .prepare("SELECT * FROM exports")
-      .all() as ExportRow[];
+    const entities = (
+      this.db.prepare("SELECT * FROM entities").all() as EntityRow[]
+    ).map((row) => this.demapRowIds(row, ["id", "scope_id"]));
+    const scopes = (
+      this.db.prepare("SELECT * FROM scopes").all() as ScopeRow[]
+    ).map((row) =>
+      this.demapRowIds(row, ["id", "parent_id", "parent_ref", "entity_id"]),
+    );
+    const symbols = (
+      this.db.prepare("SELECT * FROM symbols").all() as SymbolRow[]
+    ).map((row) => this.demapRowIds(row, ["id", "entity_id", "scope_id"]));
+    const renders = (
+      this.db.prepare("SELECT * FROM renders").all() as RenderRow[]
+    ).map((row) =>
+      this.demapRowIds(row, [
+        "id",
+        "parent_entity_id",
+        "parent_render_id",
+        "symbol_id",
+      ]),
+    );
+    const exports = (
+      this.db.prepare("SELECT * FROM exports").all() as ExportRow[]
+    ).map((row) =>
+      this.demapRowIds(row, ["id", "scope_id", "symbol_id", "entity_id"]),
+    );
     // line/column use the storage sentinels 0/-1 for "absent"; map back to
     // NULL here (0 is never a real Babel line, -1 never a real column).
+    // r.label landed in schema v22; v21 DBs (id_map present) lack the column.
+    const labelExpr = this.columnExists("relations", "label")
+      ? ", r.label"
+      : "";
     const relations = this.db
       .prepare(
         this.tableExists("id_map")
           ? `SELECT r.file_id, mf.txt AS from_id, mt.txt AS to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                r.data_json
+                r.data_json${labelExpr}
          FROM relations r
          JOIN id_map mf ON mf.n = r.from_id
          JOIN id_map mt ON mt.n = r.to_id`
           : `SELECT r.file_id, r.from_id, r.to_id, r.kind,
                 NULLIF(r.line, 0) AS line, NULLIF(r."column", -1) AS "column",
-                r.data_json
+                r.data_json${labelExpr}
          FROM relations r`,
       )
       .all() as RelationRow[];
+    for (const rel of relations) {
+      if (Buffer.isBuffer(rel.data_json)) {
+        rel.data_json = decodeRowPayload(rel.data_json);
+      }
+    }
     const analysis_runs = this.db
       .prepare("SELECT * FROM analysis_runs")
       .all() as AnalysisRunRow[];
@@ -179,6 +277,18 @@ export class SqliteDB {
       );
     }
     return this.tableExistsStmt.get(name) !== undefined;
+  }
+
+  private columnExistsStmt?: Statement;
+  private columnExists(table: string, column: string): boolean {
+    if (!this.columnExistsStmt) {
+      this.columnExistsStmt = this.db.prepare(
+        "SELECT 1 FROM pragma_table_info(?) WHERE name = ?",
+      );
+    }
+    return (
+      this.columnExistsStmt.get(table, column) !== undefined
+    );
   }
 
   /**

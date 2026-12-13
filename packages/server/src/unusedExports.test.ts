@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
+import { encodeRowPayload } from "@nexiq/shared/db";
 import {
   findUnusedExportCandidates,
   type UnusedExportSource,
@@ -91,7 +92,7 @@ describe("findUnusedExportCandidates", () => {
           .run(file.path, file.entryPoint ?? null).lastInsertRowid,
       );
       fileIds.set(file.path, fileId);
-      const scopeId = `scope:${file.path}`;
+      const scopeId = internId(db, `scope:${file.path}`);
       db.prepare("INSERT INTO scopes (id, file_id, kind) VALUES (?, ?, 'module')")
         .run(scopeId, fileId);
 
@@ -100,7 +101,7 @@ describe("findUnusedExportCandidates", () => {
           `INSERT INTO entities (id, scope_id, kind, name, line, "column")
            VALUES (?, ?, ?, ?, ?, 0)`,
         ).run(
-          entity.id,
+          internId(db, entity.id),
           scopeId,
           entity.kind ?? "function",
           entity.name,
@@ -115,7 +116,7 @@ describe("findUnusedExportCandidates", () => {
             `INSERT INTO entities (id, scope_id, kind, name, line, "column")
              VALUES (?, ?, ?, ?, ?, ?)`,
           ).run(
-            entityId,
+            internId(db, entityId),
             scopeId,
             exp.kind ?? "function",
             exp.name ?? "anonymous",
@@ -127,9 +128,14 @@ describe("findUnusedExportCandidates", () => {
           `INSERT INTO exports (id, scope_id, symbol_id, entity_id, name, is_default, export_kind)
            VALUES (?, ?, NULL, ?, ?, ?, ?)`,
         ).run(
-          exp.entityId ? `${entityId}:export:${file.path}:${exp.name}` : `exp:${file.path}:${exp.name}`,
+          internId(
+            db,
+            exp.entityId
+              ? `${entityId}:export:${file.path}:${exp.name}`
+              : `exp:${file.path}:${exp.name}`,
+          ),
           scopeId,
-          entityId,
+          internId(db, entityId),
           exp.name,
           exp.isDefault ? 1 : 0,
           exp.exportKind === undefined ? "value" : exp.exportKind,
@@ -140,8 +146,8 @@ describe("findUnusedExportCandidates", () => {
     let relationCounter = 0;
     for (const relation of fixture.relations ?? []) {
       db.prepare(
-        `INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO relations (file_id, from_id, to_id, kind, line, column, data_json, label)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(
         fileIds.get(relation.filePath) ?? null,
         internId(db, relation.from),
@@ -149,7 +155,12 @@ describe("findUnusedExportCandidates", () => {
         relation.kind,
         relation.line ?? relationCounter,
         relation.column ?? 0,
-        relation.data ? JSON.stringify(relation.data) : null,
+        relation.data ? encodeRowPayload(JSON.stringify(relation.data)) : null,
+        typeof relation.data?.displayLabel === "string"
+          ? relation.data.displayLabel
+          : typeof relation.data?.name === "string"
+            ? relation.data.name
+            : null,
       );
       relationCounter += 1;
     }

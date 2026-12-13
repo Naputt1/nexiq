@@ -1,5 +1,6 @@
 import path from "node:path";
 import { SqliteDB } from "@nexiq/analyser/db/sqlite";
+import { decodeRowPayload } from "@nexiq/shared/db";
 import type { DeepenPackage } from "./deepen.js";
 
 /**
@@ -148,7 +149,7 @@ export function buildImportIndex(
         if (!row.data_json || !row.path) continue;
         let source: unknown;
         try {
-          source = (JSON.parse(row.data_json) as { source?: unknown }).source;
+          source = (JSON.parse(decodeRowPayload(row.data_json)) as { source?: unknown }).source;
         } catch {
           continue;
         }

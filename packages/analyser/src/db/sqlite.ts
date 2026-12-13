@@ -23,7 +23,9 @@ import { ANALYSIS_SCHEMA_VERSION } from "@nexiq/shared";
 import {
   SqliteDB as BaseSqliteDB,
   decodeBlobPayload,
+  decodeRowPayload,
   encodeBlobPayload,
+  encodeRowPayload,
 } from "@nexiq/shared/db";
 import { getVariableNameKey } from "../analyzer/pattern.ts";
 import { getDeterministicId } from "../utils/hash.ts";
@@ -403,8 +405,8 @@ export class SqliteDB extends BaseSqliteDB {
     // file_id delete cannot reach; symbols are included alongside entities.
     this.deleteRelationsByScopeStmt = this.db.prepare(
       "DELETE FROM relations WHERE from_id IN (" +
-        "SELECT m.n FROM id_map m JOIN entities e ON e.id = m.txt JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? " +
-        "UNION SELECT m.n FROM id_map m JOIN symbols sym ON sym.id = m.txt JOIN scopes s ON sym.scope_id = s.id WHERE s.file_id = ?)",
+        "SELECT e.id FROM entities e JOIN scopes s ON e.scope_id = s.id WHERE s.file_id = ? " +
+        "UNION SELECT sym.id FROM symbols sym JOIN scopes s ON sym.scope_id = s.id WHERE s.file_id = ?)",
     );
 
     this.deleteRelationsByFileStmt = this.db.prepare(
@@ -796,8 +798,8 @@ export class SqliteDB extends BaseSqliteDB {
       );
 
       CREATE TABLE IF NOT EXISTS entities (
-        id TEXT PRIMARY KEY,
-        scope_id TEXT NOT NULL,
+        id INTEGER PRIMARY KEY,
+        scope_id INTEGER NOT NULL,
         kind TEXT NOT NULL, -- 'component', 'hook', 'function', 'class', 'variable', 'import', 'jsx', etc.
         name TEXT, -- The raw name or pattern
         type TEXT, -- 'function', 'data', 'jsx'
@@ -811,20 +813,20 @@ export class SqliteDB extends BaseSqliteDB {
       );
 
       CREATE TABLE IF NOT EXISTS scopes (
-        id TEXT PRIMARY KEY,
+        id INTEGER PRIMARY KEY,
         file_id INTEGER NOT NULL,
-        parent_id TEXT, -- parent scope (tree placement / ordering)
-        parent_ref TEXT, -- block's semantic parent, for getBlockScopes.parentId
+        parent_id INTEGER, -- parent scope (tree placement / ordering)
+        parent_ref INTEGER, -- block's semantic parent, for getBlockScopes.parentId
         kind TEXT NOT NULL, -- 'module', 'block'
-        entity_id TEXT, -- the entity that owns this scope (if kind is 'block')
+        entity_id INTEGER, -- the entity that owns this scope (if kind is 'block')
         data_json TEXT, -- e.g. return variable info
         FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE
       );
 
       CREATE TABLE IF NOT EXISTS symbols (
-        id TEXT PRIMARY KEY,
-        entity_id TEXT NOT NULL, -- the declaration that produced this symbol
-        scope_id TEXT NOT NULL,
+        id INTEGER PRIMARY KEY,
+        entity_id INTEGER NOT NULL, -- the declaration that produced this symbol
+        scope_id INTEGER NOT NULL,
         name TEXT NOT NULL,
         path TEXT, -- JSON path if destructured, e.g. "['test1']"
         is_alias BOOLEAN DEFAULT 0,
@@ -834,13 +836,13 @@ export class SqliteDB extends BaseSqliteDB {
       );
 
       CREATE TABLE IF NOT EXISTS renders (
-        id TEXT PRIMARY KEY,
+        id INTEGER PRIMARY KEY,
         file_id INTEGER NOT NULL,
-        parent_entity_id TEXT NOT NULL, -- referenced entity (e.g. the component or function where this is used)
-        parent_render_id TEXT, -- hierarchy within JSX
+        parent_entity_id INTEGER NOT NULL, -- referenced entity (e.g. the component or function where this is used)
+        parent_render_id INTEGER, -- hierarchy within JSX
         render_index INTEGER NOT NULL,
         tag TEXT NOT NULL,
-        symbol_id TEXT, -- reference to the symbol (if it's a component/hook)
+        symbol_id INTEGER, -- reference to the symbol (if it's a component/hook)
         line INTEGER,
         column INTEGER,
         kind TEXT NOT NULL, -- 'jsx', 'ternary', 'loop', etc.
@@ -849,10 +851,10 @@ export class SqliteDB extends BaseSqliteDB {
       );
 
       CREATE TABLE IF NOT EXISTS exports (
-        id TEXT PRIMARY KEY,
-        scope_id TEXT NOT NULL, -- module scope
-        symbol_id TEXT, -- the symbol being exported
-        entity_id TEXT, -- for anonymous exports
+        id INTEGER PRIMARY KEY,
+        scope_id INTEGER NOT NULL, -- module scope
+        symbol_id INTEGER, -- the symbol being exported
+        entity_id INTEGER, -- for anonymous exports
         name TEXT, -- export name
         is_default BOOLEAN DEFAULT 0,
         export_kind TEXT, -- value | type | component | function | class
@@ -872,6 +874,7 @@ export class SqliteDB extends BaseSqliteDB {
         line INTEGER,
         column INTEGER,
         data_json TEXT,
+        label TEXT, -- displayLabel ?? name extracted at write time (v22; for SQL filtering if data_json is compressed later, #260)
         PRIMARY KEY (from_id, to_id, kind, line, column),
         FOREIGN KEY (file_id) REFERENCES files (id) ON DELETE CASCADE
       );
@@ -1127,7 +1130,9 @@ export class SqliteDB extends BaseSqliteDB {
         .all() as Array<EntityRow & { row_file_id: number }>;
       for (const row of entities) {
         const { row_file_id, ...entity } = row;
-        rowsFor(row_file_id).entities.push(entity as EntityRow);
+        rowsFor(row_file_id).entities.push(
+          this.demapRowIdsLocal(entity, ["id", "scope_id"]) as unknown as EntityRow,
+        );
       }
 
       const scopes = this.db
@@ -1135,12 +1140,18 @@ export class SqliteDB extends BaseSqliteDB {
           "SELECT id, file_id, parent_id, parent_ref, kind, entity_id, data_json FROM scopes ORDER BY rowid",
         )
         .all() as ScopeRow[];
-      for (const row of scopes) rowsFor(row.file_id).scopes.push(row);
+      for (const row of scopes)
+        rowsFor(row.file_id).scopes.push(
+          this.demapRowIdsLocal(row, ["id", "parent_id", "parent_ref", "entity_id"]) as unknown as ScopeRow,
+        );
 
       const renders = this.db
         .prepare("SELECT * FROM renders ORDER BY rowid")
         .all() as RenderRow[];
-      for (const row of renders) rowsFor(row.file_id).renders.push(row);
+      for (const row of renders)
+        rowsFor(row.file_id).renders.push(
+          this.demapRowIdsLocal(row, ["id", "parent_entity_id", "parent_render_id", "symbol_id"]) as unknown as RenderRow,
+        );
 
       this.varRowsByFile = byFile;
     }
@@ -1198,11 +1209,15 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   private loadEntityRows(fileId: number): EntityRow[] {
-    return this.loadEntityRowsStmt.all(fileId) as EntityRow[];
+    return (this.loadEntityRowsStmt.all(fileId) as EntityRow[]).map((row) =>
+      this.demapRowIdsLocal(row, ["id", "scope_id"]),
+    );
   }
 
   private loadImportTypeRows(fileId: number): EntityRow[] {
-    return this.loadImportTypeRowsStmt.all(fileId) as EntityRow[];
+    return (this.loadImportTypeRowsStmt.all(fileId) as EntityRow[]).map(
+      (row) => this.demapRowIdsLocal(row, ["id", "scope_id"]),
+    );
   }
 
   /**
@@ -1397,7 +1412,7 @@ export class SqliteDB extends BaseSqliteDB {
     >;
     return rows.map(({ row_file_path, ...rel }) => {
       if (rel.data_json) {
-        const parsed = JSON.parse(rel.data_json) as Record<string, unknown>;
+        const parsed = JSON.parse(decodeRowPayload(rel.data_json)) as Record<string, unknown>;
         if (typeof parsed.usageId === "string") {
           const { usageId, ...rest } = parsed;
           rel.data_json = JSON.stringify({
@@ -1489,16 +1504,21 @@ export class SqliteDB extends BaseSqliteDB {
   }
 
   private processBatch(fileId: number, batch: DBBatch) {
+    // Assign entity ints in batch order FIRST: scopes reference their
+    // owning entity, and INTEGER PRIMARY KEY makes int order = rowid
+    // order, which loaders rely on to rebuild trees in write order.
+    for (const entity of batch.entities) this.internId(entity.id);
+
     if (batch.scopes.size > 0) {
       const rows: unknown[][] = [];
       for (const scope of batch.scopes) {
         rows.push([
-          scope.id,
+          this.internId(scope.id),
           fileId,
-          scope.parent_id || null,
-          scope.parent_ref || null,
+          scope.parent_id ? this.internId(scope.parent_id) : null,
+          scope.parent_ref ? this.internId(scope.parent_ref) : null,
           scope.kind,
-          scope.entity_id || null,
+          scope.entity_id ? this.internId(scope.entity_id) : null,
           scope.data_json || null,
         ]);
       }
@@ -1526,8 +1546,8 @@ export class SqliteDB extends BaseSqliteDB {
             ? entity.name
             : getVariableNameKey(entity.name);
         rows.push([
-          entity.id,
-          entity.scope_id,
+          this.internId(entity.id),
+          this.internId(entity.scope_id),
           entity.kind,
           nameStr,
           entity.type || null,
@@ -1536,8 +1556,11 @@ export class SqliteDB extends BaseSqliteDB {
           entity.end_line ?? null,
           entity.end_column ?? null,
           entity.declaration_kind || null,
-          entity.data_json ??
-            (entity.metadata ? JSON.stringify(entity.metadata) : null),
+          entity.data_json
+            ? encodeRowPayload(entity.data_json)
+            : entity.metadata
+              ? encodeRowPayload(JSON.stringify(entity.metadata))
+              : null,
         ]);
       }
       this.runBatchedInsert(
@@ -1563,9 +1586,9 @@ export class SqliteDB extends BaseSqliteDB {
       const rows: unknown[][] = [];
       for (const symbol of batch.symbols) {
         rows.push([
-          symbol.id,
-          symbol.entity_id,
-          symbol.scope_id,
+          this.internId(symbol.id),
+          this.internId(symbol.entity_id),
+          this.internId(symbol.scope_id),
           symbol.name,
           symbol.path || null,
           symbol.is_alias ? 1 : 0,
@@ -1593,13 +1616,13 @@ export class SqliteDB extends BaseSqliteDB {
       const rows: unknown[][] = [];
       for (const render of batch.renders) {
         rows.push([
-          render.id,
+          this.internId(render.id),
           fileId,
-          render.parent_entity_id,
-          render.parent_render_id || null,
+          this.internId(render.parent_entity_id),
+          render.parent_render_id ? this.internId(render.parent_render_id) : null,
           render.render_index,
           render.tag || "unknown",
-          render.symbol_id || null,
+          render.symbol_id ? this.internId(render.symbol_id) : null,
           render.line ?? null,
           render.column ?? null,
           render.kind,
@@ -1629,10 +1652,10 @@ export class SqliteDB extends BaseSqliteDB {
       const rows: unknown[][] = [];
       for (const exp of batch.exports) {
         rows.push([
-          exp.id,
-          exp.scope_id,
-          exp.symbol_id || null,
-          exp.entity_id || null,
+          this.internId(exp.id),
+          this.internId(exp.scope_id),
+          exp.symbol_id ? this.internId(exp.symbol_id) : null,
+          exp.entity_id ? this.internId(exp.entity_id) : null,
           exp.name || null,
           exp.is_default ? 1 : 0,
           exp.export_kind ?? null,
@@ -1663,27 +1686,32 @@ export class SqliteDB extends BaseSqliteDB {
           rel.kind,
           rel.line ?? 0,
           rel.column ?? -1,
-          rel.data_json ?? null,
+          rel.data_json ? encodeRowPayload(rel.data_json) : null,
+          this.relationLabel(rel.data_json),
         ]);
       }
       this.runBatchedInsert(
         "relations",
-        ["file_id", "from_id", "to_id", "kind", "line", "column", "data_json"],
+        ["file_id", "from_id", "to_id", "kind", "line", "column", "data_json", "label"],
         rows,
       );
     }
   }
 
-  /** Load (once) the id dictionary and continue numbering after its max. */
+  private idMapReverse: Map<number, string> | undefined;
+
+  /** Load (once) both directions of the id dictionary + next key. */
   private loadIdMap(): Map<string, number> {
     if (!this.idMap) {
       this.idMap = new Map();
+      this.idMapReverse = new Map();
       let max = 0;
       const rows = this.db
         .prepare("SELECT n, txt FROM id_map")
         .all() as { n: number; txt: string }[];
       for (const row of rows) {
         this.idMap.set(row.txt, row.n);
+        this.idMapReverse.set(row.n, row.txt);
         if (row.n > max) max = row.n;
       }
       this.nextId = max + 1;
@@ -1691,13 +1719,82 @@ export class SqliteDB extends BaseSqliteDB {
     return this.idMap;
   }
 
+  /**
+   * Integer id -> text id for loader outputs. Text values pass through
+   * (rows inserted by older code/tests before interning existed).
+   */
+  private demapIdLocal(value: unknown): unknown {
+    if (typeof value !== "number") return value;
+    this.loadIdMap();
+    const hit = this.idMapReverse!.get(value);
+    if (hit !== undefined) return hit;
+    // Another connection may have interned this id since our map loaded
+    // (resident deepen connections beside per-call ones); look it up.
+    const row = this.db
+      .prepare("SELECT txt FROM id_map WHERE n = ?")
+      .get(value) as { txt: string } | undefined;
+    if (!row) return value;
+    this.idMapReverse!.set(value, row.txt);
+    this.idMap!.set(row.txt, value);
+    return row.txt;
+  }
+
+  private demapRowIdsLocal<T extends object>(row: T, cols: readonly string[]): T {
+    const out: Record<string, unknown> = {
+      ...(row as Record<string, unknown>),
+    };
+    for (const col of cols) {
+      if (col in out) {
+        out[col] =
+          col === "data_json" && Buffer.isBuffer(out[col])
+            ? decodeRowPayload(out[col] as Buffer)
+            : this.demapIdLocal(out[col]);
+      }
+    }
+    if (Buffer.isBuffer(out.data_json)) {
+      out.data_json = decodeRowPayload(out.data_json as Buffer);
+    }
+    return out as T;
+  }
+
+  /** displayLabel ?? name out of a relation's data_json, for the label column. */
+  private relationLabel(dataJson: unknown): string | null {
+    if (!dataJson || typeof dataJson !== "string") return null;
+    try {
+      const obj = JSON.parse(dataJson) as {
+        displayLabel?: unknown;
+        name?: unknown;
+      };
+      const label = obj.displayLabel ?? obj.name;
+      return typeof label === "string" ? label : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Integer key for a text id, inserting a dictionary row when new. */
   private internId(txt: string): number {
     const map = this.loadIdMap();
     const hit = map.get(txt);
     if (hit !== undefined) return hit;
-    const n = this.nextId++;
+    // Another connection (e.g. a per-call DB beside a resident one) may
+    // have interned ids since this map loaded. Adopt existing keys;
+    // never reuse a taken key.
+    const existing = this.db
+      .prepare("SELECT n FROM id_map WHERE txt = ?")
+      .get(txt) as { n: number } | undefined;
+    if (existing) {
+      map.set(txt, existing.n);
+      this.idMapReverse!.set(existing.n, txt);
+      return existing.n;
+    }
+    const dbMax = this.db
+      .prepare("SELECT COALESCE(MAX(n), 0) AS m FROM id_map")
+      .get() as { m: number };
+    const n = Math.max(this.nextId, dbMax.m + 1);
+    this.nextId = n + 1;
     map.set(txt, n);
+    this.idMapReverse!.set(n, txt);
     this.insertIdMapStmt.run(n, txt);
     return n;
   }
@@ -1708,11 +1805,22 @@ export class SqliteDB extends BaseSqliteDB {
    * this schema phase, so the anti-join is exact.
    */
   private pruneIdMap(): void {
-    this.db.exec(
-      "DELETE FROM id_map WHERE n NOT IN (" +
-        "SELECT from_id FROM relations UNION SELECT to_id FROM relations)",
-    );
+    this.db.exec(`
+      DELETE FROM id_map WHERE n NOT IN (
+        SELECT id FROM entities UNION SELECT scope_id FROM entities
+        UNION SELECT id FROM scopes UNION SELECT parent_id FROM scopes WHERE parent_id IS NOT NULL
+        UNION SELECT parent_ref FROM scopes WHERE parent_ref IS NOT NULL
+        UNION SELECT entity_id FROM scopes WHERE entity_id IS NOT NULL
+        UNION SELECT id FROM symbols UNION SELECT entity_id FROM symbols UNION SELECT scope_id FROM symbols
+        UNION SELECT id FROM renders UNION SELECT parent_entity_id FROM renders
+        UNION SELECT parent_render_id FROM renders WHERE parent_render_id IS NOT NULL
+        UNION SELECT symbol_id FROM renders WHERE symbol_id IS NOT NULL
+        UNION SELECT id FROM exports UNION SELECT scope_id FROM exports
+        UNION SELECT symbol_id FROM exports WHERE symbol_id IS NOT NULL
+        UNION SELECT entity_id FROM exports WHERE entity_id IS NOT NULL
+        UNION SELECT from_id FROM relations UNION SELECT to_id FROM relations)`);
     this.idMap = undefined;
+    this.idMapReverse = undefined;
   }
 
   public deleteFile(filePath: string) {
@@ -2013,7 +2121,7 @@ export class SqliteDB extends BaseSqliteDB {
                 kind: rel.kind,
                 line: rel.line,
                 column: rel.column,
-                data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+                data_json: rel.data_json ? JSON.parse(decodeRowPayload(rel.data_json)) : null,
               }))
             : []
           : cached.relations;
@@ -2053,11 +2161,15 @@ export class SqliteDB extends BaseSqliteDB {
     const varRows = this.getVarRowsForFile(fileId);
     const entities = varRows.entities;
     const scopes = varRows.scopes;
-    const exports_ = this.db
-      .prepare(
-        "SELECT e.* FROM exports e JOIN scopes sc ON e.scope_id = sc.id WHERE sc.file_id = ?",
-      )
-      .all(fileId) as ExportRow[];
+    const exports_ = (
+      this.db
+        .prepare(
+          "SELECT e.* FROM exports e JOIN scopes sc ON e.scope_id = sc.id WHERE sc.file_id = ?",
+        )
+        .all(fileId) as ExportRow[]
+    ).map((row) =>
+      this.demapRowIdsLocal(row, ["id", "scope_id", "symbol_id", "entity_id"]),
+    );
 
     const renderMap = this.buildRenderMap(varRows.renders);
     const varTree = this.buildVarTreeFromRows(
@@ -2086,7 +2198,7 @@ export class SqliteDB extends BaseSqliteDB {
         kind: rel.kind,
         line: rel.line,
         column: rel.column,
-        data_json: rel.data_json ? JSON.parse(rel.data_json) : null,
+        data_json: rel.data_json ? JSON.parse(decodeRowPayload(rel.data_json)) : null,
       })),
       ...(fileRow.entry_point
         ? { entryPoint: JSON.parse(fileRow.entry_point) }
@@ -2151,14 +2263,12 @@ export class SqliteDB extends BaseSqliteDB {
       const chunk = filePaths.slice(i, i + chunkSize);
       const placeholders = chunk.map(() => "?").join(", ");
       const ownedIds = `
-        SELECT m.n FROM id_map m
-        JOIN entities e ON e.id = m.txt
+        SELECT e.id FROM entities e
         JOIN scopes s ON e.scope_id = s.id
         JOIN files f ON s.file_id = f.id
         WHERE f.path IN (${placeholders})
         UNION
-        SELECT m.n FROM id_map m
-        JOIN symbols sy ON sy.id = m.txt
+        SELECT sy.id FROM symbols sy
         JOIN scopes s ON sy.scope_id = s.id
         JOIN files f ON s.file_id = f.id
         WHERE f.path IN (${placeholders})
