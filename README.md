@@ -57,6 +57,13 @@ Two different numbers, often conflated:
   families, a small tax (+27%) on trivial queries. Full per-query table in
   VERDICT.md, phase 9.
 
+> These token figures predate the current skills (the agent no longer greps
+> to verify graph answers), and the original harness did not persist per-arm
+> token totals. The harness now records provider-reported API usage and
+> local estimates per run; a rerun under current skills is pending model
+> quota. The evergreen tool layer was refreshed alongside: hard macro-F1
+> 0.90, recall 1.00, silent-miss 0% (2026-12-13).
+
 The graph does not produce more-correct answers than grep. It produces equally
 correct answers with less context, because the agent stops reading whole files.
 On questions the graph cannot answer, trying graph tools first costs a penalty

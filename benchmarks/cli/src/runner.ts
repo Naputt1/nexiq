@@ -332,13 +332,19 @@ export class RunnerPool {
 
 // --- LLM Client Interface ---
 
+export interface ChatUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
 export interface LlmClient {
   name: string;
   displayName: string;
   chat(
     messages: BenchmarkStep[],
     tools: unknown[],
-  ): Promise<{ content?: string; toolCalls?: ToolCall[] }>;
+  ): Promise<{ content?: string; toolCalls?: ToolCall[]; usage?: ChatUsage }>;
 }
 
 export class OpenRouterClient implements LlmClient {

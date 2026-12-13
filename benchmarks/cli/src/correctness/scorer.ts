@@ -6,6 +6,7 @@ import type {
   Query,
   ScoredResult,
   SetScore,
+  TokenSavings,
 } from "./types.js";
 
 export function scoreSet(predicted: string[], truth: string[]): SetScore {
@@ -111,6 +112,9 @@ export function aggregate(scores: ScoredResult[]): AggregateScore {
       ? 0
       : list.reduce((total, score) => total + score[key], 0) / list.length;
 
+  const withLocal = scores.filter((score) => score.localTokens !== undefined);
+  const withApi = scores.filter((score) => score.apiTotalTokens !== undefined);
+
   return {
     count: scores.length,
     macroF1: mean(scores, "f1"),
@@ -122,6 +126,39 @@ export function aggregate(scores: ScoredResult[]): AggregateScore {
         : scores.filter((score) => score.silentMiss).length / scores.length,
     hardMacroF1: mean(hard, "f1"),
     hardCount: hard.length,
+    meanLocalTokens:
+      withLocal.length === 0
+        ? 0
+        : withLocal.reduce((total, score) => total + (score.localTokens ?? 0), 0) /
+          withLocal.length,
+    meanApiTotalTokens:
+      withApi.length === 0
+        ? null
+        : withApi.reduce(
+            (total, score) => total + (score.apiTotalTokens ?? 0),
+            0,
+          ) / withApi.length,
+    totalToolCalls: scores.reduce(
+      (total, score) => total + (score.toolCalls ?? 0),
+      0,
+    ),
+  };
+}
+
+const savingsPct = (nexiq: number, grep: number): number | null =>
+  grep > 0 ? (1 - nexiq / grep) * 100 : null;
+
+export function tokenSavings(
+  nexiq: AggregateScore,
+  grep: AggregateScore,
+): TokenSavings {
+  return {
+    apiPct:
+      nexiq.meanApiTotalTokens !== null && grep.meanApiTotalTokens !== null
+        ? savingsPct(nexiq.meanApiTotalTokens, grep.meanApiTotalTokens)
+        : null,
+    localPct: savingsPct(nexiq.meanLocalTokens, grep.meanLocalTokens),
+    callsPct: savingsPct(nexiq.totalToolCalls, grep.totalToolCalls),
   };
 }
 
@@ -189,6 +226,41 @@ export function runScorerSelftest(): void {
   assert(agg.hardCount === 1, "hard subset count tracks non-direct queries");
   assert(aggregate([]).hardCount === 0, "empty subset has no hard queries");
   assert(agg.silentMissRate === 0.5, "silent miss rate");
+  assert(agg.meanApiTotalTokens === null, "no recorded API usage -> null mean");
+  assert(agg.meanLocalTokens === 0, "no recorded local tokens -> 0 mean");
+  assert(agg.totalToolCalls === 0, "no recorded tool calls -> 0");
+
+  const tokenAgg = (local: number, api: number | undefined, calls: number) =>
+    aggregate([
+      {
+        queryId: "qt",
+        class: "impact",
+        tag: "direct",
+        predicted: [],
+        truth: [],
+        precision: 1,
+        recall: 1,
+        f1: 1,
+        silentMiss: false,
+        flagged: false,
+        localTokens: local,
+        ...(api !== undefined ? { apiTotalTokens: api } : {}),
+        toolCalls: calls,
+      },
+    ]);
+  const cheap = tokenAgg(400, 500, 5);
+  const pricey = tokenAgg(1000, 1000, 10);
+  assert(cheap.meanLocalTokens === 400, "mean local tokens");
+  assert(cheap.meanApiTotalTokens === 500, "mean api tokens");
+  assert(pricey.totalToolCalls === 10, "total tool calls");
+  const savings = tokenSavings(cheap, pricey);
+  assert(savings.apiPct === 50, "api savings 50%");
+  assert(savings.localPct === 60, "local savings 60%");
+  assert(savings.callsPct === 50, "calls savings 50%");
+  assert(
+    tokenSavings(tokenAgg(400, undefined, 5), pricey).apiPct === null,
+    "missing api usage -> null api savings",
+  );
 
   assert(
     normalizePath("/src/App.tsx", "/root") === "src/App.tsx",

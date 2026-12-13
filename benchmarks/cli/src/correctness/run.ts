@@ -8,7 +8,12 @@ import {
   OpenCodeGoClient,
   TEST_MODEL,
 } from "./opencode-go-client.js";
-import { aggregate, runScorerSelftest, toScoredResult } from "./scorer.js";
+import {
+  aggregate,
+  runScorerSelftest,
+  tokenSavings,
+  toScoredResult,
+} from "./scorer.js";
 import { runToolLayer } from "./tool-runner.js";
 import { TruthFileSchema } from "./types.js";
 import type {
@@ -296,10 +301,19 @@ async function main(): Promise<void> {
                   : { error: run.finishReason },
               ),
               trial,
+              localTokens: run.totalTokens,
+              ...(run.apiTotalTokens !== undefined
+                ? {
+                    apiPromptTokens: run.apiPromptTokens,
+                    apiCompletionTokens: run.apiCompletionTokens,
+                    apiTotalTokens: run.apiTotalTokens,
+                  }
+                : {}),
+              toolCalls: run.toolCalls,
             };
             agentResults[arm].push(scored);
             console.log(
-              `[agent:${arm}] ${query.id} trial=${trial}/${options.trials} f1=${scored.f1.toFixed(2)} tokens=${run.totalTokens} calls=${run.toolCalls} finish=${run.finishReason}`,
+              `[agent:${arm}] ${query.id} trial=${trial}/${options.trials} f1=${scored.f1.toFixed(2)} tokens=${run.totalTokens} apiTokens=${run.apiTotalTokens ?? "n/a"} calls=${run.toolCalls} finish=${run.finishReason}`,
             );
           } catch (error) {
             const message =
@@ -326,6 +340,9 @@ async function main(): Promise<void> {
   const nexiqAggregate = aggregate(agentResults.nexiq);
   const grepAggregate = aggregate(agentResults.grep);
   const advantage = nexiqAggregate.macroF1 - grepAggregate.macroF1;
+  const savings = runAgentLayer
+    ? tokenSavings(nexiqAggregate, grepAggregate)
+    : null;
 
   const gates: GateResult[] = [];
   if (runTool) {
@@ -369,6 +386,13 @@ async function main(): Promise<void> {
     printResults(`AGENT LAYER — ${TEST_MODEL} — grep tools`, agentResults.grep);
     printAggregate("agent nexiq", nexiqAggregate);
     printAggregate("agent grep", grepAggregate);
+    if (savings) {
+      const fmt = (value: number | null): string =>
+        value === null ? "n/a" : `${value.toFixed(1)}%`;
+      console.log(
+        `token savings vs grep: api=${fmt(savings.apiPct)} local=${fmt(savings.localPct)} calls=${fmt(savings.callsPct)}`,
+      );
+    }
   }
 
   console.log("\nGATES");
@@ -403,6 +427,7 @@ async function main(): Promise<void> {
       grep: runAgentLayer ? grepAggregate : null,
       advantage: runAgentLayer ? advantage : null,
     },
+    tokenSavings: savings,
     gates,
     verdict,
     complete,

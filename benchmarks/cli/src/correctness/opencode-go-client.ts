@@ -6,7 +6,12 @@ import type {
   ChatCompletionCreateParamsNonStreaming,
   ChatCompletionMessageParam,
 } from "openai/resources/chat/completions";
-import type { BenchmarkStep, LlmClient, ToolCall } from "../runner.js";
+import type {
+  BenchmarkStep,
+  ChatUsage,
+  LlmClient,
+  ToolCall,
+} from "../runner.js";
 
 /**
  * The correctness test runs on exactly one model: DeepSeek V4.1 Flash served
@@ -60,7 +65,7 @@ export class OpenCodeGoClient implements LlmClient {
   async chat(
     messages: BenchmarkStep[],
     tools: unknown[],
-  ): Promise<{ content?: string; toolCalls?: ToolCall[] }> {
+  ): Promise<{ content?: string; toolCalls?: ToolCall[]; usage?: ChatUsage }> {
     const formattedMessages: ChatCompletionMessageParam[] = messages.map((m) => {
       if (m.role === "tool") {
         return {
@@ -118,9 +123,21 @@ export class OpenCodeGoClient implements LlmClient {
         arguments: JSON.parse(call.function.arguments) as unknown,
       }));
 
+    const rawUsage = response.usage;
+    const usage: ChatUsage | undefined = rawUsage
+      ? {
+          promptTokens: rawUsage.prompt_tokens,
+          completionTokens: rawUsage.completion_tokens,
+          totalTokens:
+            rawUsage.total_tokens ??
+            rawUsage.prompt_tokens + rawUsage.completion_tokens,
+        }
+      : undefined;
+
     return {
       content: message.content || undefined,
       toolCalls,
+      usage,
     };
   }
 }

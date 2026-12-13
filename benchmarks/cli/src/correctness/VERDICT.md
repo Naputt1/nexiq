@@ -644,3 +644,25 @@ Findings:
 No README claim updated. Next: fix #147 (suppress subProject scoping for
 find_unused_exports or return partial + unanalysed-sibling reason), then
 re-run the F-series only.
+
+## Phase 10 — harness token persistence (2026-12-13, #266/#267)
+
+The harness now persists per-run token totals: provider `usage` summed
+across turns (`api*Tokens`, present only when every turn reported), the
+local once-per-message tiktoken estimate (`localTokens`), and MCP tool-call
+counts; aggregates expose means and `tokenSavings` (api/local/calls % vs
+grep) stored in every result artifact. Before this, totals were printed to
+console and dropped by the scorer, so README figures traced only to
+intermediate run traces.
+
+Evergreen rerun attempted 2026-12-13: tool layer refreshed cleanly
+(macro-F1 0.78, hard-F1 0.90, recall 1.00, silent-miss 0%); the agent layer
+could not run — the model gateway returned 429 (monthly OpenCode Go usage
+limit, resets ~1d 9h). All agent entries are recorded errors with
+`tokenSavings: null` (honest absence, not zeros). Agent rerun under current
+skills (post stale-gate/batch/descriptions) remains pending quota; README
+token figures carry a staleness note until then.
+
+Same session, server-side: dirty-scope path normalization fixed (#267) and
+`NEXIQ_STALE_WAIT_MS` default raised 3000 → 8000 ms after measuring warm
+re-analysis on the large fixture at 4.75–5.18 s.

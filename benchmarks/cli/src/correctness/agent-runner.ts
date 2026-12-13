@@ -25,7 +25,16 @@ function countTokens(text: string | undefined): number {
 export interface AgentRunResult {
   arm: AgentArm;
   predicted: string[];
+  /** Local tiktoken estimate; each message counted once (trajectory-unique). */
   totalTokens: number;
+  /**
+   * Summed provider usage across turns (prompt includes re-sent history,
+   * so this is true consumption), present only when every turn reported
+   * usage. Absent when any turn's response carried no usage block.
+   */
+  apiPromptTokens?: number;
+  apiCompletionTokens?: number;
+  apiTotalTokens?: number;
   toolCalls: number;
   iterations: number;
   finishReason: "answer" | "empty-answer" | "max-iterations" | "error";
@@ -148,6 +157,17 @@ export async function runAgent(options: {
   const steps: BenchmarkStep[] = [system, user];
   let totalTokens = system.tokens + user.tokens;
   let toolCalls = 0;
+  let apiPromptTokens = 0;
+  let apiCompletionTokens = 0;
+  let apiTotalTokens = 0;
+  let missingUsageTurns = 0;
+  const apiUsageFields = (): Pick<
+    AgentRunResult,
+    "apiPromptTokens" | "apiCompletionTokens" | "apiTotalTokens"
+  > =>
+    missingUsageTurns === 0
+      ? { apiPromptTokens, apiCompletionTokens, apiTotalTokens }
+      : {};
   const maxIterations = options.maxIterations ?? 12;
 
   for (let iteration = 1; iteration <= maxIterations; iteration++) {
@@ -159,6 +179,13 @@ export async function runAgent(options: {
       console.log(
         `[phase:${options.arm}] it=${iteration} chat done content=${(response.content ?? "").length} calls=${response.toolCalls?.length ?? 0}`,
       );
+    }
+    if (response.usage) {
+      apiPromptTokens += response.usage.promptTokens;
+      apiCompletionTokens += response.usage.completionTokens;
+      apiTotalTokens += response.usage.totalTokens;
+    } else {
+      missingUsageTurns += 1;
     }
     const assistant: BenchmarkStep = {
       role: "assistant",
@@ -193,6 +220,7 @@ export async function runAgent(options: {
         arm: options.arm,
         predicted,
         totalTokens,
+        ...apiUsageFields(),
         toolCalls,
         iterations: iteration,
         finishReason: predicted.length > 0 ? "answer" : "empty-answer",
@@ -258,6 +286,7 @@ export async function runAgent(options: {
     arm: options.arm,
     predicted: [],
     totalTokens,
+    ...apiUsageFields(),
     toolCalls,
     iterations: maxIterations,
     finishReason: "max-iterations",
