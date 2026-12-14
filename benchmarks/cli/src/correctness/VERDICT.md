@@ -963,3 +963,34 @@ hard-F1 0.85 failure (phases 11/17) is a separate graph-fidelity
 workstream and still blocks any tuned-suite pass. No default flip:
 core's absolute API gain over full is ~10% and the token deficit vs
 grep remains structural (schema tax + history re-sends).
+
+## Phase 20 — impact exclude hints + never-empty rule (2026-12-14)
+
+Agent-side only (`250f441`): graph steering + skill rule 3 now tell
+the agent to pass `exclude` patterns (`*.stories.*`, `**/__tests__/**`,
+`**/fixtures/**`, `**/docs/**`, `**/examples/**`, `**/codemods/**`)
+on usage/impact questions and prefer `kind: "render"` in shipped
+source; the arm-neutral negative-answer rule gained "uncertainty is
+not emptiness" (list candidates rather than returning empty). Server
+already supported both (`exclude` minimatch + usage `kind`); no
+benchmark scoring change.
+
+Rerun (evergreen, core, Muse, 3 trials, artifact
+`correctness_2026-12-14T16-15-12.823Z.json`): VERDICT CONTINUE.
+Advantage +0.15 (nexiq 0.718 vs grep 0.570); savings vs grep api
+−22.1%, local +1.1%, calls +30.8%. Attribution, honestly split:
+
+- **Real nexiq win on C1**: predictions 23–27 → 13–14 files, F1
+  0.29–0.33 → 0.60–0.67, all 3 trials; C1+C2 nexiq API −13%/−15%.
+  The exclude hint works where the tool contract was the problem.
+- **C2 trial 2 still empty** (0 pred, 12 turns) despite the
+  never-empty rule; nexiq empty runs 2/30. The rule helps grep less
+  than hoped (grep empties 6 → 9, but grep arm is unsteered here
+  except the negative-answer rule).
+- **Control drift**: grep F1 0.662 → 0.570 and its API +25% this
+  draw (400 calls, 9 empties) — roughly half the advantage/ratio
+  improvement (−69.6% → −22.1%) is grep drawing worse, not nexiq
+  improving. Nexiq absolute API −10% (152,204 → 137,429) is real.
+
+Status: hints shipped in skill + steering; defaults unchanged.
+Token deficit vs grep persists (−22.1% api) and remains structural.
