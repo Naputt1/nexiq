@@ -124,6 +124,10 @@ describe("buildSystemPrompt", () => {
     expect(graph).toContain("queries[]");
     expect(graph).toContain("get_task_context");
     expect(graph).toContain("do not chain into get_task_context/get_relations");
+    // Impact precision: exclude non-shipped-source usages, prefer renders.
+    expect(graph).toContain("pass exclude patterns to get_symbol_info");
+    expect(graph).toContain("*.stories.*");
+    expect(graph).toContain('kind "render"');
 
     const grep = buildSystemPrompt({ ...base, steer: false, grepSteer: true });
     expect(grep).toContain("BUDGET YOUR CALLS");
@@ -131,6 +135,13 @@ describe("buildSystemPrompt", () => {
     expect(grep).not.toContain("get_task_context");
     expect(grep).not.toContain("queries[]");
     expect(grep).not.toContain("get_change_impact");
+    expect(grep).not.toContain("*.stories.*");
+
+    // Never-empty is arm-neutral (negative-answer rule ships always).
+    for (const prompt of [plain, graph, grep]) {
+      expect(prompt).toContain("uncertainty is not emptiness");
+    }
+    expect(plain).not.toContain("*.stories.*");
   });
 
   it("tells the agent not to guess barrel paths", () => {

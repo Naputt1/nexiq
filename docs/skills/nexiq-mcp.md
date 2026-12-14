@@ -31,7 +31,11 @@ Two rules keep the win:
 3. **Budget your calls.** Every tool call re-sends the whole conversation, so iterate sparingly:
    batch symbol lookups (`queries[]`), prefer one `get_task_context` over several single-symbol
    calls, and if ~6 calls in the answer still isn't converging, fall back to grep once — then answer
-   with the best evidence instead of hunting further. For "what breaks if I change X" questions,
+   with the best evidence instead of hunting further. For impact questions, pass `exclude` patterns
+   to `get_symbol_info` (`*.stories.*`, `**/__tests__/**`, `**/fixtures/**`, `**/docs/**`,
+   `**/examples/**`) and prefer `kind: "render"` usages in shipped source — stories and docs
+   reference components but usually aren't files that would need changing. And never answer empty
+   after finding candidates: imperfect evidence beats an empty answer. For "what breaks if I change X" questions,
    answer from ONE `get_change_impact` call (≤3 calls total): don't chain impact → task-context →
    per-symbol relations, and don't re-run impact per affected symbol — the impact list is the answer.
 
