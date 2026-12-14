@@ -25,9 +25,13 @@ API −10%. NO default flip: full stays default, core/minimal opt-in.
 Done (VERDICT phase 18, 2026-12-14): tools_search select:/+required/
 browse grammar + totals; impact-shape budget hints in skill+steering;
 agent gate = parity-or-better at ≥3 trials, INCONCLUSIVE below 3
-(passBar 0.20→0.00). 1-trial sanity rerun: nexiq 0.68 vs grep 0.66,
-no visible hint win (noise). Remaining: ≥3-trial run under new
-criterion; silent-miss 6.7% at 3 trials.
+(passBar 0.20→0.00). Phase 19 (VERDICT, 2026-12-14): first ≥3-trial
+run under the new criterion — VERDICT CONTINUE (evergreen): advantage
++0.007 at n=30/arm (parity, not a win), tool gates PASS; tokens still
+negative (api −69.6% on control drift, nexiq absolute flat vs p17).
+Remaining: tuned-suite tool hard-F1 0.85 (separate fidelity
+workstream); nexiq agent silent-miss watch (16.7% p19 vs 6.7% p17);
+token deficit structural — no default flip.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
