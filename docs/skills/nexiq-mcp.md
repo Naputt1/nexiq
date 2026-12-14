@@ -31,7 +31,9 @@ Two rules keep the win:
 3. **Budget your calls.** Every tool call re-sends the whole conversation, so iterate sparingly:
    batch symbol lookups (`queries[]`), prefer one `get_task_context` over several single-symbol
    calls, and if ~6 calls in the answer still isn't converging, fall back to grep once — then answer
-   with the best evidence instead of hunting further.
+   with the best evidence instead of hunting further. For "what breaks if I change X" questions,
+   answer from ONE `get_change_impact` call (≤3 calls total): don't chain impact → task-context →
+   per-symbol relations, and don't re-run impact per affected symbol — the impact list is the answer.
 
 Measured with graph-first steering on renderer queries: 3 tool calls instead of 6, ~50% fewer
 tokens than an unsteered agent (local token estimates, earlier harness). Under provider-reported

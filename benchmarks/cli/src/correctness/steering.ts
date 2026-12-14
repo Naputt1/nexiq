@@ -37,7 +37,7 @@ You have structured query tools over a pre-built React semantic graph. For quest
 
 Fall back to grep_search/read_file/run_shell_command when a graph tool returns an error or an answer that looks incomplete for the question — then combine both. A complete empty result is evidence that nothing matches, not a reason to fall back (see NEGATIVE ANSWERS). Do not re-verify a graph answer that already fully answers the question.
 
-BUDGET YOUR CALLS: Every call re-sends the whole conversation, so iterate sparingly. Batch independent symbol lookups into ONE get_symbol_info call via queries[] instead of one call per symbol; for a discovery-plus-impact question prefer a single get_task_context over several single-symbol calls. If ~6 calls in the answer still is not converging, fall back to grep once, then answer with the best evidence instead of hunting further.`;
+BUDGET YOUR CALLS: Every call re-sends the whole conversation, so iterate sparingly. Batch independent symbol lookups into ONE get_symbol_info call via queries[] instead of one call per symbol; for a discovery-plus-impact question prefer a single get_task_context over several single-symbol calls. If ~6 calls in the answer still is not converging, fall back to grep once, then answer with the best evidence instead of hunting further. For impact questions (get_change_impact), answer from that one bounded call — do not chain into get_task_context/get_relations per affected symbol.`;
 
 // Symmetric counterpart for the grep arm (--steer=both ablation): efficient
 // text-search strategy, the grep-shaped equivalent of GRAPH_STEERING.

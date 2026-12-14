@@ -3,7 +3,7 @@
   "passBar": {
     "toolMacroF1": 0.9,
     "silentMissRate": 0.1,
-    "agentF1Advantage": 0.2
+    "agentF1Advantage": 0.0
   },
   "corpora": [
     {

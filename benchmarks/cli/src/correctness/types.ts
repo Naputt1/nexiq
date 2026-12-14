@@ -179,4 +179,7 @@ export interface GateResult {
   value: number;
   threshold: number;
   pass: boolean;
+  /** Measurement too noisy to judge (e.g. agent layer with <3 trials):
+   * neither pass nor fail — verdict becomes INCONCLUSIVE, not STOP. */
+  inconclusive?: boolean;
 }
