@@ -142,6 +142,11 @@ describe("buildSystemPrompt", () => {
       expect(prompt).toContain("uncertainty is not emptiness");
     }
     expect(plain).not.toContain("*.stories.*");
+
+    // Commit-early guidance ships in both steered budget paragraphs.
+    expect(graph).toContain("Commit early");
+    expect(grep).toContain("Commit early");
+    expect(plain).not.toContain("Commit early");
   });
 
   it("tells the agent not to guess barrel paths", () => {

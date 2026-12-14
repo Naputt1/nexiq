@@ -35,7 +35,9 @@ Two rules keep the win:
    to `get_symbol_info` (`*.stories.*`, `**/__tests__/**`, `**/fixtures/**`, `**/docs/**`,
    `**/examples/**`) and prefer `kind: "render"` usages in shipped source — stories and docs
    reference components but usually aren't files that would need changing. And never answer empty
-   after finding candidates: imperfect evidence beats an empty answer. For "what breaks if I change X" questions,
+   after finding candidates: imperfect evidence beats an empty answer. Commit early — secure a
+   candidate answer in the first few calls, then refine it; exhausting your iteration budget
+   mid-search returns nothing. For "what breaks if I change X" questions,
    answer from ONE `get_change_impact` call (≤3 calls total): don't chain impact → task-context →
    per-symbol relations, and don't re-run impact per affected symbol — the impact list is the answer.
 
