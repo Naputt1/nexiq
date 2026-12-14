@@ -873,3 +873,34 @@ the graph's best query shapes for schema bytes. Core17 (p14: advantage
 "minimal + impact tools" variant is the Phase D candidate instead.
 Default stays `full`; minimal stays opt-in. Phase D (≥3 trials, diet +
 core) still required before any default flip.
+
+## Phase 17 — Phase D: core+diet, 3 trials (2026-12-14)
+
+Evergreen, Muse Ember 1.1 Free, 3 trials × 10 queries × 2 arms,
+`NEXIQ_TOOL_PROFILE=core` + result-size diet, default steering.
+Artifact: `correctness_2026-12-14T11-39-15.502Z.json`.
+
+| config | nexiq F1 | grep F1 | adv | API savings | nexiq mean API | schema n/g |
+|---|---|---|---|---|---|---|
+| p15 diet+full (1t) | 0.68 | 0.54 | +0.14 | −41.5% | 168,121 | 4504 / 318 |
+| p16 minimal (1t) | 0.50 | 0.66 | −0.16 | −57.9% | 134,343 | 1822 / 259 |
+| **p17 core+diet (3t)** | **0.63** | **0.58** | **+0.05** | **−38.8%** | **151,107** | 3377 / 259 |
+
+Per-trial (macroF1): nexiq 0.65 / 0.65 / 0.60 (stable); grep 0.66 / 0.51 /
+0.56 (volatile). Per-trial advantage: −0.01 / +0.14 / +0.04 — parity
+within noise; the p15 (+0.14) and p16 (−0.16) single-trial advantages
+were mostly grep-arm variance. Nexiq silent-miss 6.7% (2/30) vs 20%
+single-trial in p13–p15. Calls saving +11.6% (321 vs 363); local −5.5%.
+Tool gates PASS; agent gate FAIL → **VERDICT STOP**.
+
+Reading: core+diet's nexiq-side gains are real but modest (absolute API
+−10% vs full, mechanical schema 4504 → 3377), and the ratio vs grep
+(−38.8% vs −41.5%) does not clear a material-improvement bar — the
+deficit remains dominated by the C1/C2 runaway shapes both arms pay
+for (97% of the gap in p15 attribution). **No default flip: `full`
+stays default, `core`/`minimal` stay opt-in.** Phase B/D levers are
+exhausted at single-server scale; remaining deficit is the structural
+schema tax (~13× grep per turn) plus history re-sends on runaway
+queries. Next candidates, in order: (1) `tools_search` returns full
+schemas + `select:` grammar (other-tools research, 2026-12-14);
+(2) per-query call-budget hints in skills for impact shapes.

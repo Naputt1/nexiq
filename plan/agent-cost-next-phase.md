@@ -18,8 +18,12 @@ done (VERDICT phase 16, 2026-12-14): opt-in `minimal` (10 tools) cuts the
 schema tax to 1,822 tok/turn and nexiq absolute API −20%, but F1 advantage
 +0.14 → −0.16 — losses concentrated in the deferred-tool shapes
 (B1/C1/C2/C4), turns +28%. Too aggressive as a default candidate.
-Remaining: Phase D ≥3-trial run (core+diet, or minimal+impact-tools
-variant) before any default flip; silent-miss 0.20 persists under full.
+Phase D done (VERDICT phase 17, 2026-12-14): core+diet 3-trial —
+advantage +0.05 (parity; p15/p16 single-trial swings were grep-arm
+variance), API −38.8% vs full −41.5% (not material), nexiq absolute
+API −10%. NO default flip: full stays default, core/minimal opt-in.
+Remaining candidates: tools_search full-schema returns + select:
+grammar; impact-shape call-budget hints. Silent-miss 6.7% at 3 trials.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
