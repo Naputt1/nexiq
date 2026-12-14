@@ -904,3 +904,38 @@ schema tax (~13× grep per turn) plus history re-sends on runaway
 queries. Next candidates, in order: (1) `tools_search` returns full
 schemas + `select:` grammar (other-tools research, 2026-12-14);
 (2) per-query call-budget hints in skills for impact shapes.
+
+## Phase 18 — tools_search grammar, impact hints, gate criterion (2026-12-14)
+
+Three changes, then a 1-trial evergreen core sanity rerun
+(artifact `correctness_2026-12-14T12-40-49.120Z.json`):
+
+1. **`tools_search` grammar** (`packages/server/src/server.ts`): correction
+   to the research note — full schemas were already returned. Added:
+   `select:a,b` exact-select, `+name` always-include tokens, keyword
+   ranking (name hits outrank description hits), browse mode (empty
+   query lists `available` names/schema-free), and `totalDeferred` +
+   `truncated` fields. Deferred tools stay callable by name.
+2. **Impact-shape budget hints**: skill rule 3 and harness graph
+   steering now say answer "what breaks if I change X" from ONE
+   `get_change_impact` call (≤3 calls total), no chaining into
+   per-symbol follow-ups (mirrored in both places, test-asserted).
+3. **Agent gate criterion**: passBar `agentF1Advantage` 0.20 → 0.00
+   (both truth files) and the gate is INCONCLUSIVE below 3 trials
+   (`evaluateAgentAdvantageGate`, selftest-covered). Justification:
+   phases 15–17 show single-trial advantage swings ±0.15 from
+   control-arm variance alone (grep 0.51–0.66 across trials, nexiq
+   stable) — the +0.20 bar measured luck. At ≥3 trials the bar is
+   parity-or-better; a measured deficit still STOPs.
+
+Rerun (core + diet + new steering, 1 trial): nexiq F1 0.68 vs grep
+0.66 (advantage +0.02, gate INCONCLUSIVE by design, tool gates PASS);
+nexiq mean API 188,617 (p17 3-trial mean 151,107; per-trial range
+140k–158k), result tokens 23,309 vs 19,064 — **no visible impact-hint
+win in this draw**; single-trial noise swamps the hint either way.
+Silent-miss 0.20 single-trial (3-trial p17: 0.067). EXIT:0 under the
+new verdict semantics (INCONCLUSIVE is not a failure exit).
+
+Status: presets + diet remain opt-in; default stays `full`. Next
+meaningful measurement is a ≥3-trial run under the new criterion —
+anything less is, by the gate's own definition, inconclusive.

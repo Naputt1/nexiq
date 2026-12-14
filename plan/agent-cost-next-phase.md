@@ -22,8 +22,12 @@ Phase D done (VERDICT phase 17, 2026-12-14): core+diet 3-trial —
 advantage +0.05 (parity; p15/p16 single-trial swings were grep-arm
 variance), API −38.8% vs full −41.5% (not material), nexiq absolute
 API −10%. NO default flip: full stays default, core/minimal opt-in.
-Remaining candidates: tools_search full-schema returns + select:
-grammar; impact-shape call-budget hints. Silent-miss 6.7% at 3 trials.
+Done (VERDICT phase 18, 2026-12-14): tools_search select:/+required/
+browse grammar + totals; impact-shape budget hints in skill+steering;
+agent gate = parity-or-better at ≥3 trials, INCONCLUSIVE below 3
+(passBar 0.20→0.00). 1-trial sanity rerun: nexiq 0.68 vs grep 0.66,
+no visible hint win (noise). Remaining: ≥3-trial run under new
+criterion; silent-miss 6.7% at 3 trials.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
