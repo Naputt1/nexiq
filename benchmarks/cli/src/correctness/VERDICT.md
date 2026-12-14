@@ -841,3 +841,35 @@ not result size. VERDICT STOP; silent-miss 0.20 persists.
 Next: Phase D — ≥3-trial run combining diet + core profile (stacked
 levers) to separate signal from control drift before judging a
 core-default flip.
+
+## Phase 16 — minimal preset (10 tools): schema win, accuracy cost (2026-12-14)
+
+Evergreen, Muse Ember 1.1 Free, 1 trial, `NEXIQ_TOOL_PROFILE=minimal`
+(10 listed tools + `tools_search`; deferred tools still callable by name).
+Artifact: `correctness_2026-12-14T10-58-17.807Z.json`. Baselines: p15
+(diet, full profile) and p14 (core, pre-diet).
+
+| config | nexiq F1 | grep F1 | adv | API savings | schema tok/turn (n/g) | nexiq mean API | turns n/g |
+|---|---|---|---|---|---|---|---|
+| p15 diet+full | 0.68 | 0.54 | +0.14 | −41.5% | 4504 / 318 | 168,121 | 6.0 / 7.2 |
+| p16 minimal | 0.50 | 0.66 | −0.16 | −57.9% | 1822 / 259 | 134,343 | 7.7 / 6.8 |
+
+Pre-registered success bar (API deficit improves ≥10 pts vs p15): **FAIL**
+on the ratio (−57.9% vs −41.5%), driven by grep-control drift (118,801 →
+85,101 mean API, again mostly C1/C2 runaways). On the nexiq arm itself the
+lever works mechanically: schema tax 4,504 → 1,822 tok/turn (−60%),
+absolute mean API −20% (168,121 → 134,343), result tokens 19,255 → 17,531.
+But accuracy pays: advantage +0.14 → −0.16. Per-query losses are exactly
+the deferred-tool shapes — B1 alias 1.00 → 0, C1 0.38 → 0, C2 0.22 → 0,
+C4 0.22 → 0 (`get_change_impact`/`trace_data_flow`/`get_component_hierarchy`
+family) — while covered shapes hold F1 and get cheaper (A2 −44% API at
+equal F1). Turns rose 6.0 → 7.7: `tools_search` discovery does not
+compensate in-loop. Silent-miss fell 0.20 → 0 (lost queries answer empty
+and flagged). Tool gates PASS; agent gate FAIL → **VERDICT STOP**.
+
+Reading: minimal10 is too aggressive as a default candidate — it trades
+the graph's best query shapes for schema bytes. Core17 (p14: advantage
++0.03, API −47.7% pre-diet) remains the better preset candidate; a
+"minimal + impact tools" variant is the Phase D candidate instead.
+Default stays `full`; minimal stays opt-in. Phase D (≥3 trials, diet +
+core) still required before any default flip.

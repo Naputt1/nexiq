@@ -13,8 +13,13 @@ still ~13× grep's per-turn schema. Result-size diet done (VERDICT phase 15, 202
 (get_symbol_info lists ≤50 with totals, get_relations ≤100/direction,
 get_field_accesses ≤50; truncation ⇒ partial). Nexiq result tokens
 −11.5% at no F1 cost, but absolute API flat (169,808 → 168,121) — the
-deficit is schema tax + history re-sends, not result size. Remaining:
-Phase D ≥3-trial diet+core run; silent-miss 0.20 persists.
+deficit is schema tax + history re-sends, not result size. Minimal preset
+done (VERDICT phase 16, 2026-12-14): opt-in `minimal` (10 tools) cuts the
+schema tax to 1,822 tok/turn and nexiq absolute API −20%, but F1 advantage
++0.14 → −0.16 — losses concentrated in the deferred-tool shapes
+(B1/C1/C2/C4), turns +28%. Too aggressive as a default candidate.
+Remaining: Phase D ≥3-trial run (core+diet, or minimal+impact-tools
+variant) before any default flip; silent-miss 0.20 persists under full.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
