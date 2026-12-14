@@ -365,10 +365,67 @@ describe("NextjsScanner scan", () => {
       ).map((row) => row.name);
       expect(tables).toContain("routes");
       expect(tables).toContain("route_links");
+      expect(tables).toContain("endpoint_contracts");
       expect(readRoutes(db)).toHaveLength(0);
       db.close();
     } finally {
       fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it("emits one endpoint provider per exported HTTP verb of route.ts files", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-next-verbs-"));
+    try {
+      fs.mkdirSync(path.join(root, "app", "users", "[id]"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({ dependencies: { next: "^15.0.0" } }),
+      );
+      fs.writeFileSync(
+        path.join(root, "app", "users", "[id]", "route.ts"),
+        [
+          'export const dynamic = "force-dynamic";',
+          "export async function GET() { return Response.json({}); }",
+          "export const POST = async () => Response.json({});",
+          "async function remove() { return Response.json({}); }",
+          "export { remove as DELETE };",
+          "",
+        ].join("\n"),
+      );
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      new NextjsScanner().scan(context(db, root));
+
+      const rows = db
+        .prepare("SELECT * FROM endpoint_contracts ORDER BY method")
+        .all() as Array<Record<string, unknown>>;
+      expect(rows.map((r) => r.method)).toEqual(["DELETE", "GET", "POST"]);
+      expect(rows.map((r) => r.contract_id)).toEqual([
+        "http::DELETE::/users/{p1}",
+        "http::GET::/users/{p1}",
+        "http::POST::/users/{p1}",
+      ]);
+      for (const row of rows) {
+        expect(row).toMatchObject({
+          kind: "http",
+          role: "provider",
+          framework: "nextjs",
+          source: "file-based",
+          path_pattern: "/users/{p1}",
+          confidence: 0.95,
+        });
+        expect(JSON.parse(row.data_json as string)).toMatchObject({
+          exportedVerb: row.method,
+          originalPath: "/users/[id]",
+          pathParamNames: ["id"],
+          routeKind: "parametric",
+        });
+      }
+      db.close();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

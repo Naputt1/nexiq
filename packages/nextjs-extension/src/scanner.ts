@@ -1,20 +1,28 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Database } from "better-sqlite3";
-import type { RouteKind, RouteType } from "@nexiq/shared";
+import type { EndpointContract, RouteKind, RouteType } from "@nexiq/shared";
 import type { RouteScanner, RouteScanContext } from "@nexiq/extension-sdk";
 import {
+  buildHttpContractId,
   computePriority,
   findFileRow,
+  initEndpointTables,
   initRouteTables,
   listTables,
+  nodePosition,
+  parseSource,
+  refreshEndpointTables,
   refreshRouteTables,
   resolveComponentSymbol,
   resolveEnclosingEntity,
+  resolveEndpointSymbol,
   toProjectPath,
+  walkAst,
   type PersistLinkRow,
   type PersistRouteRow,
 } from "@nexiq/extension-sdk";
+import type * as t from "@babel/types";
 import {
   buildRouteData,
   buildUrlPath,
@@ -93,6 +101,55 @@ export function findAppDir(root: string): string | null {
   return null;
 }
 
+/** HTTP verbs a Next.js route handler may export. */
+const HTTP_VERBS = new Set([
+  "GET",
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+  "HEAD",
+  "OPTIONS",
+]);
+
+/**
+ * HTTP-verb export names declared by one `export ...` statement:
+ * function/class declarations, variable declarators, and specifiers
+ * (`export { handler as GET }`).
+ */
+function exportedHttpVerbs(
+  node: t.ExportNamedDeclaration,
+): Array<{ name: string; line: number; column: number }> {
+  const found: Array<{ name: string; line: number; column: number }> = [];
+  const consider = (name: string | null, at: t.Node): void => {
+    if (name !== null && HTTP_VERBS.has(name)) {
+      const pos = nodePosition(at);
+      found.push({ name, line: pos.line, column: pos.column });
+    }
+  };
+  const declaration = node.declaration;
+  if (declaration !== null && declaration !== undefined) {
+    if (
+      declaration.type === "FunctionDeclaration" ||
+      declaration.type === "ClassDeclaration"
+    ) {
+      consider(declaration.id?.name ?? null, declaration);
+    } else if (declaration.type === "VariableDeclaration") {
+      for (const declarator of declaration.declarations) {
+        if (declarator.id.type === "Identifier") {
+          consider(declarator.id.name, declarator.id);
+        }
+      }
+    }
+  }
+  for (const specifier of node.specifiers) {
+    if (specifier.exported.type === "Identifier") {
+      consider(specifier.exported.name, specifier);
+    }
+  }
+  return found;
+}
+
 /** The tables and roots a scan shares across the directory walk. */
 interface ScanScope {
   db: Database;
@@ -148,6 +205,7 @@ export class NextjsScanner implements RouteScanner {
   scan(context: RouteScanContext): void {
     const { db, projectRoot } = context;
     initRouteTables(db);
+    initEndpointTables(db);
 
     const tables = listTables(db);
     const roots =
@@ -156,6 +214,7 @@ export class NextjsScanner implements RouteScanner {
         : [projectRoot];
     const routes: PersistRouteRow[] = [];
     const links: PersistLinkRow[] = [];
+    const endpoints: EndpointContract[] = [];
 
     for (const root of roots) {
       const appDir = findAppDir(root);
@@ -168,6 +227,7 @@ export class NextjsScanner implements RouteScanner {
         { segments: [], groups: [], slots: [], parentRouteId: null },
         routes,
         links,
+        endpoints,
       );
     }
 
@@ -177,6 +237,9 @@ export class NextjsScanner implements RouteScanner {
       links,
       { routeFramework: FRAMEWORK, routeLinkIdPrefix: LINK_ID_PREFIX },
     );
+    // One provider contract per exported HTTP verb of each route.ts file,
+    // so backend consumers (fetch/axios/OpenAPI) can pair with handlers.
+    refreshEndpointTables(db, endpoints, { framework: FRAMEWORK });
   }
 
   private walkDirectory(
@@ -185,6 +248,7 @@ export class NextjsScanner implements RouteScanner {
     state: DirectoryState,
     routes: PersistRouteRow[],
     links: PersistLinkRow[],
+    endpoints: EndpointContract[],
   ): void {
     let entries: fs.Dirent[];
     try {
@@ -242,22 +306,23 @@ export class NextjsScanner implements RouteScanner {
         continue;
       }
       // Route handlers are not wrapped by layouts.
-      const row = this.buildRow(
-        scope,
-        path.join(dir, entry.fileName),
-        {
-          pathPattern,
-          routeType: entry.routeType,
-          routeKind,
-          depth,
-          segments: state.segments,
-          groups: state.groups,
-          slots: state.slots,
-          parentRouteId:
-            entry.routeType === "route" ? null : layoutRouteId,
-        },
-      );
+      const absoluteFile = path.join(dir, entry.fileName);
+      const row = this.buildRow(scope, absoluteFile, {
+        pathPattern,
+        routeType: entry.routeType,
+        routeKind,
+        depth,
+        segments: state.segments,
+        groups: state.groups,
+        slots: state.slots,
+        parentRouteId: entry.routeType === "route" ? null : layoutRouteId,
+      });
       routes.push(row);
+      if (entry.routeType === "route") {
+        endpoints.push(
+          ...this.buildVerbEndpoints(scope, absoluteFile, pathPattern),
+        );
+      }
     }
 
     for (const entry of entries) {
@@ -283,8 +348,73 @@ export class NextjsScanner implements RouteScanner {
         },
         routes,
         links,
+        endpoints,
       );
     }
+  }
+
+  /**
+   * One HTTP provider contract per HTTP verb a `route.ts` file exports
+   * (`export async function GET()`, `export const POST = ...`,
+   * `export { handler as DELETE }`). The folder path is the wire path;
+   * the verb export name is resolved to a symbol best-effort.
+   */
+  private buildVerbEndpoints(
+    scope: ScanScope,
+    absoluteFile: string,
+    pathPattern: string,
+  ): EndpointContract[] {
+    let source: string;
+    try {
+      source = fs.readFileSync(absoluteFile, "utf8");
+    } catch {
+      return [];
+    }
+    const ast = parseSource(source);
+    if (ast === null) {
+      return [];
+    }
+    const primaryPath = toProjectPath(scope.projectRoot, absoluteFile);
+    const candidates = [
+      ...new Set([
+        primaryPath,
+        ...scope.roots.map((root) => toProjectPath(root, absoluteFile)),
+      ]),
+    ];
+    const fileRow = findFileRow(scope.db, scope.tables, candidates);
+    const filePath = fileRow?.path ?? primaryPath;
+    const fileId = fileRow?.id ?? null;
+
+    const contracts: EndpointContract[] = [];
+    walkAst(ast, [], (node) => {
+      if (node.type !== "ExportNamedDeclaration") {
+        return;
+      }
+      for (const verb of exportedHttpVerbs(node)) {
+        const symbolId = resolveEndpointSymbol(
+          scope.db,
+          scope.tables,
+          fileId,
+          verb.name,
+        );
+        contracts.push({
+          id: buildHttpContractId(verb.name, pathPattern),
+          kind: "http",
+          role: "provider",
+          framework: FRAMEWORK,
+          source: "file-based",
+          confidence: 0.95,
+          method: verb.name,
+          path: pathPattern,
+          symbolId,
+          filePath,
+          line: verb.line,
+          column: verb.column,
+          data: { exportedVerb: verb.name },
+        });
+      }
+    });
+    return contracts;
   }
 
   /**

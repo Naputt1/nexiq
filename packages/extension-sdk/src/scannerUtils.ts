@@ -576,7 +576,7 @@ export function parseSource(code: string): t.File | null {
   try {
     return parser.parse(code, {
       sourceType: "module",
-      plugins: ["typescript", "jsx"],
+      plugins: ["typescript", "jsx", "decorators"],
       errorRecovery: true,
     });
   } catch {
@@ -942,4 +942,161 @@ export function nodePosition(node: t.Node): NodePosition {
     line: node.loc?.start.line ?? 0,
     column: node.loc?.start.column ?? 0,
   };
+}
+
+const MANIFEST_DEP_FIELDS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+] as const;
+
+function readManifest(dir: string): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      fs.readFileSync(path.join(dir, "package.json"), "utf8"),
+    );
+    if (parsed !== null && typeof parsed === "object") {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/** Workspace member directories named by a root manifest or pnpm-workspace.yaml. */
+function workspaceEntries(
+  root: string,
+  rootManifest: Record<string, unknown> | null,
+): string[] {
+  const entries: string[] = [];
+  const workspaces = rootManifest?.workspaces;
+  if (Array.isArray(workspaces)) {
+    for (const entry of workspaces) {
+      if (typeof entry === "string") {
+        entries.push(entry);
+      }
+    }
+  } else if (
+    workspaces !== null &&
+    typeof workspaces === "object" &&
+    Array.isArray((workspaces as Record<string, unknown>).packages)
+  ) {
+    for (const entry of (workspaces as Record<string, unknown>).packages as unknown[]) {
+      if (typeof entry === "string") {
+        entries.push(entry);
+      }
+    }
+  }
+  try {
+    const yaml = fs.readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8");
+    let inPackages = false;
+    for (const line of yaml.split("\n")) {
+      if (/^packages\s*:/.test(line)) {
+        inPackages = true;
+        continue;
+      }
+      if (inPackages) {
+        const match = /^\s*-\s*['"]?([^'"\s]+)['"]?\s*$/.exec(line);
+        if (match?.[1] !== undefined && !match[1].startsWith("!")) {
+          entries.push(match[1]);
+        } else if (/^\S/.test(line)) {
+          inPackages = false;
+        }
+      }
+    }
+  } catch {
+    // No pnpm-workspace.yaml; npm workspaces alone may still apply.
+  }
+  return entries;
+}
+
+function expandWorkspaceEntry(root: string, entry: string): string[] {
+  const dirs: string[] = [];
+  const visit = (dir: string, depth: number): void => {
+    if (fs.existsSync(path.join(dir, "package.json"))) {
+      dirs.push(dir);
+    }
+    if (depth <= 0) {
+      return;
+    }
+    let children: fs.Dirent[];
+    try {
+      children = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const child of children) {
+      if (
+        child.isDirectory() &&
+        child.name !== "node_modules" &&
+        !child.name.startsWith(".")
+      ) {
+        visit(path.join(dir, child.name), depth - 1);
+      }
+    }
+  };
+  if (entry.endsWith("/**")) {
+    visit(path.join(root, entry.slice(0, -3)), 2);
+  } else if (entry.endsWith("/*")) {
+    visit(path.join(root, entry.slice(0, -2)), 0);
+    // Depth 0 records only the base dir itself; expand one level explicitly.
+    const base = path.join(root, entry.slice(0, -2));
+    try {
+      for (const child of fs.readdirSync(base, { withFileTypes: true })) {
+        if (child.isDirectory() && child.name !== "node_modules") {
+          const dir = path.join(base, child.name);
+          if (fs.existsSync(path.join(dir, "package.json"))) {
+            dirs.push(dir);
+          }
+        }
+      }
+    } catch {
+      // Base directory missing; nothing to expand.
+    }
+  } else {
+    dirs.push(path.join(root, entry));
+  }
+  return dirs;
+}
+
+/**
+ * Whether any dependency named in `names` appears in the root manifest
+ * or in a workspace member manifest (npm `workspaces` or
+ * `pnpm-workspace.yaml`). Returns null when there is no manifest
+ * evidence at all (no readable manifest, or no dependency sections),
+ * so callers can fall back to assuming support.
+ */
+export function hasManifestDependency(
+  root: string,
+  names: readonly string[],
+): boolean | null {
+  const rootManifest = readManifest(root);
+  const manifests: Array<Record<string, unknown>> = [];
+  if (rootManifest !== null) {
+    manifests.push(rootManifest);
+  }
+  for (const entry of workspaceEntries(root, rootManifest)) {
+    for (const dir of expandWorkspaceEntry(root, entry)) {
+      const manifest = readManifest(dir);
+      if (manifest !== null) {
+        manifests.push(manifest);
+      }
+    }
+  }
+  let sawDepsSection = false;
+  for (const manifest of manifests) {
+    for (const field of MANIFEST_DEP_FIELDS) {
+      const section = manifest[field];
+      if (section !== null && typeof section === "object") {
+        sawDepsSection = true;
+        const depNames = Object.keys(section as Record<string, unknown>);
+        if (depNames.some((name) => names.includes(name))) {
+          return true;
+        }
+      }
+    }
+  }
+  return sawDepsSection ? false : null;
 }
