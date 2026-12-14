@@ -994,3 +994,26 @@ Advantage +0.15 (nexiq 0.718 vs grep 0.570); savings vs grep api
 
 Status: hints shipped in skill + steering; defaults unchanged.
 Token deficit vs grep persists (−22.1% api) and remains structural.
+
+## Phase 21 — commit-early guidance: no measurable effect (2026-12-14)
+
+Added "commit early" guidance to both steered budget paragraphs and
+skill rule 3 (`c84180d`): secure a candidate answer in the first few
+calls, then refine — exhausting iterations mid-search returns
+nothing. Rationale: nexiq C2 emptied once per run in phases 19/20.
+
+Rerun (evergreen, core, Muse, 3 trials, artifact
+`correctness_2026-12-14T17-04-33.443Z.json`): VERDICT CONTINUE
+(third consecutive evergreen pass; advantages +0.01/+0.15/+0.13).
+Nexiq F1 flat vs phase 20 (0.722 vs 0.718); C1 precision win durable
+(pred 13–14, F1 0.60–0.67 all trials). **No measurable commit-early
+effect**: nexiq empty runs 2 → 1 of 30, and C2 still empties exactly
+once per run (trial 3 this time, 12 turns) — the give-up moved
+trials, it did not disappear. Tokens: api −26.6%, local +4.4%, calls
++17.1%; nexiq absolute API +11% this draw (C2 +20%) — at n=30 the
+ratios remain control-dominated; structural deficit unchanged.
+Guidance kept (harmless, principled), no win claimed.
+
+Tuned-suite scoping filed en route: #277 (hierarchy renderedBy
+includes test files — large-A1) and #276 (mid-B2 trace chain
+diverges Profile vs MainView — needs analyser investigation).
