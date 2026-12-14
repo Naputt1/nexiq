@@ -1,0 +1,167 @@
+{
+  "timestamp": "2026-12-14T20:21:02.482Z",
+  "testModel": "muse-ember-1.1-free",
+  "toolProfile": "full",
+  "trials": 3,
+  "records": [
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "nexiq",
+      "trial": 1,
+      "verified": true,
+      "localTokens": 55338,
+      "apiPromptTokens": 1063457,
+      "apiCompletionTokens": 8303,
+      "apiTotalTokens": 1071760,
+      "toolCalls": 24,
+      "turns": 23,
+      "schemaTokensPerTurn": 4504,
+      "toolResultTokens": 50592,
+      "finishReason": "done",
+      "wallMs": 152125,
+      "finalText": "**Cause:** The clipped table edge fades in `packages/ui/src/index.css` (`[data-streamdown=\"table-wrapper\"][data-chat-table]` `::before`/`::after` on `.overlay-scrollbar-wrapper`) were positioned `1px` inside the frame:\n\n- shared rule: `inset-block: 1px`\n- start fade: `inset-inline-start: 1px`\n- end fade: `inset-inline-end: 1px`\n\nAbsolutely-positioned descendants are inset from the containing block's *padding box*, so that 1px offset left a strip between the 1px frame border and the opaque end of the gradient. The first (clipped) content pixel stayed uncovered and the gradient read as a detached strip floating inside the panel — most visible on the end fade when a wide table first opens (`data-table-overflow-end`).\n\n**Fix:** Set all three insets to `0` so the fades sit flush with the frame edge (logical `inset-inline-*` keeps this correct in RTL too):\n\n```css\ninset-block: 0;\n…\n::before { inset-inline-start: 0; … }\n::after  { inset-inline-end: 0; … }\n```\n\n**Verified:** `node --test scripts/perf/markdown-table.browser.test.mjs` passes (1/1) — this browser regression checks computed fade insets are `0px` in both the collapsed (end fade) and scrolled (start fade) states.",
+      "changedFiles": [
+        "packages/ui/src/index.css"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "Found 4 warnings while optimizing generated CSS:\n\nIssue #1:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote),\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote-focus) {\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\nIssue #2:\n\u001b[2m│ }\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote),\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote-focus) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\nIssue #3:\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   @supports (color: color-mix(in lab, red, red)) {\u001b[22m\n\nIssue #4:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search-current) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   color: var(--primary-foreground);\u001b[22m\n\n✔ chat Markdown tables expand into spare transcript width and show hidden-edge fades (6083.731334ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 9143.942541\n"
+    },
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "nexiq",
+      "trial": 2,
+      "verified": true,
+      "localTokens": 97989,
+      "apiPromptTokens": 2067413,
+      "apiCompletionTokens": 11960,
+      "apiTotalTokens": 2079373,
+      "toolCalls": 38,
+      "turns": 30,
+      "schemaTokensPerTurn": 4504,
+      "toolResultTokens": 92069,
+      "finishReason": "max-iterations",
+      "wallMs": 215258,
+      "finalText": "",
+      "changedFiles": [
+        "packages/ui/src/index.css",
+        "scripts/perf/markdown-table.browser.test.mjs"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "Found 4 warnings while optimizing generated CSS:\n\nIssue #1:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote),\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote-focus) {\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\nIssue #2:\n\u001b[2m│ }\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote),\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote-focus) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\nIssue #3:\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   @supports (color: color-mix(in lab, red, red)) {\u001b[22m\n\nIssue #4:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search-current) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   color: var(--primary-foreground);\u001b[22m\n\n✔ chat Markdown tables expand into spare transcript width and show hidden-edge fades (6072.807583ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 9123.325833\n"
+    },
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "nexiq",
+      "trial": 3,
+      "verified": true,
+      "localTokens": 76875,
+      "apiPromptTokens": 1577948,
+      "apiCompletionTokens": 16262,
+      "apiTotalTokens": 1594210,
+      "toolCalls": 37,
+      "turns": 29,
+      "schemaTokensPerTurn": 4504,
+      "toolResultTokens": 70643,
+      "finishReason": "done",
+      "wallMs": 267193,
+      "finalText": "Fixed. The table's edge fade was inset by the frame's border width a second time, leaving it floating inside the panel.\n\n**Root cause** (`packages/ui/src/index.css`): the horizontal-scroll fade for wide chat tables is painted by `::before`/`::after` on `.overlay-scrollbar-wrapper`, which also carries the panel's `1px` frame border. Absolutely positioned pseudo-elements are already offset by that border from the border box, but the fade rules additionally set `inset-inline-start/end: 1px` and `inset-block: 1px`. So the gradient started 1px inside the clip edge on every side — the border plus a strip of unfaded table content showed past it, making the shadow read as a detached strip floating inside the frame. (The codebase's other edge fades — `.scroll-fade-band`, `.chat-scroll-fade` — sit flush at `0` for exactly this reason.)\n\n**Change**: set `inset-inline-start`, `inset-inline-end`, and `inset-block` to `0` on the table fade pseudo-elements, with a comment explaining why, so the gradient hugs the padding box right against the border. The wrapper's `overflow: hidden` + `border-radius` still clip the corners.\n\n**Verified**: ran the existing browser regression `scripts/perf/markdown-table.browser.test.mjs` under headless Chrome — pass (1/1), covering collapsed/expanded/scrolled and RTL fade visibility.",
+      "changedFiles": [
+        "packages/ui/src/index.css"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "Found 4 warnings while optimizing generated CSS:\n\nIssue #1:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote),\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote-focus) {\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\nIssue #2:\n\u001b[2m│ }\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote),\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote-focus) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\nIssue #3:\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   @supports (color: color-mix(in lab, red, red)) {\u001b[22m\n\nIssue #4:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search-current) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   color: var(--primary-foreground);\u001b[22m\n\n✔ chat Markdown tables expand into spare transcript width and show hidden-edge fades (6063.39775ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 9121.774791\n"
+    },
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "grep",
+      "trial": 1,
+      "verified": false,
+      "localTokens": 100471,
+      "apiPromptTokens": 1825974,
+      "apiCompletionTokens": 29174,
+      "apiTotalTokens": 1855148,
+      "toolCalls": 32,
+      "turns": 30,
+      "schemaTokensPerTurn": 592,
+      "toolResultTokens": 91847,
+      "finishReason": "max-iterations",
+      "wallMs": 404033,
+      "finalText": "",
+      "changedFiles": [],
+      "verifyExitCode": 1,
+      "verifyOutputTail": "Found 4 warnings while optimizing generated CSS:\n\nIssue #1:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote),\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote-focus) {\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\nIssue #2:\n\u001b[2m│ }\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote),\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote-focus) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\nIssue #3:\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   @supports (color: color-mix(in lab, red, red)) {\u001b[22m\n\nIssue #4:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search-current) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   color: var(--primary-foreground);\u001b[22m\n\n✖ chat Markdown tables expand into spare transcript width and show hidden-edge fades (5090.396667ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 8164.6495\n\n✖ failing tests:\n\ntest at scripts/perf/markdown-table.browser.test.mjs:16:1\n✖ chat Markdown tables expand into spare transcript width and show hidden-edge fades (5090.396667ms)\n  AssertionError [ERR_ASSERTION]: the fade starts at the frame edge, so the first content pixel is never uncovered\n  \n  '1px' !== '0px'\n  \n      at TestContext.<anonymous> (file:///private/var/folders/1k/403936s17bscbczvrbq46n900000gn/T/nexiq-task-chat-table-edge-fade-cty4cD/scripts/perf/markdown-table.browser.test.mjs:169:12)\n      at async Test.run (node:internal/test_runner/test:1125:7)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {\n    generatedMessage: false,\n    code: 'ERR_ASSERTION',\n    actual: '1px',\n    expected: '0px',\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n"
+    },
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "grep",
+      "trial": 2,
+      "verified": true,
+      "localTokens": 144163,
+      "apiPromptTokens": 2410037,
+      "apiCompletionTokens": 16408,
+      "apiTotalTokens": 2426445,
+      "toolCalls": 32,
+      "turns": 30,
+      "schemaTokensPerTurn": 592,
+      "toolResultTokens": 137617,
+      "finishReason": "max-iterations",
+      "wallMs": 300228,
+      "finalText": "",
+      "changedFiles": [
+        "packages/ui/src/index.css"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "Found 4 warnings while optimizing generated CSS:\n\nIssue #1:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote),\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote-focus) {\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\nIssue #2:\n\u001b[2m│ }\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote),\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote-focus) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\nIssue #3:\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   @supports (color: color-mix(in lab, red, red)) {\u001b[22m\n\nIssue #4:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search-current) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   color: var(--primary-foreground);\u001b[22m\n\n✔ chat Markdown tables expand into spare transcript width and show hidden-edge fades (6029.057833ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 9090.728709\n"
+    },
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "grep",
+      "trial": 3,
+      "verified": false,
+      "localTokens": 107118,
+      "apiPromptTokens": 1587296,
+      "apiCompletionTokens": 14096,
+      "apiTotalTokens": 1601392,
+      "toolCalls": 31,
+      "turns": 30,
+      "schemaTokensPerTurn": 592,
+      "toolResultTokens": 100853,
+      "finishReason": "max-iterations",
+      "wallMs": 191308,
+      "finalText": "",
+      "changedFiles": [],
+      "verifyExitCode": 1,
+      "verifyOutputTail": "Found 4 warnings while optimizing generated CSS:\n\nIssue #1:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote),\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote-focus) {\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\nIssue #2:\n\u001b[2m│ }\u001b[22m\n\u001b[2m│ ::highlight(oc-chat-quote),\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-quote-focus) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\nIssue #3:\n\u001b[2m│   background-color: var(--oc-text-selection);\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   @supports (color: color-mix(in lab, red, red)) {\u001b[22m\n\nIssue #4:\n\u001b[2m│   }\u001b[22m\n\u001b[2m│ }\u001b[22m\n\u001b[2m│\u001b[22m ::highlight(oc-chat-search-current) {\n\u001b[2m┆\u001b[22m             \u001b[33m\u001b[2m^--\u001b[22m 'highlight' is not recognized as a valid pseudo-element. Did you mean ':highlight' (pseudo-class) or is this a typo?\u001b[39m\n\u001b[2m┆\u001b[22m\n\u001b[2m│   background-color: var(--primary);\u001b[22m\n\u001b[2m│   color: var(--primary-foreground);\u001b[22m\n\n✖ chat Markdown tables expand into spare transcript width and show hidden-edge fades (5127.621084ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 8197.240917\n\n✖ failing tests:\n\ntest at scripts/perf/markdown-table.browser.test.mjs:16:1\n✖ chat Markdown tables expand into spare transcript width and show hidden-edge fades (5127.621084ms)\n  AssertionError [ERR_ASSERTION]: the fade starts at the frame edge, so the first content pixel is never uncovered\n  \n  '1px' !== '0px'\n  \n      at TestContext.<anonymous> (file:///private/var/folders/1k/403936s17bscbczvrbq46n900000gn/T/nexiq-task-chat-table-edge-fade-cty4cD/scripts/perf/markdown-table.browser.test.mjs:169:12)\n      at async Test.run (node:internal/test_runner/test:1125:7)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {\n    generatedMessage: false,\n    code: 'ERR_ASSERTION',\n    actual: '1px',\n    expected: '0px',\n    operator: 'strictEqual',\n    diff: 'simple'\n  }\n"
+    }
+  ],
+  "aggregates": [
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "nexiq",
+      "trials": 3,
+      "verified": 3,
+      "meanApiTotalTokens": 1581781,
+      "meanLocalTokens": 76734,
+      "meanToolCalls": 33,
+      "meanTurns": 27
+    },
+    {
+      "taskId": "chat-table-edge-fade",
+      "arm": "grep",
+      "trials": 3,
+      "verified": 1,
+      "meanApiTotalTokens": 1960995,
+      "meanLocalTokens": 117251,
+      "meanToolCalls": 32,
+      "meanTurns": 30
+    }
+  ],
+  "savings": [
+    {
+      "taskId": "chat-table-edge-fade",
+      "apiPct": 19.3,
+      "localPct": 34.6,
+      "callsPct": -3.1
+    }
+  ]
+}

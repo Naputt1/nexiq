@@ -20,6 +20,7 @@
     "correctness": "tsx src/correctness/run.ts",
     "correctness:selftest": "tsx src/correctness/run.ts --selftest",
     "correctness:diff": "tsx src/correctness/diff.ts",
+    "tasks": "tsx src/tasks/run.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "lint": "eslint ."
