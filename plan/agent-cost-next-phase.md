@@ -9,8 +9,12 @@ rule was absent from agent context; mirrored into steering prompts
 grep control unchanged. Still STOP. Phase B done (VERDICT phase 14):
 opt-in `NEXIQ_TOOL_PROFILE=core` cuts the schema tax 4,504 → 3,375
 tok/turn and the API deficit −64% → −48% (about half control drift);
-still ~13× grep's per-turn schema. Remaining: result-size diet,
-Phase D ≥3-trial run; silent-miss 0.20 persists.
+still ~13× grep's per-turn schema. Result-size diet done (VERDICT phase 15, 2026-12-14): handler-side caps
+(get_symbol_info lists ≤50 with totals, get_relations ≤100/direction,
+get_field_accesses ≤50; truncation ⇒ partial). Nexiq result tokens
+−11.5% at no F1 cost, but absolute API flat (169,808 → 168,121) — the
+deficit is schema tax + history re-sends, not result size. Remaining:
+Phase D ≥3-trial diet+core run; silent-miss 0.20 persists.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
