@@ -1065,6 +1065,53 @@ describe("BackendServer", () => {
       }
     });
 
+    it("tools_search supports select:, +required, browse, and reports totals", async () => {
+      process.env.NEXIQ_TOOL_PROFILE = "minimal";
+      try {
+        const call = async (args: Record<string, unknown>) =>
+          (await server.handleCallTool({
+            name: "tools_search",
+            args,
+          })) as unknown as { structuredContent: Record<string, unknown> };
+
+        // select: returns full schemas in ask order.
+        const sel = (await call({
+          query: "select:get_relations,get_change_impact",
+        })).structuredContent as {
+          tools: Array<{
+            name: string;
+            inputSchema?: { properties?: Record<string, unknown> };
+          }>;
+          totalDeferred: number;
+          truncated: boolean;
+        };
+        expect(sel.tools.map((tool) => tool.name)).toEqual([
+          "get_relations",
+          "get_change_impact",
+        ]);
+        expect(sel.tools[0]!.inputSchema?.properties).toBeDefined();
+        expect(sel.totalDeferred).toBeGreaterThanOrEqual(2);
+        expect(sel.truncated).toBe(false);
+
+        // +required pins a tool even with a non-matching keyword.
+        const req = (await call({ query: "+write_file zzznomatch" }))
+          .structuredContent as { tools: Array<{ name: string }> };
+        expect(req.tools.map((tool) => tool.name)).toEqual(["write_file"]);
+
+        // Browse: empty query lists available names without schemas.
+        const browse = (await call({})).structuredContent as {
+          tools: unknown[];
+          available: string[];
+          hint: string;
+        };
+        expect(browse.tools).toEqual([]);
+        expect(browse.available).toContain("write_file");
+        expect(browse.hint).toContain("Deferred tools");
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
+    });
+
     it("should register get_change_impact with an exact seed schema", async () => {
       const listToolsHandler = vi
         .mocked((server as unknown as { mcpServer: Server }).mcpServer)
