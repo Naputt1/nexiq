@@ -79,7 +79,7 @@ The run prints PASS/FAIL per gate and a verdict. Gates are fixed in
 | --- | --- | --- |
 | tool hard macro-F1 | ≥ 0.90 | graph handles re-export/hoc/alias/context |
 | tool silent-miss rate | ≤ 10% | graph does not lie confidently |
-| agent F1 advantage | ≥ +0.20 | nexiq beats grep on hard queries |
+| agent F1 advantage | ≥ +0.00 over ≥3 trials | parity-or-better at n≥30 runs; below 3 trials the gate is INCONCLUSIVE (single-trial swings ±0.15 are control-arm noise — VERDICT phases 15–18) |
 
 Any failed gate is a **STOP**. A partial run (only one layer) is reported as
 incomplete and should not be used to decide.

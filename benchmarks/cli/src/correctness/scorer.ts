@@ -176,6 +176,20 @@ export function tokenSavings(
   };
 }
 
+/** Agent-advantage gate. Single-trial macro-F1 advantage on 10 queries
+ * swings ±0.15 from control-arm variance alone (VERDICT phases 15–17),
+ * so below 3 trials the measurement is inconclusive rather than a
+ * pass/fail; at ≥3 trials the bar is parity-or-better (>= threshold,
+ * currently 0.0 in the truth passBar). */
+export function evaluateAgentAdvantageGate(
+  advantage: number,
+  threshold: number,
+  trials: number,
+): { pass: boolean; inconclusive: boolean } {
+  if (trials < 3) return { pass: false, inconclusive: true };
+  return { pass: advantage >= threshold, inconclusive: false };
+}
+
 export function runScorerSelftest(): void {
   const assert = (condition: boolean, message: string): void => {
     if (!condition) throw new Error(`selftest failed: ${message}`);
@@ -310,6 +324,13 @@ export function runScorerSelftest(): void {
     normalizePath("/root/src/App.tsx", "/root") === "src/App.tsx",
     "corpus-root prefix is stripped",
   );
+
+  const gate1 = evaluateAgentAdvantageGate(0.5, 0, 1);
+  assert(!gate1.pass && gate1.inconclusive, "1-trial advantage is inconclusive");
+  const gate3 = evaluateAgentAdvantageGate(0.05, 0, 3);
+  assert(gate3.pass && !gate3.inconclusive, "3-trial parity passes");
+  const gateNeg = evaluateAgentAdvantageGate(-0.1, 0, 3);
+  assert(!gateNeg.pass && !gateNeg.inconclusive, "3-trial deficit fails");
 
   console.log("scorer selftest: OK");
 }

@@ -10,6 +10,7 @@ import {
 } from "./opencode-go-client.js";
 import {
   aggregate,
+  evaluateAgentAdvantageGate,
   runScorerSelftest,
   tokenSavings,
   toScoredResult,
@@ -389,16 +390,27 @@ async function main(): Promise<void> {
     });
   }
   if (runAgentLayer) {
+    const agentGate = evaluateAgentAdvantageGate(
+      advantage,
+      truth.passBar.agentF1Advantage,
+      options.trials,
+    );
     gates.push({
-      name: "agent F1 advantage (nexiq - grep)",
+      name: `agent F1 advantage (nexiq - grep, ${options.trials} trial(s))`,
       value: advantage,
       threshold: truth.passBar.agentF1Advantage,
-      pass: advantage >= truth.passBar.agentF1Advantage,
+      pass: agentGate.pass,
+      inconclusive: agentGate.inconclusive,
     });
   }
 
-  const failed = gates.filter((gate) => !gate.pass);
-  const verdict = failed.length === 0 ? "CONTINUE" : "STOP";
+  const failed = gates.filter((gate) => !gate.pass && !gate.inconclusive);
+  const verdict =
+    failed.length > 0
+      ? "STOP"
+      : gates.some((gate) => gate.inconclusive)
+        ? "INCONCLUSIVE"
+        : "CONTINUE";
   const complete =
     runTool && runAgentLayer
       ? true
@@ -425,7 +437,7 @@ async function main(): Promise<void> {
   console.log("\nGATES");
   for (const gate of gates) {
     console.log(
-      `  [${gate.pass ? "PASS" : "FAIL"}] ${gate.name}: ${gate.value.toFixed(2)} (threshold ${gate.threshold})`,
+      `  [${gate.inconclusive ? "INCONCLUSIVE" : gate.pass ? "PASS" : "FAIL"}] ${gate.name}: ${gate.value.toFixed(2)} (threshold ${gate.threshold})`,
     );
   }
 

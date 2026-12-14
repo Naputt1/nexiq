@@ -123,12 +123,14 @@ describe("buildSystemPrompt", () => {
     expect(graph).toContain("~6 calls");
     expect(graph).toContain("queries[]");
     expect(graph).toContain("get_task_context");
+    expect(graph).toContain("do not chain into get_task_context/get_relations");
 
     const grep = buildSystemPrompt({ ...base, steer: false, grepSteer: true });
     expect(grep).toContain("BUDGET YOUR CALLS");
     expect(grep).toContain("~6 calls");
     expect(grep).not.toContain("get_task_context");
     expect(grep).not.toContain("queries[]");
+    expect(grep).not.toContain("get_change_impact");
   });
 
   it("tells the agent not to guess barrel paths", () => {
