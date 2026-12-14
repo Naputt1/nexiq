@@ -812,3 +812,32 @@ grep's ~259 tok/turn, carried by the fat core schemas
 
 Next: result-size diet (largest default payloads), then Phase D
 ≥3-trial confirmation before judging any further preset trimming.
+
+## Phase 15 — result-size diet (handler-side caps)
+
+Caps applied in `packages/server/src/server.ts` handlers only (the PM
+stays complete for internal consumers): `get_symbol_info` per-definition
+`usages`, `references`, `externalUsages` ≤ 50 (true totals in
+`usagesTotal`/`referencesTotal`/`externalUsagesTotal`),
+`get_relations` edges ≤ 100/direction (`truncated` flag, totals kept),
+`get_field_accesses` ≤ 50 (`resultsTotal`). Truncation downgrades
+verified → partial with a reason via the completeness contract.
+423 server tests (3 new). Evergreen, Muse, steer=nexiq, full
+profile. Artifact: `correctness_2026-12-14T09-11-35.421Z.json`.
+
+| config | nexiq F1 | grep F1 | API vs grep | nexiq result tok/run | calls (n/g) |
+|---|---|---|---|---|---|
+| p13 steer=nexiq, full | 0.69 | 0.61 | −64.0% | 21,767 | 103 / 110 |
+| p15 +diet, full | 0.68 | 0.54 | −41.5% | 19,255 | 97 / 114 |
+
+Interpretation: the diet mechanically shrinks nexiq tool-result
+payloads ~11.5% (local tokens 23,935 → 21,358) at no F1 cost
+(advantage +0.08 → +0.14, gate +0.20 still FAIL), but absolute API
+tokens are flat (169,808 → 168,121) — most of the %-improvement is
+grep-arm drift (103,548 → 118,801) again. The deficit is schema tax
+(4,504 vs 318 tok/turn full-profile) compounded by history re-sends,
+not result size. VERDICT STOP; silent-miss 0.20 persists.
+
+Next: Phase D — ≥3-trial run combining diet + core profile (stacked
+levers) to separate signal from control drift before judging a
+core-default flip.
