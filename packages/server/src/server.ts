@@ -420,7 +420,7 @@ export function listedToolNames(profile: ToolProfile): ReadonlySet<string> {
 export const TOOLS_SEARCH_TOOL: ToolDefinition = {
   name: "tools_search",
   description:
-    "Search the tools not listed by default (core/minimal profiles) and return their full schemas. Pass names[] for exact tools or query for a keyword match on name/description. Returned tools can be called by name as usual.",
+    "Search tools not listed by default (core/minimal profiles); returns full schemas for matches, callable by name. Empty query lists available deferred names. query grammar: `select:a,b` exact tools, `+name` always include, else keyword on name/description. names[] also exact-selects.",
   inputSchema: {
     type: "object",
     properties: {
@@ -437,7 +437,13 @@ export const TOOLS_SEARCH_TOOL: ToolDefinition = {
   },
   outputSchema: {
     type: "object",
-    properties: { tools: { type: "array" }, hint: { type: "string" } },
+    properties: {
+      tools: { type: "array" },
+      totalDeferred: { type: "number" },
+      truncated: { type: "boolean" },
+      available: { type: "array", items: { type: "string" } },
+      hint: { type: "string" },
+    },
   },
 };
 
@@ -460,33 +466,81 @@ export function applyToolProfile(
   return [...kept, TOOLS_SEARCH_TOOL];
 }
 
+export interface DeferredToolSearchResult {
+  tools: ToolDefinition[];
+  totalDeferred: number;
+  truncated: boolean;
+  /** Every deferred tool name — browse mode (empty query) returns these
+   * without schemas so the agent can pick what to expand. */
+  available: string[];
+}
+
 export function searchDeferredTools(
   tools: ToolDefinition[],
   query: string | undefined,
   names: string[] | undefined,
   profile: ToolProfile = "core",
-): ToolDefinition[] {
+): DeferredToolSearchResult {
   // Under `full` nothing is deferred; under reduced profiles the deferred
   // set is everything the active profile does not list.
-  const listed =
-    profile === "full" ? null : listedToolNames(profile);
+  const listed = profile === "full" ? null : listedToolNames(profile);
   const deferred =
-    listed === null
-      ? []
-      : tools.filter((tool) => !listed.has(tool.name));
-  const wanted = new Set(
-    (names ?? []).map((name) => name.trim()).filter((name) => name.length > 0),
-  );
-  const keyword = query?.trim().toLowerCase();
-  return deferred
-    .filter(
-      (tool) =>
-        wanted.has(tool.name) ||
-        (keyword !== undefined &&
-          keyword.length > 0 &&
-          `${tool.name} ${tool.description}`.toLowerCase().includes(keyword)),
-    )
-    .slice(0, 20);
+    listed === null ? [] : tools.filter((tool) => !listed.has(tool.name));
+  const available = deferred.map((tool) => tool.name);
+
+  // Query grammar: `select:a,b` exact-selects; `+name` tokens are always
+  // included; any remaining text is a keyword matched against
+  // name+description (name hits outrank description hits). names[] is
+  // exact-select too. Required/exact matches come first, in ask order.
+  const exact: string[] = [];
+  const required: string[] = [];
+  const keywordTokens: string[] = [];
+  const raw = query?.trim() ?? "";
+  const isSelect = /^select:/i.test(raw);
+  const body = isSelect ? raw.slice("select:".length) : raw;
+  for (const token of body.split(/[\s,]+/).filter((t) => t.length > 0)) {
+    if (token.startsWith("+")) required.push(token.slice(1));
+    else if (isSelect) exact.push(token);
+    else keywordTokens.push(token);
+  }
+  for (const name of names ?? []) {
+    const trimmed = name.trim();
+    if (trimmed.length > 0) exact.push(trimmed);
+  }
+  const keyword = keywordTokens.join(" ").toLowerCase();
+
+  const ranked: ToolDefinition[] = [];
+  const seen = new Set<string>();
+  const push = (tool: ToolDefinition): void => {
+    if (!seen.has(tool.name)) {
+      seen.add(tool.name);
+      ranked.push(tool);
+    }
+  };
+  for (const name of [...required, ...exact]) {
+    const tool = deferred.find((t) => t.name === name);
+    if (tool) push(tool);
+  }
+  if (keyword.length > 0) {
+    const scored = deferred
+      .filter((tool) => !seen.has(tool.name))
+      .map((tool) => ({
+        tool,
+        score:
+          (tool.name.toLowerCase().includes(keyword) ? 2 : 0) +
+          (tool.description.toLowerCase().includes(keyword) ? 1 : 0),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score);
+    for (const { tool } of scored) push(tool);
+  }
+  const capped = ranked.slice(0, 20);
+  return {
+    tools: capped,
+    totalDeferred: deferred.length,
+    truncated: ranked.length > capped.length,
+    available,
+  };
 }
 
 /** Result-size diet caps, applied at the handler layer only. The PM stays
@@ -2169,17 +2223,24 @@ export class BackendServer {
 
       case "tools_search": {
         const { query, names } = knownCall.args;
-        const tools = searchDeferredTools(
+        const result = searchDeferredTools(
           this.buildAllTools?.() ?? [],
           query,
           names,
           this.toolProfile(),
         );
+        const browsing =
+          result.tools.length === 0 && result.available.length > 0;
         return this.toStructuredResult({
-          tools,
-          ...(tools.length === 0
+          tools: result.tools,
+          totalDeferred: result.totalDeferred,
+          truncated: result.truncated,
+          ...(browsing ? { available: result.available } : {}),
+          ...(result.tools.length === 0
             ? {
-                hint: "No deferred tool matched; try names[] with an exact tool name or a broader query.",
+                hint: browsing
+                  ? `Deferred tools: ${result.available.join(", ")}. Re-call with names[], select:a,b, or a keyword query for full schemas.`
+                  : "No deferred tool matched; try names[] with an exact tool name or a broader query.",
               }
             : {}),
         });
