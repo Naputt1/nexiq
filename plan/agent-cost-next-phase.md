@@ -32,6 +32,13 @@ negative (api −69.6% on control drift, nexiq absolute flat vs p17).
 Remaining: tuned-suite tool hard-F1 0.85 (separate fidelity
 workstream); nexiq agent silent-miss watch (16.7% p19 vs 6.7% p17);
 token deficit structural — no default flip. Phase 20 (VERDICT, 2026-12-14): impact exclude hints + never-empty rule — nexiq C1 pred 23–27→13–14, F1 ~0.31→0.62 (all trials); advantage +0.15 (about half grep drift), api −22.1%, local +1.1%. C2 trial2 still empty despite the rule. Phase 21 (VERDICT, 2026-12-14): commit-early guidance — no measurable effect (empties 2→1/30, C2 still empties once per run); third consecutive evergreen CONTINUE. Tuned scoping: #277 renderedBy test files, #276 mid-B2 trace divergence.
+Realistic-task pilot done (2026-12-14, `benchmarks/cli/src/tasks/`): two
+harvested real-fix tasks (chat-table-edge-fade, btw-mobile-keyboard),
+symptom-only prompts, hidden-test verify. Nexiq verified 5/6 vs grep 2/6;
+tokens: fade api +19.3%/local +34.6%, btw api −4.3%/local +10.7% — verification
+rate is the nexiq win on ambiguous tasks; absolutes dominated by agent
+iteration thrash (history replay), not tool payloads. Next candidates:
+retail-dashboard tasks, agent finish-discipline.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
