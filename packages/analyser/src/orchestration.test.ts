@@ -91,6 +91,66 @@ describe("analyser orchestration", () => {
     expect(errors.some((error) => error.stage === "parse")).toBe(true);
   });
 
+  it("analyses a project whose package.json has no name/version (#272)", async () => {
+    // vercel/commerce shape: a private app with neither name nor version. Its
+    // file rows still carry a package_id, which is a FK into `packages`; the
+    // analyser used to write "." as that id with no matching row, so the whole
+    // batch aborted with "FOREIGN KEY constraint failed".
+    const projectDir = createTempDir("nexiq-unnamed-package-");
+    const sqlitePath = path.join(projectDir, "analysis.sqlite");
+
+    writeJson(path.join(projectDir, "package.json"), {
+      private: true,
+      dependencies: { next: "15.0.0" },
+      devDependencies: { typescript: "5.0.0" },
+    });
+    fs.mkdirSync(path.join(projectDir, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, "src", "App.tsx"),
+      "export default function App() {\n  return <div>ok</div>;\n}\n",
+    );
+
+    // Force the worker path as well: it stamps each file with the id of its
+    // nearest package.json and used to disagree with the serial path here.
+    const previousMinFiles = process.env["NEXIQ_MIN_FILES_FOR_WORKERS"];
+    process.env["NEXIQ_MIN_FILES_FOR_WORKERS"] = "1";
+    try {
+      await expect(
+        analyzeProject(projectDir, { sqlitePath, fileWorkerThreads: 2 }),
+      ).resolves.toBeDefined();
+    } finally {
+      if (previousMinFiles === undefined) {
+        delete process.env["NEXIQ_MIN_FILES_FOR_WORKERS"];
+      } else {
+        process.env["NEXIQ_MIN_FILES_FOR_WORKERS"] = previousMinFiles;
+      }
+    }
+
+    const sqlite = new SqliteDB(sqlitePath);
+    const packages = sqlite.db
+      .prepare("SELECT id, name, version FROM packages")
+      .all() as { id: string; name: string; version: string }[];
+    const files = sqlite.db
+      .prepare("SELECT package_id FROM files")
+      .all() as { package_id: string | null }[];
+    const violations = sqlite.db.prepare("PRAGMA foreign_key_check").all();
+    sqlite.close();
+
+    expect(files.length).toBeGreaterThan(0);
+    const packageIds = new Set(packages.map((pkg) => pkg.id));
+    for (const file of files) {
+      expect(file.package_id).not.toBeNull();
+      expect(packageIds.has(file.package_id as string)).toBe(true);
+    }
+    // The directory identity the workspace layer also uses (centralMaster).
+    expect(packages).toContainEqual({
+      id: path.resolve(projectDir),
+      name: path.basename(projectDir),
+      version: "",
+    });
+    expect(violations).toEqual([]);
+  });
+
   it("creates package DBs and a central DB for monorepo analysis", async () => {
     const rootDir = createTempDir("nexiq-monorepo-");
     const packageDbDir = path.join(rootDir, ".nexiq", "packages");

@@ -41,4 +41,36 @@ describe("PackageJson Upward Search", () => {
     expect(packageJson.rawData.name).toBeUndefined();
     expect(packageJson.rawData.dependencies).toEqual({});
   });
+
+  it("identifies a package without name/version by its directory", () => {
+    // vercel/commerce style: private app whose package.json has neither name
+    // nor version. Its files must still get a package id that PackageMaster
+    // writes into `packages` (#272).
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ private: true, dependencies: {} }),
+    );
+    const packageJson = new PackageJson(tmpDir);
+    expect(packageJson.getPackageIdForFile(tmpDir)).toBe(
+      path.resolve(tmpDir),
+    );
+  });
+
+  it("prefers name@version for the nearest named package", () => {
+    fs.writeFileSync(
+      path.join(tmpDir, "package.json"),
+      JSON.stringify({ name: "root-app", version: "2.0.0" }),
+    );
+    const nested = path.join(tmpDir, "packages", "inner");
+    fs.mkdirSync(path.join(nested, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(nested, "package.json"),
+      JSON.stringify({ name: "@scope/inner", version: "1.2.3" }),
+    );
+    fs.writeFileSync(path.join(nested, "src", "index.ts"), "export {};\n");
+    const packageJson = new PackageJson(tmpDir);
+    expect(
+      packageJson.getPackageIdForFile(path.join(nested, "src", "index.ts")),
+    ).toBe("@scope/inner@1.2.3");
+  });
 });

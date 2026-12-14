@@ -118,12 +118,13 @@ export class PackageJson {
     if (!pkg) return null;
     const { name, version } = pkg.data;
     if (name && version) return `${name}@${version}`;
-    
-    if (pkg.dir.startsWith(this.rootDir)) {
-      const rel = path.relative(this.rootDir, pkg.dir).replace(/\\/g, "/");
-      return rel === "" ? "." : rel;
-    }
-    return pkg.dir; // fallback to path
+
+    // A package without both a name and a version (private apps commonly omit
+    // the version) is identified by its directory. That is the id the
+    // workspace layer uses for the same package (centralMaster: pkg.path) and
+    // the id PackageMaster writes into `packages`, so `files.package_id` always
+    // references a row instead of failing its foreign key (#272).
+    return pkg.dir;
   }
 
   public getAllLoadedPackages() {
