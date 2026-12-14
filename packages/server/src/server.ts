@@ -452,6 +452,22 @@ export function searchDeferredTools(
     .slice(0, 20);
 }
 
+/** Result-size diet caps, applied at the handler layer only. The PM stays
+ * complete for internal consumers (stale-gate scope checks, task context);
+ * truncation downgrades verified→partial and preserves true totals. */
+const MAX_SYMBOL_LIST = 50;
+const MAX_RELATION_EDGES = 100;
+const MAX_FIELD_ACCESSES = 50;
+
+function joinReasons(
+  ...parts: Array<string | undefined>
+): string | undefined {
+  const kept = parts.filter(
+    (p): p is string => p !== undefined && p.length > 0,
+  );
+  return kept.length > 0 ? kept.join(" ") : undefined;
+}
+
 export class BackendServer {
   private mcpServer: Server;
   private wss: WebSocketServer | null = null;
@@ -1461,20 +1477,63 @@ export class BackendServer {
             exclude || DEFAULT_EXCLUDES,
           );
 
+          let truncated = false;
+          const definitions = results.definitions.map((d) => {
+            const processed = processItem(d);
+            if (
+              processed.usages &&
+              processed.usages.length > MAX_SYMBOL_LIST
+            ) {
+              processed.usagesTotal = processed.usages.length;
+              processed.usages = processed.usages.slice(0, MAX_SYMBOL_LIST);
+              truncated = true;
+            }
+            return processed;
+          });
+
+          const allReferences = (results.references ?? []).map((r) => ({
+            ...r,
+          }));
+          if (allReferences.length > MAX_SYMBOL_LIST) truncated = true;
+
+          const allExternalUsages = includeUsage
+            ? (results.externalUsages ?? []).map((u) => {
+                const { loc: _loc, ...rest } = u;
+                return rest as SymbolSearchResult;
+              })
+            : undefined;
+          if (
+            allExternalUsages &&
+            allExternalUsages.length > MAX_SYMBOL_LIST
+          ) {
+            truncated = true;
+          }
+
+          const dietReason = truncated
+            ? `Usage/reference lists capped at ${MAX_SYMBOL_LIST} entries (true totals in usagesTotal/referencesTotal/externalUsagesTotal); use grep_search for the complete list.`
+            : undefined;
+          const partialReason = joinReasons(dietReason, results.partialReason);
+
           const result: SymbolInfo = {
-            definitions: results.definitions.map((d) => processItem(d)),
-            references: (results.references ?? []).map((r) => ({ ...r })),
-            completeness: results.completeness ?? "verified",
-            ...(results.partialReason
-              ? { partialReason: results.partialReason }
+            definitions,
+            references: allReferences.slice(0, MAX_SYMBOL_LIST),
+            ...(allReferences.length > MAX_SYMBOL_LIST
+              ? { referencesTotal: allReferences.length }
               : {}),
+            completeness: truncated
+              ? "partial"
+              : (results.completeness ?? "verified"),
+            ...(partialReason ? { partialReason } : {}),
           };
 
-          if (includeUsage) {
-            result.externalUsages = (results.externalUsages ?? []).map((u) => {
-              const { loc: _loc, ...rest } = u;
-              return rest as SymbolSearchResult;
-            });
+          if (allExternalUsages) {
+            result.externalUsages = allExternalUsages.slice(
+              0,
+              MAX_SYMBOL_LIST,
+            );
+            if (allExternalUsages.length > MAX_SYMBOL_LIST) {
+              result.externalUsagesTotal = allExternalUsages.length;
+            }
           }
 
           return result;
@@ -1542,6 +1601,20 @@ export class BackendServer {
           subProject,
           contextLines ?? 2,
         );
+
+        if (results.results.length > MAX_FIELD_ACCESSES) {
+          const capped = {
+            ...results,
+            results: results.results.slice(0, MAX_FIELD_ACCESSES),
+            resultsTotal: results.results.length,
+            completeness: "partial" as const,
+            partialReason: joinReasons(
+              `Field accesses capped at ${MAX_FIELD_ACCESSES} entries (true total in resultsTotal); use grep_search for the complete list.`,
+              results.partialReason,
+            ),
+          };
+          return this.toStructuredResult(this.filterFields(capped, fields));
+        }
 
         return this.toStructuredResult(this.filterFields(results, fields));
       }
@@ -1811,7 +1884,32 @@ export class BackendServer {
           kind,
           direction,
         );
-        return this.toStructuredResult(this.stripIds(this.filterFields(result, fields)));
+        const rel = result as unknown as {
+          outgoing?: unknown[];
+          incoming?: unknown[];
+          completeness?: string;
+          partialReason?: string;
+          [key: string]: unknown;
+        };
+        const cappedRel: Record<string, unknown> = { ...rel };
+        let relTruncated = false;
+        if (rel.outgoing && rel.outgoing.length > MAX_RELATION_EDGES) {
+          cappedRel.outgoing = rel.outgoing.slice(0, MAX_RELATION_EDGES);
+          relTruncated = true;
+        }
+        if (rel.incoming && rel.incoming.length > MAX_RELATION_EDGES) {
+          cappedRel.incoming = rel.incoming.slice(0, MAX_RELATION_EDGES);
+          relTruncated = true;
+        }
+        if (relTruncated) {
+          cappedRel.truncated = true;
+          cappedRel.completeness = "partial";
+          cappedRel.partialReason = joinReasons(
+            `Edges capped at ${MAX_RELATION_EDGES} per direction (true totals in totalOutgoing/totalIncoming).`,
+            rel.partialReason,
+          );
+        }
+        return this.toStructuredResult(this.stripIds(this.filterFields(cappedRel, fields)));
       }
 
       case "trace_data_flow": {

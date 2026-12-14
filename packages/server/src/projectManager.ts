@@ -424,6 +424,8 @@ export interface SymbolSearchResult {
   props?: unknown[];
   in?: string; // Context where it's used
   usages?: SymbolSearchResult[]; // Grouped usages
+  /** True total when `usages` was truncated by the result-size diet. */
+  usagesTotal?: number;
 }
 
 export type Completeness = "verified" | "partial";
@@ -466,6 +468,9 @@ export interface SymbolInfo {
    * none).
    */
   references?: SymbolSearchResult[];
+  /** True totals when the corresponding list was truncated by the diet. */
+  referencesTotal?: number;
+  externalUsagesTotal?: number;
   completeness?: Completeness;
   partialReason?: string;
 }

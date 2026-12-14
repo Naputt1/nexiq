@@ -392,6 +392,131 @@ describe("BackendServer", () => {
       ).rejects.toThrow(/requires `query` or a non-empty `queries` array/);
     });
 
+    it("should cap oversized get_symbol_info lists and downgrade to partial", async () => {
+      const usages = Array.from({ length: 60 }, (_, i) => ({
+        kind: "jsx",
+        name: "Hot",
+        file: `src/U${i}.tsx`,
+        loc: { line: 1, column: 1 },
+      }));
+      const references = Array.from({ length: 55 }, (_, i) => ({
+        kind: "export",
+        name: "Hot",
+        file: `src/barrel${i}.ts`,
+        loc: { line: 1, column: 1 },
+      }));
+      const externalUsages = Array.from({ length: 70 }, (_, i) => ({
+        kind: "jsx",
+        name: "Hot",
+        file: `src/E${i}.tsx`,
+        loc: { line: 2, column: 1 },
+      }));
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            kind: "component",
+            name: "Hot",
+            file: "src/Hot.tsx",
+            loc: { line: 1, column: 1 },
+            usages,
+          },
+        ],
+        references,
+        externalUsages,
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "Hot", usages: true },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      const defs = structured.definitions as Array<Record<string, unknown>>;
+      expect(defs).toHaveLength(1);
+      expect((defs[0]!.usages as unknown[]).length).toBe(50);
+      expect(defs[0]!.usagesTotal).toBe(60);
+      expect((structured.references as unknown[]).length).toBe(50);
+      expect(structured.referencesTotal).toBe(55);
+      expect((structured.externalUsages as unknown[]).length).toBe(50);
+      expect(structured.externalUsagesTotal).toBe(70);
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("capped at 50");
+    });
+
+    it("should cap oversized get_relations edges and keep true totals", async () => {
+      const outgoing = Array.from({ length: 150 }, (_, i) => ({
+        kind: "renders",
+        toName: `Child${i}`,
+        toId: `id-${i}`,
+        file: "src/App.tsx",
+        line: 1,
+        column: 1,
+      }));
+      vi.mocked(mockProjectManager.getRelations).mockResolvedValue({
+        symbolId: "app",
+        symbolName: "App",
+        totalOutgoing: 150,
+        totalIncoming: 0,
+        completeness: "verified",
+        outgoing,
+        incoming: [],
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_relations",
+        args: { projectPath: "/test", symbolId: "app" },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      expect((structured.outgoing as unknown[]).length).toBe(100);
+      expect(structured.totalOutgoing).toBe(150);
+      expect(structured.truncated).toBe(true);
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("capped at 100");
+    });
+
+    it("should cap oversized get_field_accesses results", async () => {
+      const results = Array.from({ length: 80 }, (_, i) => ({
+        file: `src/F${i}.tsx`,
+        line: 1,
+        column: 1,
+        owner: "state",
+        accessPath: ["count"],
+        displayLabel: "count",
+        context: [],
+      }));
+      vi.mocked(mockProjectManager.getFieldAccesses).mockResolvedValue({
+        symbol: "App",
+        fieldPath: "count",
+        results,
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_field_accesses",
+        args: { projectPath: "/test", query: "App", fieldPath: "count" },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      expect((structured.results as unknown[]).length).toBe(50);
+      expect(structured.resultsTotal).toBe(80);
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("capped at 50");
+    });
+
     it("should handle get_symbol_info tool with loc: false", async () => {
       const mockResult = {
         definitions: [
