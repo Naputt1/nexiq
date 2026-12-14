@@ -939,3 +939,27 @@ new verdict semantics (INCONCLUSIVE is not a failure exit).
 Status: presets + diet remain opt-in; default stays `full`. Next
 meaningful measurement is a ≥3-trial run under the new criterion —
 anything less is, by the gate's own definition, inconclusive.
+
+## Phase 19 — first ≥3-trial run under the new criterion: CONTINUE (2026-12-14)
+
+Phase 18 config rerun at 3 trials (evergreen, core+diet, Muse,
+artifact `correctness_2026-12-14T13-22-27.231Z.json`): **VERDICT
+CONTINUE** — the first pass in the harness's history. Agent gate:
+nexiq macroF1 0.669 vs grep 0.662 (advantage +0.007 ≥ 0.00 parity
+bar, 30 runs/arm); tool gates PASS. Per-trial: nexiq 0.677/0.656/0.674
+(stable, as always); grep 0.662/0.662/0.662 — identical this draw, so
+the +0.01 advantage is one coin-flip from a deficit. Parity is the
+accurate description, not a win.
+
+Tokens did NOT improve: savings vs grep api −69.6%, local −21.2%,
+calls +6.7%. Nexiq absolute mean API is flat vs phase 17 (152,204 vs
+151,107) — the ratio worsened only because the grep control drew
+lower (89,725 vs 108,889). Schema 3,419 tok/turn (core). Nexiq
+silent-miss 16.7% (5/30) vs phase 17's 6.7% — watch item, tool-layer
+silent-miss still 0.
+
+Scope of the CONTINUE: evergreen only. The tuned suite's tool-layer
+hard-F1 0.85 failure (phases 11/17) is a separate graph-fidelity
+workstream and still blocks any tuned-suite pass. No default flip:
+core's absolute API gain over full is ~10% and the token deficit vs
+grep remains structural (schema tax + history re-sends).
