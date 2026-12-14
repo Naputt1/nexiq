@@ -360,7 +360,7 @@ export interface ToolDefinition {
   outputSchema?: unknown;
 }
 
-export type ToolProfile = "full" | "core";
+export type ToolProfile = "full" | "core" | "minimal";
 
 /**
  * Tools listed by default under the `core` profile: the discovery/traversal
@@ -390,10 +390,37 @@ export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
   "grep_search",
 ]);
 
+/**
+ * Tools listed by default under the `minimal` profile: the discovery
+ * essentials for read-only agents (task context, identity/symbol lookup,
+ * bounded source, file fallback). Traversal/impact tools (`get_relations`,
+ * `trace_data_flow`, `get_change_impact`, …) are deferred but discoverable
+ * via `tools_search`, exactly as under `core`.
+ */
+export const MINIMAL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "get_task_context",
+  "find_entity",
+  "get_symbol_info",
+  "get_symbol_content",
+  "find_files",
+  "get_workspace_info",
+  "get_analysis_status",
+  "list_directory",
+  "read_file",
+  "grep_search",
+]);
+
+/** Names listed by default under a reduced profile (`full` lists everything). */
+export function listedToolNames(profile: ToolProfile): ReadonlySet<string> {
+  if (profile === "core") return CORE_TOOL_NAMES;
+  if (profile === "minimal") return MINIMAL_TOOL_NAMES;
+  return new Set();
+}
+
 export const TOOLS_SEARCH_TOOL: ToolDefinition = {
   name: "tools_search",
   description:
-    "Search the tools not listed by default (core profile) and return their full schemas. Pass names[] for exact tools or query for a keyword match on name/description. Returned tools can be called by name as usual.",
+    "Search the tools not listed by default (core/minimal profiles) and return their full schemas. Pass names[] for exact tools or query for a keyword match on name/description. Returned tools can be called by name as usual.",
   inputSchema: {
     type: "object",
     properties: {
@@ -417,7 +444,8 @@ export const TOOLS_SEARCH_TOOL: ToolDefinition = {
 export function resolveToolProfile(
   envValue: string | undefined,
 ): ToolProfile {
-  return envValue?.trim().toLowerCase() === "core" ? "core" : "full";
+  const value = envValue?.trim().toLowerCase();
+  return value === "core" || value === "minimal" ? value : "full";
 }
 
 export function applyToolProfile(
@@ -427,16 +455,25 @@ export function applyToolProfile(
   if (profile === "full") {
     return tools;
   }
-  const core = tools.filter((tool) => CORE_TOOL_NAMES.has(tool.name));
-  return [...core, TOOLS_SEARCH_TOOL];
+  const listed = listedToolNames(profile);
+  const kept = tools.filter((tool) => listed.has(tool.name));
+  return [...kept, TOOLS_SEARCH_TOOL];
 }
 
 export function searchDeferredTools(
   tools: ToolDefinition[],
   query: string | undefined,
   names: string[] | undefined,
+  profile: ToolProfile = "core",
 ): ToolDefinition[] {
-  const deferred = tools.filter((tool) => !CORE_TOOL_NAMES.has(tool.name));
+  // Under `full` nothing is deferred; under reduced profiles the deferred
+  // set is everything the active profile does not list.
+  const listed =
+    profile === "full" ? null : listedToolNames(profile);
+  const deferred =
+    listed === null
+      ? []
+      : tools.filter((tool) => !listed.has(tool.name));
   const wanted = new Set(
     (names ?? []).map((name) => name.trim()).filter((name) => name.length > 0),
   );
@@ -2136,6 +2173,7 @@ export class BackendServer {
           this.buildAllTools?.() ?? [],
           query,
           names,
+          this.toolProfile(),
         );
         return this.toStructuredResult({
           tools,

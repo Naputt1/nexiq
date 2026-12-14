@@ -1010,6 +1010,61 @@ describe("BackendServer", () => {
       }
     });
 
+    it("applies the minimal tool profile when NEXIQ_TOOL_PROFILE=minimal", async () => {
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{ name: string; description?: string }>;
+      }>;
+
+      delete process.env.NEXIQ_TOOL_PROFILE;
+      const full = await listToolsHandler();
+
+      process.env.NEXIQ_TOOL_PROFILE = "core";
+      let coreTools: Array<{ name: string; description?: string }>;
+      try {
+        coreTools = (await listToolsHandler()).tools;
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
+
+      process.env.NEXIQ_TOOL_PROFILE = "minimal";
+      try {
+        const minimal = await listToolsHandler();
+        const names = minimal.tools.map((tool) => tool.name);
+        expect(names).toContain("get_task_context");
+        expect(names).toContain("find_entity");
+        expect(names).toContain("get_symbol_info");
+        expect(names).toContain("grep_search");
+        expect(names).toContain("tools_search");
+        expect(names).not.toContain("get_change_impact");
+        expect(names).not.toContain("trace_data_flow");
+        expect(names).not.toContain("find_unused_exports");
+        expect(names).not.toContain("write_file");
+        expect(JSON.stringify(minimal.tools).length).toBeLessThan(
+          JSON.stringify(coreTools!).length,
+        );
+        expect(JSON.stringify(minimal.tools).length).toBeLessThan(
+          JSON.stringify(full.tools).length * 0.6,
+        );
+
+        // A core-only tool stays discoverable from the minimal listing.
+        const found = (await server.handleCallTool({
+          name: "tools_search",
+          args: { names: ["trace_data_flow"] },
+        })) as unknown as {
+          structuredContent: { tools: Array<{ name: string }> };
+        };
+        expect(
+          found.structuredContent.tools.map((tool) => tool.name),
+        ).toEqual(["trace_data_flow"]);
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
+    });
+
     it("should register get_change_impact with an exact seed schema", async () => {
       const listToolsHandler = vi
         .mocked((server as unknown as { mcpServer: Server }).mcpServer)
