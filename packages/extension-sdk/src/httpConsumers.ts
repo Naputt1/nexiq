@@ -78,7 +78,32 @@ function methodFromConfig(props: Map<string, t.Node> | null): string {
   return literal !== null ? literal.toUpperCase() : "GET";
 }
 
-/** Stringify a URL argument: literals, const-bound identifiers, templates. */
+/**
+ * One operand of a `+` URL concatenation: literals and known strings pass
+ * through, binary operands recurse, any other expression becomes a `${param}`
+ * placeholder (its value is unknowable statically, but the path shape is).
+ */
+function urlPart(node: t.Node, ctx: FileContext): string | null {
+  const unwrapped = unwrapExpression(node);
+  if (unwrapped === null) {
+    return null;
+  }
+  if (unwrapped.type === "BinaryExpression" && unwrapped.operator === "+") {
+    const left = urlPart(unwrapped.left, ctx);
+    const right = urlPart(unwrapped.right, ctx);
+    return left !== null && right !== null ? left + right : null;
+  }
+  const direct = urlOf(unwrapped, ctx);
+  if (direct !== null) {
+    return direct;
+  }
+  if (unwrapped.type === "Identifier") {
+    return `\${${unwrapped.name}}`;
+  }
+  return "${param}";
+}
+
+/** Stringify a URL argument: literals, const-bound identifiers, templates, `+` concats. */
 function urlOf(
   node: t.Node | undefined,
   ctx: FileContext,
@@ -89,6 +114,9 @@ function urlOf(
   const unwrapped = unwrapExpression(node);
   if (unwrapped === null) {
     return null;
+  }
+  if (unwrapped.type === "BinaryExpression" && unwrapped.operator === "+") {
+    return urlPart(unwrapped, ctx);
   }
   if (unwrapped.type === "Identifier") {
     return ctx.stringVars.get(unwrapped.name) ?? null;

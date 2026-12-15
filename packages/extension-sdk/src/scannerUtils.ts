@@ -23,6 +23,56 @@ const IGNORED_DIRECTORIES = new Set([
   ".nexiq",
 ]);
 
+const RESOLVABLE_EXTENSIONS = [
+  ".ts",
+  ".tsx",
+  ".js",
+  ".jsx",
+  ".mts",
+  ".cts",
+  ".mjs",
+  ".cjs",
+];
+
+/**
+ * Resolve a relative import specifier to an existing file on disk.
+ * NodeNext/ESM TypeScript imports carry a `.js` (or `.mjs`/`.cjs`) suffix
+ * while the source on disk is `.ts`/`.tsx`, so a suffixed specifier is
+ * also retried with the suffix stripped. Returns null when nothing exists.
+ */
+export function resolveRelativeImport(
+  fromFile: string,
+  source: string,
+): string | null {
+  const base = path.resolve(path.dirname(fromFile), source);
+  const stripped = base.replace(/\.(js|mjs|cjs)$/, "");
+  const bases = stripped === base ? [base] : [base, stripped];
+  const seen = new Set<string>();
+  for (const candidateBase of bases) {
+    const candidates = [
+      ...RESOLVABLE_EXTENSIONS.map((ext) => candidateBase + ext),
+      ...RESOLVABLE_EXTENSIONS.map((ext) =>
+        path.join(candidateBase, `index${ext}`),
+      ),
+      candidateBase,
+    ];
+    for (const candidate of candidates) {
+      if (seen.has(candidate)) {
+        continue;
+      }
+      seen.add(candidate);
+      try {
+        if (fs.statSync(candidate).isFile()) {
+          return candidate;
+        }
+      } catch {
+        // keep trying
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Normalize a route path to the leading-slash, no-trailing-slash form used by
  * `routes.path_pattern` (e.g. "users//:id/" -> "/users/:id"). Dot segments are

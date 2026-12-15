@@ -17,6 +17,7 @@ import {
   parseSource,
   refreshEndpointTables,
   resolveEndpointSymbol,
+  resolveRelativeImport,
   toProjectPath,
   walkAst,
 } from "@nexiq/extension-sdk";
@@ -25,7 +26,6 @@ import { extractExpressRoutes } from "./extract.js";
 
 const FRAMEWORK = "express";
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"];
 
 /** Manifest lookup backing {@link ExpressScanner.supported}. */
 function manifestListsExpress(dir: string): boolean | null {
@@ -57,26 +57,6 @@ function manifestListsExpress(dir: string): boolean | null {
   }
 }
 
-/** Resolve a relative import specifier to an existing absolute file. */
-function resolveImport(fromFile: string, source: string): string | null {
-  const base = path.resolve(path.dirname(fromFile), source);
-  const candidates = [
-    ...RESOLVE_EXTENSIONS.map((ext) => base + ext),
-    ...RESOLVE_EXTENSIONS.map((ext) => path.join(base, `index${ext}`)),
-    base,
-  ];
-  for (const candidate of candidates) {
-    try {
-      if (fs.statSync(candidate).isFile()) {
-        return candidate;
-      }
-    } catch {
-      // keep trying
-    }
-  }
-  return null;
-}
-
 /** Local import name -> { importedName, resolved absolute file }. */
 interface ImportBinding {
   importedName: string;
@@ -92,7 +72,7 @@ function importBindings(
     if (node.type !== "ImportDeclaration" || !node.source.value.startsWith(".")) {
       return;
     }
-    const resolved = resolveImport(fromFile, node.source.value);
+    const resolved = resolveRelativeImport(fromFile, node.source.value);
     if (resolved === null) {
       return;
     }

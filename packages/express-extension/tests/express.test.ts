@@ -142,6 +142,34 @@ describe("ExpressScanner", () => {
     expect(byId.get("http::GET::/health")).toBeDefined();
   });
 
+  it("resolves NodeNext .js-suffixed imports to .ts files for mounts (#281)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { express: "^4.19.0" },
+      }),
+      "src/users.ts": `
+        import { Router } from "express";
+        export const usersRouter = Router();
+        export function getUserList(req, res) { res.json([]); }
+        usersRouter.get("/users", getUserList);
+      `,
+      "src/app.ts": `
+        import express from "express";
+        import { usersRouter } from "./users.js";
+        const app = express();
+        app.use("/api/v1", usersRouter);
+      `,
+    });
+    const rows = scanProject(root);
+    const byId = new Map(rows.map((r) => [r.contract_id, r]));
+    expect(byId.get("http::GET::/api/v1/users")).toMatchObject({
+      path_pattern: "/api/v1/users",
+      role: "provider",
+      framework: "express",
+    });
+    expect(byId.get("http::GET::/users")).toBeUndefined();
+  });
+
   it("only supports projects whose manifest lists express (or none)", () => {
     const scanner = new ExpressScanner();
     const withExpress = makeProject({

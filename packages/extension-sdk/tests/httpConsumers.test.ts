@@ -28,6 +28,21 @@ describe("extractHttpConsumers", () => {
     expect(hits[2]?.url).toBeNull();
   });
 
+  it("resolves string-concatenated urls with placeholders", () => {
+    const hits = extractHttpConsumers(
+      parse(`
+        const BASE = "/api";
+        fetch("/api/v1/users/" + id);
+        fetch(BASE + "/health");
+        fetch("/a/" + props.id + "/b");
+      `),
+    );
+    expect(hits).toHaveLength(3);
+    expect(hits[0]).toMatchObject({ url: "/api/v1/users/${id}" });
+    expect(hits[1]).toMatchObject({ url: "/api/health" });
+    expect(hits[2]).toMatchObject({ url: "/a/${param}/b" });
+  });
+
   it("resolves const-bound urls and fetch aliases", () => {
     const hits = extractHttpConsumers(
       parse(`
@@ -100,10 +115,11 @@ describe("findWrappedHttpCall", () => {
       `),
       "loadUser",
     );
-    // urlOf only handles literals/templates/idents: "/users/" + id is dynamic.
+    // Concat urls resolve with the unknown operand as a ${name} placeholder.
     expect(found).not.toBeNull();
     expect(found?.depth).toBe(1);
     expect(found?.hit.method).toBe("GET");
+    expect(found?.hit.url).toBe("/users/${id}");
     expect(found?.hit.clientKind).toBe("custom");
   });
 
