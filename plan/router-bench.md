@@ -13,7 +13,7 @@ Script + results: `benchmarks/cli/src/router-bench/` (RESULTS.md).
   pathless layouts in `packages/tanstack-extension/src/paths.ts`).
 - RR v7 framework mode: 0 routes found → issue #283 (feature gap).
 - RR v5 (mattermost): recall 0.73, precision 0.89 → issue #284 (nested
-  routes under wrapper elements missed).
+  routes under wrapper elements missed). Fixed after re-measure — see below.
 
 ## Fixed (2026-12-16, branch `fix/router-framework-config`)
 
@@ -25,8 +25,17 @@ Script + results: `benchmarks/cli/src/router-bench/` (RESULTS.md).
   `layout`/`prefix`, `appDirectory` from `react-router.config.*`). Fixture
   now 1.00 / 1.00 (was 0 routes).
 
+## Fixed (2026-12-16, branch `fix/router-v5-nested-routes`)
+
+- #284: JSX walkers descend through expression containers/conditionals/
+  wrapper elements; standalone `<Route>` elements emit; template paths join
+  quasis with `:param`; spread/dynamic paths skipped (no invented `/*`).
+  Mattermost now 28 routes, recall/precision 1.00. Note: the first
+  post-fix run read 0.38 precision, but that was a bench-truth bug — the
+  truth extractor dropped template paths and parent-joined
+  interpolation-led templates; fixed in `run.mjs` (still independent code).
+
 ## Next steps
 
-1. Fix #284 (RR v5 scanner walk through wrapper elements; mattermost
-   recall 0.73).
+1. Merge the stack (#285 → #286 → #284 PR), then restack #275 onto main.
 2. Re-run `run.mjs` after each fix; update RESULTS.md.

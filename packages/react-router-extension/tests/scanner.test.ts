@@ -669,3 +669,82 @@ export default [route("/custom", "routes/custom.tsx")];
     );
   });
 });
+
+describe("ReactRouterScanner v5 nested and standalone routes (#284)", () => {
+  let projectRoot: string;
+
+  beforeAll(() => {
+    projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-router-v5-"));
+    fs.writeFileSync(
+      path.join(projectRoot, "package.json"),
+      JSON.stringify({
+        name: "v5-fixture",
+        private: true,
+        dependencies: { "react-router-dom": "^5.3.0" },
+      }),
+    );
+    fs.mkdirSync(path.join(projectRoot, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectRoot, "src/app.tsx"),
+      [
+        'import { Route, Router } from "react-router-dom";',
+        "",
+        "export function App() {",
+        "  return (",
+        "    <Router>",
+        "      <Route path=\"/\" component={Root} />",
+        "    </Router>",
+        "  );",
+        "}",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(projectRoot, "src/center.tsx"),
+      [
+        'import { Route, Switch } from "react-router-dom";',
+        "",
+        "export function Center({ url, enabled }: { url: string; enabled: boolean }) {",
+        "  return (",
+        "    <Switch>",
+        "      <Route path={`${url}/pl/:postid`} component={Permalink} />",
+        "      {enabled ? (",
+        "        <Route path=\"/:team/threads/:threadIdentifier?\" component={Threads} />",
+        "      ) : null}",
+        "      {enabled && <Route path=\"/:team/drafts\" component={Drafts} />}",
+        "      <Guard>",
+        "        <Route path=\"/:team/activity-and-insights\" component={Insights} />",
+        "      </Guard>",
+        "      <Route {...routeProps} component={Wrapped} />",
+        "      <Route component={NotFound} />",
+        "    </Switch>",
+        "  );",
+        "}",
+      ].join("\n"),
+    );
+  });
+
+  afterAll(() => {
+    fs.rmSync(projectRoot, { recursive: true, force: true });
+  });
+
+  it("extracts standalone, conditional, wrapped, and template-path v5 routes without duplicates", () => {
+    const db = new Database(":memory:");
+    seedAnalyserTables(db);
+    new ReactRouterScanner().scan(context(db, projectRoot));
+    const paths = readRoutes(db).map((route) => route.path_pattern);
+    // 5 declared paths + the pathless catch-all; the spread-path route
+    // (`<Route {...props}>`) emits nothing — its path is not statically known.
+    expect(paths).toHaveLength(6);
+    expect(new Set(paths)).toEqual(
+      new Set([
+        "/",
+        "/*",
+        "/:param/pl/:postid",
+        "/:team/threads/:threadIdentifier?",
+        "/:team/drafts",
+        "/:team/activity-and-insights",
+      ]),
+    );
+    db.close();
+  });
+});

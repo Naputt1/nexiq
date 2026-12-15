@@ -66,8 +66,10 @@ function joinPaths(a, b) {
 function strVal(node) {
   if (!node) return null;
   if (node.type === "StringLiteral") return node.value;
-  if (node.type === "TemplateLiteral" && node.expressions.length === 0)
-    return node.quasis.map((q) => q.value.cooked ?? q.value.raw).join("");
+  if (node.type === "TemplateLiteral")
+    // Interpolations become :param placeholders (normalized to {} later),
+    // so `${match.url}/messaging` still counts as a declared route.
+    return node.quasis.map((q) => q.value.cooked ?? q.value.raw).join(":param");
   return null;
 }
 function parseFile(file) {
@@ -134,7 +136,14 @@ function truthReactRouter(root) {
             if (a.name.name === "index") index = true;
           }
           const parent = stack.length ? stack[stack.length - 1] : "/";
-          const full = index ? parent : joinPaths(parent, own ?? "");
+          // A template starting with an interpolation (`${match.url}/x`)
+          // denotes a runtime-absolute prefix, not a relative segment:
+          // do not parent-join it onto the enclosing route.
+          const full = index
+            ? parent
+            : own !== null && own.startsWith(":param")
+              ? "/" + own
+              : joinPaths(parent, own ?? "");
           if (own !== null || index) paths.add(full);
           stack.push(full);
           pushed = true;
