@@ -75,6 +75,58 @@ describe("parseRouteFileName", () => {
     });
   });
 
+  it("collapses trailing dot-notation index and route segments", () => {
+    expect(parseRouteFileName("posts.index.tsx")).toMatchObject({
+      kind: "index",
+      segments: ["posts"],
+      isLazy: false,
+    });
+    expect(parseRouteFileName("posts.$postId.index.tsx")).toMatchObject({
+      kind: "index",
+      segments: ["posts", ":postId"],
+    });
+    expect(parseRouteFileName("posts.index.lazy.tsx")).toMatchObject({
+      kind: "index",
+      segments: ["posts"],
+      isLazy: true,
+    });
+    expect(parseRouteFileName("posts.route.tsx")).toMatchObject({
+      kind: "dirLayout",
+      segments: ["posts"],
+    });
+    expect(parseRouteFileName("dashboard.invoices.route.tsx")).toMatchObject(
+      {
+        kind: "dirLayout",
+        segments: ["dashboard", "invoices"],
+      },
+    );
+  });
+
+  it("binds dot-notation leaves to their underscore pathless parent", () => {
+    expect(parseRouteFileName("_auth.profile.tsx")).toMatchObject({
+      kind: "leaf",
+      segments: ["profile"],
+      pathlessParentName: "auth",
+    });
+    expect(parseRouteFileName("_pathlessLayout.route-a.tsx")).toMatchObject({
+      kind: "leaf",
+      segments: ["route-a"],
+      pathlessParentName: "pathlessLayout",
+    });
+    expect(parseRouteFileName("about.tsx")).toMatchObject({
+      pathlessParentName: null,
+    });
+  });
+
+  it("drops (group) segments and rejects dash-prefixed segments", () => {
+    expect(parseRouteFileName("(group).settings.tsx")).toMatchObject({
+      kind: "leaf",
+      segments: ["settings"],
+    });
+    expect(parseRouteFileName("-hidden.tsx")).toBeNull();
+    expect(parseRouteFileName("posts.-drafts.tsx")).toBeNull();
+  });
+
   it("rejects non-source files and TanStack-nonexistent conventions", () => {
     expect(parseRouteFileName("styles.css")).toBeNull();
     expect(parseRouteFileName("utils.tsx.css")).toBeNull();
@@ -105,6 +157,25 @@ describe("mergeLazyFiles", () => {
     const merged = mergeLazyFiles([parseRouteFileName("profile.lazy.tsx")!]);
     expect(merged).toHaveLength(1);
     expect(merged[0]).toMatchObject({ segments: ["profile"], lazy: true });
+  });
+
+  it("keeps dot-notation layout and index slots distinct", () => {
+    const merged = mergeLazyFiles([
+      parseRouteFileName("posts.route.tsx")!,
+      parseRouteFileName("posts.route.lazy.tsx")!,
+      parseRouteFileName("posts.index.tsx")!,
+      parseRouteFileName("dashboard.invoices.route.tsx")!,
+    ]);
+    expect(merged).toHaveLength(3);
+    expect(
+      merged.find(
+        (file) =>
+          file.kind === "dirLayout" && file.segments.join("/") === "posts",
+      ),
+    ).toMatchObject({ isLazy: false, lazy: true });
+    expect(
+      merged.find((file) => file.kind === "index"),
+    ).toMatchObject({ segments: ["posts"], lazy: false });
   });
 
   it("merges independent slots separately and is order independent", () => {
@@ -144,6 +215,8 @@ describe("dirUrlSegment", () => {
     expect(dirUrlSegment("$postId")).toBe(":postId");
     expect(dirUrlSegment("_pathless")).toBeNull();
     expect(dirUrlSegment("_layout")).toBeNull();
+    expect(dirUrlSegment("(group)")).toBeNull();
+    expect(dirUrlSegment("(this-folder-is-not-in-the-url)")).toBeNull();
   });
 });
 
