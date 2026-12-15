@@ -2956,6 +2956,81 @@ describe("ProjectManager", () => {
       ]);
     });
 
+    it("excludes test-file renderers from renderedBy (#277)", async () => {
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ?")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-widget",
+              entity_id: "ent-widget",
+              name: "Widget",
+              file: "/src/widget.tsx",
+            },
+          ]);
+        } else if (sql.includes("WHERE s.id = (SELECT n FROM id_map")) {
+          s.get.mockReturnValue({ id: "sym-widget", name: "Widget" });
+        } else if (sql.includes("FROM renders r")) {
+          s.all.mockReturnValue([]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockReturnValue([
+            {
+              id: "ent-shipped",
+              name: "ShippedParent",
+              file: "/src/shipped_parent.tsx",
+            },
+            {
+              id: "ent-test",
+              name: "TestParent",
+              file: "/src/widget.test.tsx",
+            },
+          ]);
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([
+            { from_id: "o1", file: "/src/usage_parent.tsx" },
+            { from_id: "o2", file: "/src/widget.spec.tsx" },
+          ]);
+        } else if (sql.includes("WITH RECURSIVE ancestry")) {
+          s.get.mockImplementation((ownerId: string) => {
+            if (ownerId === "o1") {
+              return {
+                id: "ent-usage",
+                name: "UsageParent",
+                file: "/src/usage_parent.tsx",
+              };
+            }
+            return undefined;
+          });
+        }
+        return s as unknown as Database.Statement;
+      });
+      await projectManager.openProject(projectPath);
+
+      const result = (await projectManager.getComponentHierarchy(
+        projectPath,
+        "Widget",
+      )) as {
+        component: string;
+        renderedBy: { id: string; name: string; file: string }[];
+      };
+
+      expect(result.renderedBy).toEqual([
+        {
+          id: "ent-shipped",
+          name: "ShippedParent",
+          file: "/src/shipped_parent.tsx",
+        },
+        {
+          id: "ent-usage",
+          name: "UsageParent",
+          file: "/src/usage_parent.tsx",
+        },
+      ]);
+    });
+
     it("should use startComponents entity ids for renderedBy with duplicate names", async () => {
       const relationArgs: string[] = [];
       const preparedSql: string[] = [];

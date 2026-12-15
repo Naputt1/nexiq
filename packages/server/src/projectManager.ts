@@ -3890,10 +3890,12 @@ export class ProjectManager {
     // render relations only cover sites rewritten during the resolve phase,
     // while `usage-render-call` also covers files whose JSX tag was never
     // linked back to the component. Union them for every component.
+    // `renderedBy` is shipped-source renderer discovery, so test files are
+    // dropped here — the same exclusion symbol lookups apply (#277).
     const renderedBy = this.dedupeRenderedBy([
       ...relationParents,
       ...usageParents,
-    ]);
+    ]).filter((row) => !isTestFile(row.file));
 
     const unresolved = [...unresolvedComponentTags];
     const boundaryReason =
