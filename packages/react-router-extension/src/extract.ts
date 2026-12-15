@@ -351,6 +351,18 @@ function extractRouteObjects(
     const rawPath = literalString(objectProperty(node, "path"));
     const indexValue = unwrapExpression(objectProperty(node, "index"));
     const isIndex = t.isBooleanLiteral(indexValue) && indexValue.value;
+    if (!isIndex && rawPath === null) {
+      // Non-literal path on a non-index route object: emitting a row
+      // would duplicate the parent path. Descend with parent unchanged.
+      const dynamicChildren = arrayElements(
+        objectProperty(node, "children"),
+        variables,
+      );
+      if (dynamicChildren) {
+        extractRouteObjects(dynamicChildren, parent, routes, variables);
+      }
+      continue;
+    }
     const componentName = componentNameFromValue(
       objectProperty(node, "element"),
     );

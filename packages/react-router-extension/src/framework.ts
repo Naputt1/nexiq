@@ -114,13 +114,18 @@ function addFrameworkRoute(
   parentIndex: number | null,
   parentPath: string,
   rawPath: string | null,
-  isIndex: boolean,
+  kind: HelperKind,
   fileRef: string,
 ): number {
+  const isIndex = kind === "index";
   const fullPath = joinRoutePath(parentPath, isIndex ? null : rawPath);
   const analyzed = analyzePath(fullPath);
   const isRoot = parentIndex === null && fullPath === "/";
-  const routeType: RouteType = isRoot ? "root" : "route";
+  const routeType: RouteType = isRoot
+    ? "root"
+    : kind === "layout"
+      ? "layout"
+      : "route";
   const depth = analyzed.segmentNames.length + analyzed.dynamicParams.length;
   const data: RouteData = {
     fullPath,
@@ -197,7 +202,9 @@ function walkCalls(
     if (kind === "route") {
       const rawPath = stringArg(node.arguments[0]);
       const fileRef = stringArg(node.arguments[1]);
-      if (fileRef === null) {
+      // A non-literal path cannot be resolved statically; emitting the
+      // parent path would shadow the parent row with a duplicate.
+      if (fileRef === null || rawPath === null) {
         continue;
       }
       const ownIndex = addFrameworkRoute(
@@ -205,11 +212,16 @@ function walkCalls(
         parentIndex,
         parentPath,
         rawPath,
-        false,
+        "route",
         fileRef,
       );
+      // Children sit in arg 3 when an options object occupies arg 2
+      // (`route(path, file, { id }, children)`); fall back to arg 2.
+      const childArgs = arrayArg(node.arguments[3], variables);
       walkCalls(
-        arrayArg(node.arguments[2], variables),
+        childArgs.length > 0
+          ? childArgs
+          : arrayArg(node.arguments[2], variables),
         helpers,
         variables,
         routes,
@@ -229,11 +241,16 @@ function walkCalls(
       parentIndex,
       parentPath,
       null,
-      kind === "index",
+      kind,
       fileRef,
     );
+    // Children sit in arg 2 when an options object occupies arg 1
+    // (`index(file, options, children)`); fall back to arg 1.
+    const childArgs = arrayArg(node.arguments[2], variables);
     walkCalls(
-      arrayArg(node.arguments[1], variables),
+      childArgs.length > 0
+        ? childArgs
+        : arrayArg(node.arguments[1], variables),
       helpers,
       variables,
       routes,
