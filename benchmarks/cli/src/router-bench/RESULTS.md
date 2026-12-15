@@ -56,3 +56,27 @@ React Router v7 JSX (nexiq-ui), React Router v5 `<Switch>` (mattermost —
 TanStack file-based routes, and React Router framework-mode `routes.ts`
 all scored 1.00 recall / 1.00 precision, with route links extracted
 (8–78 per corpus).
+
+## Baseline vs fixed (2026-12-16)
+
+Same bench script and corpora against the pre-router-stack tree
+(`2d6787c`, before #285/#286/#289/#275) and the fixed tree
+(`main` + review fixes #290–#305). Wall times are warm-cache and not
+comparative; accuracy is identical-script.
+
+| Corpus | Baseline R/P | Fixed R/P |
+|---|---|---|
+| nexiq-ui (RR v7 JSX) | 1.00 / 1.00 | 1.00 / 1.00 |
+| mattermost (RR v5) | 0.29 / 0.89 (9 routes) | 1.00 / 1.00 (28) |
+| tanstack basic-file-based | 0.83 / 0.71 | 1.00 / 1.00 |
+| tanstack kitchen-sink-file-based | 0.42 / 0.38 | 1.00 / 1.00 |
+| tanstack basic (code-based) | 1.00 / 1.00 | 1.00 / 1.00 |
+| tanstack kitchen-sink (code-based) | 1.00 / 1.00 | 1.00 / 1.00 |
+| RR v7 framework-mode fixture | 0.00 / 0.00 | 1.00 / 1.00 |
+
+Agent-loop cost (evergreen correctness, Muse Ember 1.1 Free, core
+profile, 1 trial — single-trial noise applies): nexiq mean API
+197,723 → 155,634 tokens/query (−21%), tool calls 112 → 96 (−14%),
+wall 633s → 540s; grep control also drifted (118,382 → 103,526), so
+the savings ratio (−67.0% → −50.3%, negative = nexiq uses more)
+overstates the nexiq-side improvement.
