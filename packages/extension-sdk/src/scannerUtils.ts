@@ -644,6 +644,171 @@ export function objectProperty(
   return null;
 }
 
+/** Vite config file names recognized when looking for plugin options. */
+export const VITE_CONFIG_FILENAMES = [
+  "vite.config.ts",
+  "vite.config.mts",
+  "vite.config.cts",
+  "vite.config.js",
+  "vite.config.mjs",
+  "vite.config.cjs",
+] as const;
+
+/** First existing file of `fileNames` under `root`, or null. */
+export function findConfigFile(
+  root: string,
+  fileNames: readonly string[],
+): string | null {
+  for (const name of fileNames) {
+    const candidate = path.join(root, name);
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // try the next candidate
+    }
+  }
+  return null;
+}
+
+/** The `vite.config.*` of a project root, or null. */
+export function findViteConfigFile(root: string): string | null {
+  return findConfigFile(root, VITE_CONFIG_FILENAMES);
+}
+
+function collectVariableInits(file: t.File): Map<string, t.Node> {
+  const variables = new Map<string, t.Node>();
+  walkAst(file, [], (node) => {
+    if (
+      t.isVariableDeclarator(node) &&
+      t.isIdentifier(node.id) &&
+      node.init
+    ) {
+      variables.set(node.id.name, node.init);
+    }
+  });
+  return variables;
+}
+
+function stringPropsOf(
+  node: t.Node | null | undefined,
+  variables: Map<string, t.Node>,
+): Record<string, string> | null {
+  let current = unwrapExpression(node);
+  if (current && t.isIdentifier(current)) {
+    current = unwrapExpression(variables.get(current.name) ?? null);
+  }
+  if (!current || !t.isObjectExpression(current)) {
+    return null;
+  }
+  const props: Record<string, string> = {};
+  for (const property of current.properties) {
+    if (!t.isObjectProperty(property) || property.computed) {
+      continue;
+    }
+    const key = propertyName(property.key);
+    if (key === null) {
+      continue;
+    }
+    const value = literalString(property.value);
+    if (value !== null) {
+      props[key] = value;
+    }
+  }
+  return props;
+}
+
+function callCalleeName(node: t.CallExpression): string | null {
+  if (t.isIdentifier(node.callee)) {
+    return node.callee.name;
+  }
+  if (
+    t.isMemberExpression(node.callee) &&
+    t.isIdentifier(node.callee.property)
+  ) {
+    return node.callee.property.name;
+  }
+  return null;
+}
+
+/**
+ * String-literal options of the first Vite plugin call named by
+ * `calleeNames` in the project's `vite.config.*` (e.g.
+ * `tanstackRouter({ routesDirectory: "app/routes" })` inside
+ * `defineConfig({ plugins: [...] })`). One hop through a `const` options
+ * object is resolved; non-literal values are omitted. Null when the project
+ * has no vite config or no matching call.
+ */
+export function getVitePluginOptions(
+  root: string,
+  calleeNames: readonly string[],
+): Record<string, string> | null {
+  const configFile = findViteConfigFile(root);
+  if (configFile === null) {
+    return null;
+  }
+  let source: string;
+  try {
+    source = fs.readFileSync(configFile, "utf8");
+  } catch {
+    return null;
+  }
+  const ast = parseSource(source);
+  if (ast === null) {
+    return null;
+  }
+  const variables = collectVariableInits(ast);
+  const names = new Set(calleeNames);
+  let found: Record<string, string> | null = null;
+  walkAst(ast, [], (node) => {
+    if (found !== null || !t.isCallExpression(node)) {
+      return;
+    }
+    const name = callCalleeName(node);
+    if (name === null || !names.has(name)) {
+      return;
+    }
+    found = stringPropsOf(node.arguments[0] ?? null, variables) ?? {};
+  });
+  return found;
+}
+
+/**
+ * String-literal props of a config module's default-exported object (one hop
+ * through a `const` binding or a `defineConfig({...})`-style call), or null
+ * when the module has no default-exported object.
+ */
+export function getDefaultExportStringProps(
+  filePath: string,
+): Record<string, string> | null {
+  let source: string;
+  try {
+    source = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+  const ast = parseSource(source);
+  if (ast === null) {
+    return null;
+  }
+  const variables = collectVariableInits(ast);
+  let declaration: t.Node | null = null;
+  for (const statement of ast.program.body) {
+    if (t.isExportDefaultDeclaration(statement)) {
+      declaration = statement.declaration;
+    }
+  }
+  if (declaration === null) {
+    return null;
+  }
+  const unwrapped = unwrapExpression(declaration);
+  if (unwrapped && t.isCallExpression(unwrapped)) {
+    return stringPropsOf(unwrapped.arguments[0] ?? null, variables);
+  }
+  return stringPropsOf(unwrapped, variables);
+}
+
 /** The named JSX attribute of an opening element, or null. */
 export function findJsxAttribute(
   node: t.JSXOpeningElement,

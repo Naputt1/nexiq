@@ -25,6 +25,12 @@ export interface ParsedRouteFile {
   kind: RouteFileKind;
   /** For pathless layouts: the layout name without the leading underscore. */
   layoutName: string | null;
+  /**
+   * Dot-notation files whose first segment is a pathless layout marker
+   * (`_auth.profile.tsx`): the layout name without the leading underscore,
+   * which parents this file's row. Null for plain files.
+   */
+  pathlessParentName: string | null;
   /** URL segment markers (static or `:param`) the file contributes. */
   segments: string[];
   /** True when the file is a `.lazy.tsx` variant. */
@@ -33,12 +39,18 @@ export interface ParsedRouteFile {
 
 /**
  * Parse one TanStack route file name into its semantics:
- * `__root.tsx` is the tree root, `index.tsx` the directory's page,
- * `route.tsx` the directory's layout, `_name.tsx` a URL-invisible pathless
- * layout, and other names contribute URL segments where a leading `$` marks a
- * dynamic param and dots nest further segments (`$postId.edit.tsx` ->
- * `/:postId/edit`). A trailing `.lazy` marks the lazy variant of a route.
- * Returns null for non-source files and skipped base names.
+ * `__root.tsx` is the tree root, dot-notation files split into segments
+ * (`$postId.edit.tsx` -> `/:postId/edit`), a trailing `.index` segment
+ * collapses to its parent path (`posts.index.tsx` -> `/posts`) and a trailing
+ * `.route` segment marks the layout for the preceding segments
+ * (`posts.route.tsx` -> the `/posts` layout). A leading `_name` segment is a
+ * URL-invisible pathless layout: alone (`_name.tsx`) it emits the layout row
+ * itself, followed by more segments (`_auth.profile.tsx`) it parents the
+ * leaf at the remaining segments. `(group)` segments are pathless and
+ * contribute nothing; a leading `$` marks a dynamic param. A trailing
+ * `.lazy` marks the lazy variant of a route. Segments starting with `-`
+ * are non-route files. Returns null for non-source files and skipped base
+ * names.
  */
 export function parseRouteFileName(fileName: string): ParsedRouteFile | null {
   const dot = fileName.lastIndexOf(".");
@@ -59,37 +71,65 @@ export function parseRouteFileName(fileName: string): ParsedRouteFile | null {
     return null;
   }
   if (base === "__root") {
-    return { fileName, kind: "root", layoutName: null, segments: [], isLazy };
-  }
-  if (base === "index") {
-    return { fileName, kind: "index", layoutName: null, segments: [], isLazy };
-  }
-  if (base === "route" || base === "lazy") {
     return {
       fileName,
-      kind: "dirLayout",
+      kind: "root",
       layoutName: null,
+      pathlessParentName: null,
       segments: [],
       isLazy,
     };
   }
-  if (base.startsWith("_") && base.length > 1) {
+  let parts = base.split(".");
+  // TanStack ignores files whose name starts with "-".
+  if (parts.some((part) => part.startsWith("-") && part.length > 1)) {
+    return null;
+  }
+  let pathlessParentName: string | null = null;
+  if (
+    parts.length > 1 &&
+    parts[0].startsWith("_") &&
+    parts[0].length > 1
+  ) {
+    pathlessParentName = parts[0].slice(1);
+    parts = parts.slice(1);
+  }
+  let kind: RouteFileKind = "leaf";
+  const last = parts[parts.length - 1];
+  if (last === "index") {
+    kind = "index";
+    parts = parts.slice(0, -1);
+  } else if (last === "route" || (parts.length === 1 && last === "lazy")) {
+    kind = "dirLayout";
+    parts = parts.slice(0, -1);
+  }
+  if (
+    kind === "leaf" &&
+    pathlessParentName === null &&
+    parts.length === 1 &&
+    parts[0].startsWith("_") &&
+    parts[0].length > 1
+  ) {
     return {
       fileName,
       kind: "pathless",
-      layoutName: base.slice(1),
+      layoutName: parts[0].slice(1),
+      pathlessParentName: null,
       segments: [],
       isLazy,
     };
   }
-  const segments = base
-    .split(".")
+  const segments = parts
+    .filter(
+      (part) =>
+        !(part.startsWith("(") && part.endsWith(")") && part.length > 2),
+    )
     .map((part) => (part.startsWith("$") ? `:${part.slice(1)}` : part))
     .filter((part) => part.length > 0 && part !== ":");
-  if (segments.length === 0) {
+  if (kind === "leaf" && segments.length === 0) {
     return null;
   }
-  return { fileName, kind: "leaf", layoutName: null, segments, isLazy };
+  return { fileName, kind, layoutName: null, pathlessParentName, segments, isLazy };
 }
 
 /** Stable identity of a route slot inside one directory, for lazy merging. */
@@ -97,10 +137,7 @@ function slotKey(file: ParsedRouteFile): string {
   if (file.kind === "pathless") {
     return `pathless:${file.layoutName ?? ""}`;
   }
-  if (file.kind === "leaf") {
-    return `leaf:${file.segments.join("/")}`;
-  }
-  return file.kind;
+  return `${file.kind}:${file.segments.join("/")}`;
 }
 
 /** A route slot after merging `.lazy` twins with their non-lazy sibling. */
@@ -138,10 +175,13 @@ export function mergeLazyFiles(files: readonly ParsedRouteFile[]): MergedRouteFi
 /**
  * URL segment a directory name contributes: plain names pass through, a
  * leading `$` marks a dynamic param (`$postId` -> `:postId`) and a leading
- * underscore marks a URL-invisible pathless group (null).
+ * underscore or a `(group)` name marks a URL-invisible pathless group (null).
  */
 export function dirUrlSegment(name: string): string | null {
-  if (name.startsWith("_") && name.length > 1) {
+  if (
+    (name.startsWith("_") && name.length > 1) ||
+    (name.startsWith("(") && name.endsWith(")") && name.length > 2)
+  ) {
     return null;
   }
   if (name.startsWith("$")) {
