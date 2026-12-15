@@ -119,17 +119,30 @@ function urlOf(
     return urlPart(unwrapped, ctx);
   }
   if (unwrapped.type === "Identifier") {
+    // Known string vars resolve verbatim. A bare unknown identifier has
+    // no path shape (a `${name}` placeholder would normalize to "/"
+    // and false-pair), so it stays null here; placeholders apply to
+    // identifier *parts* of concatenated/template urls (urlPart).
     return ctx.stringVars.get(unwrapped.name) ?? null;
   }
   if (unwrapped.type === "TemplateLiteral") {
     let out = unwrapped.quasis[0]?.value.cooked ?? "";
     for (let i = 0; i < unwrapped.expressions.length; i++) {
       const expr = unwrapped.expressions[i];
-      const name =
+      const quasi = unwrapped.quasis[i + 1]?.value.cooked ?? "";
+      const known =
         expr !== undefined && expr.type === "Identifier"
-          ? (ctx.stringVars.get(expr.name) ?? expr.name)
-          : "param";
-      out += `\${${name}}` + (unwrapped.quasis[i + 1]?.value.cooked ?? "");
+          ? ctx.stringVars.get(expr.name)
+          : undefined;
+      if (known !== undefined) {
+        // Splice the known literal directly — wrapping it as `${literal}`
+        // would make normalizeHttpPath strip it as a base slot.
+        out += known + quasi;
+        continue;
+      }
+      const name =
+        expr !== undefined && expr.type === "Identifier" ? expr.name : "param";
+      out += `\${${name}}` + quasi;
     }
     return out;
   }
@@ -200,7 +213,7 @@ function buildContext(ast: t.File): FileContext {
             const baseNode = cfg?.get("baseURL");
             ctx.instances.set(
               name,
-              baseNode !== undefined ? literalString(baseNode) : null,
+              baseNode !== undefined ? urlOf(baseNode, ctx) : null,
             );
             return;
           }

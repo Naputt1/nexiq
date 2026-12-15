@@ -147,3 +147,29 @@ describe("findWrappedHttpCall", () => {
     expect(findWrappedHttpCall(ast, "nope")).toBeNull();
   });
 });
+
+describe("consumer url fidelity (review fixes)", () => {
+  it("splices known string vars in templates verbatim instead of ${literal}", () => {
+    const hits = extractHttpConsumers(
+      parse(`
+        const BASE = "/api";
+        fetch(\`\${BASE}/users\`);
+      `),
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]?.url).toBe("/api/users");
+  });
+
+  it("resolves an axios instance baseURL bound via a string variable", () => {
+    const hits = extractHttpConsumers(
+      parse(`
+        import axios from "axios";
+        const API_BASE = "/api/v1";
+        const api = axios.create({ baseURL: API_BASE });
+        api.get("/users");
+      `),
+    );
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({ url: "/users", baseURL: "/api/v1" });
+  });
+});

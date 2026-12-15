@@ -74,6 +74,60 @@ export function resolveRelativeImport(
 }
 
 /**
+ * Map of exported name -> local binding name for a module AST: covers
+ * `export const x`, `export function f`, `export { x as y }`, and
+ * `export default x` (key `"default"`). Mount-fact receivers must use
+ * the *target file's* local name — the importer's alias differs for
+ * default imports and aliased named imports.
+ */
+export function exportedLocalNames(ast: t.File): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const stmt of ast.program.body) {
+    if (stmt.type === "ExportNamedDeclaration") {
+      const decl = stmt.declaration;
+      if (decl !== null && decl !== undefined) {
+        if (decl.type === "VariableDeclaration") {
+          for (const declarator of decl.declarations) {
+            if (declarator.id.type === "Identifier") {
+              names.set(declarator.id.name, declarator.id.name);
+            }
+          }
+        } else if (
+          decl.type === "FunctionDeclaration" ||
+          decl.type === "ClassDeclaration"
+        ) {
+          const declId = decl.id;
+          if (declId !== null && declId !== undefined) {
+            names.set(declId.name, declId.name);
+          }
+        }
+      }
+      for (const specifier of stmt.specifiers) {
+        if (specifier.type === "ExportSpecifier") {
+          const exported =
+            specifier.exported.type === "Identifier"
+              ? specifier.exported.name
+              : null;
+          const local =
+            specifier.local.type === "Identifier"
+              ? specifier.local.name
+              : null;
+          if (exported !== null && local !== null) {
+            names.set(exported, local);
+          }
+        }
+      }
+    } else if (stmt.type === "ExportDefaultDeclaration") {
+      const decl = stmt.declaration;
+      if (decl.type === "Identifier") {
+        names.set("default", decl.name);
+      }
+    }
+  }
+  return names;
+}
+
+/**
  * Normalize a route path to the leading-slash, no-trailing-slash form used by
  * `routes.path_pattern` (e.g. "users//:id/" -> "/users/:id"). Dot segments are
  * resolved; an empty result is the root path "/".
@@ -263,10 +317,19 @@ export function findFileRow(
     return null;
   }
   const placeholders = candidates.map(() => "?").join(", ");
-  const row = db
-    .prepare(`SELECT id, path FROM files WHERE path IN (${placeholders}) LIMIT 1`)
-    .get(...candidates) as FileLookup | undefined;
-  return row ?? null;
+  const rows = db
+    .prepare(`SELECT id, path FROM files WHERE path IN (${placeholders})`)
+    .all(...candidates) as FileLookup[];
+  // Candidate order is the caller's priority order; pick the first
+  // candidate that has a row instead of relying on storage order.
+  const byPath = new Map(rows.map((row) => [row.path, row]));
+  for (const candidate of candidates) {
+    const row = byPath.get(candidate);
+    if (row) {
+      return row;
+    }
+  }
+  return null;
 }
 
 /**
@@ -810,18 +873,27 @@ export function getVitePluginOptions(
   }
   const variables = collectVariableInits(ast);
   const names = new Set(calleeNames);
-  let found: Record<string, string> | null = null;
+  // Merge across every matching call (later calls win per key) so a
+  // config that calls the plugin more than once — or calls it under two
+  // alias names — resolves deterministically instead of depending on
+  // traversal order.
+  const merged: Record<string, string> = {};
+  let seen = false;
   walkAst(ast, [], (node) => {
-    if (found !== null || !t.isCallExpression(node)) {
+    if (!t.isCallExpression(node)) {
       return;
     }
     const name = callCalleeName(node);
     if (name === null || !names.has(name)) {
       return;
     }
-    found = stringPropsOf(node.arguments[0] ?? null, variables) ?? {};
+    seen = true;
+    Object.assign(
+      merged,
+      stringPropsOf(node.arguments[0] ?? null, variables) ?? {},
+    );
   });
-  return found;
+  return seen ? merged : null;
 }
 
 /**

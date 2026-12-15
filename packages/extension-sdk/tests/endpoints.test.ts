@@ -92,6 +92,21 @@ describe("normalizeHttpPath", () => {
     });
   });
 
+  it("strips query strings and fragments from the route identity", () => {
+    expect(normalizeHttpPath("/users?active=${x}")).toEqual({
+      path: "/users",
+      paramNames: [],
+    });
+    expect(normalizeHttpPath("/users#section")).toEqual({
+      path: "/users",
+      paramNames: [],
+    });
+    expect(normalizeHttpPath("/users/${id}?tab=${tab}")).toEqual({
+      path: "/users/{p1}",
+      paramNames: ["id"],
+    });
+  });
+
   it("handles root, trailing slash, quotes, and missing leading slash", () => {
     expect(normalizeHttpPath("/")).toEqual({ path: "/", paramNames: [] });
     expect(normalizeHttpPath("/users/")).toEqual({
@@ -348,6 +363,27 @@ describe("applyMountFacts", () => {
     ).toEqual([mounted]);
     expect(applyMountFacts([mounted], [])).toEqual([mounted]);
   });
+
+  it("expands a receiver mounted at several prefixes into one row each", async () => {
+    const { applyMountFacts } = await import("../src/endpoints.js");
+    const mounted = provider({
+      path: "/users",
+      id: buildHttpContractId("GET", "/users"),
+      filePath: "src/routes/users.ts",
+      data: { router: "usersRouter" },
+    });
+    const result = applyMountFacts([mounted], [
+      { targetFile: "src/routes/users.ts", receiver: "usersRouter", prefix: "/v1" },
+      { targetFile: "src/routes/users.ts", receiver: "usersRouter", prefix: "/v2" },
+      // Duplicate fact for an existing prefix does not duplicate the row.
+      { targetFile: "src/routes/users.ts", receiver: "usersRouter", prefix: "/v1" },
+    ]);
+    expect(result.map((c) => c.id)).toEqual([
+      "http::GET::/v1/users",
+      "http::GET::/v2/users",
+    ]);
+    expect(result.map((c) => c.data?.mountPrefix)).toEqual(["/v1", "/v2"]);
+  });
 });
 
 describe("createGetEndpointsTool", () => {
@@ -412,7 +448,9 @@ describe("createGetEndpointsTool", () => {
       {
         contract_id: "http::GET::/users/{p1}",
         provider: "http::GET::/users/{p1}",
+        provider_framework: "express",
         consumer: "http::GET::/users/{p1}",
+        consumer_framework: "fetch",
       },
     ]);
   });
