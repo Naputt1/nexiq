@@ -1072,7 +1072,9 @@ export class BackendServer {
     if (dirtyFiles !== undefined) {
       if (dirtyFiles.length === 0) return undefined;
       const dirty = new Set(
-        dirtyFiles.map((file) => path.resolve(resolvedPath, file)),
+        dirtyFiles.map((file) =>
+          BackendServer.normalizeScopePath(resolvedPath, file),
+        ),
       );
       const intersects = await this.scopeIntersectsDirtyFiles(
         toolCall.name,
@@ -1099,6 +1101,22 @@ export class BackendServer {
    * (id-based lookups, free-text tasks, transitive traversals, extension
    * tools) return `undefined` and always take the bounded wait.
    */
+  /**
+   * Normalize a file path for dirty-scope comparison: DB-stored paths are
+   * project-relative with a leading slash (`/src/App.tsx`), watcher paths
+   * are absolute. A plain `path.resolve(root, "/src/App.tsx")` discards
+   * the root, so strip the leading slash unless already under the root.
+   */
+  private static normalizeScopePath(resolvedPath: string, file: string): string {
+    if (
+      file === resolvedPath ||
+      file.startsWith(resolvedPath + path.sep)
+    ) {
+      return path.resolve(file);
+    }
+    return path.resolve(resolvedPath, file.replace(/^\/+/, ""));
+  }
+
   private static symbolNamesForTool(
     toolName: string,
     args: Record<string, unknown>,
@@ -1147,7 +1165,7 @@ export class BackendServer {
     dirtyFiles: Set<string>,
   ): Promise<boolean> {
     const normalize = (file: string): string =>
-      path.resolve(resolvedPath, file);
+      BackendServer.normalizeScopePath(resolvedPath, file);
     try {
       if (toolName === "get_file_imports") {
         const filePath = args.filePath;

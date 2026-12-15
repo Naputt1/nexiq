@@ -948,9 +948,9 @@ export class ProjectManager {
   /** How long a graph query may wait out a watcher re-analysis (ms). */
   private staleWaitMs(): number {
     const raw = process.env.NEXIQ_STALE_WAIT_MS;
-    if (raw === undefined) return 3000;
+    if (raw === undefined) return 8000;
     const parsed = Number.parseInt(raw, 10);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 3000;
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 8000;
   }
 
   /**

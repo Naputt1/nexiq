@@ -244,6 +244,52 @@ describe("BackendServer", () => {
       expect(String(structured.partialReason)).toContain("stale");
     });
 
+    it("gates when DB paths carry the leading-slash project-relative form", async () => {
+      // Regression: DB-stored files look like "/src/Usage.tsx" while watcher
+      // dirty paths are absolute ("/test/src/Usage.tsx"). A plain
+      // path.resolve(root, "/src/Usage.tsx") discards the root, so the
+      // intersection was missed and the wait skipped.
+      vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
+        "/test/src/Usage.tsx",
+      ]);
+      vi.mocked(mockProjectManager.waitForWatcherIdle).mockResolvedValue({
+        idle: false,
+        dirtyAt: 1,
+      });
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            kind: "component",
+            name: "App",
+            file: "/src/App.tsx",
+            loc: { line: 1, column: 1 },
+          },
+        ],
+        externalUsages: [
+          {
+            kind: "render",
+            name: "App",
+            file: "/src/Usage.tsx",
+            loc: { line: 2, column: 1 },
+          },
+        ],
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "App" },
+      });
+
+      expect(mockProjectManager.waitForWatcherIdle).toHaveBeenCalledTimes(1);
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+      expect(structured.completeness).toBe("partial");
+    });
+
     it("gates when the symbol cannot be resolved against the stale graph", async () => {
       vi.mocked(mockProjectManager.getDirtyFiles).mockReturnValue([
         "/test/src/Dirty.tsx",

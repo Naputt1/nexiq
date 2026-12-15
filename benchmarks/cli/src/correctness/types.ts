@@ -121,6 +121,17 @@ export interface ScoredResult {
   /** recall < 1 with no incompleteness signal from the tool/agent. */
   silentMiss: boolean;
   flagged: boolean;
+  /** Agent runs only: local tiktoken estimate, each message counted once. */
+  localTokens?: number;
+  /**
+   * Agent runs only: provider usage summed across turns (prompt includes
+   * re-sent history). Present only when every turn reported usage.
+   */
+  apiPromptTokens?: number;
+  apiCompletionTokens?: number;
+  apiTotalTokens?: number;
+  /** Agent runs only: MCP tool calls made during the run. */
+  toolCalls?: number;
 }
 
 export interface AggregateScore {
@@ -133,6 +144,22 @@ export interface AggregateScore {
   hardMacroF1: number;
   /** Number of non-direct queries the hard macro-F1 was computed over; 0 means the hard gate is not meaningful for the selected subset. */
   hardCount: number;
+  /** Agent runs only: mean local-token estimate over runs that recorded one; 0 for tool-layer aggregates. */
+  meanLocalTokens: number;
+  /** Agent runs only: mean summed API total tokens; null when no run recorded complete API usage. */
+  meanApiTotalTokens: number | null;
+  /** Agent runs only: total MCP tool calls across runs; 0 for tool-layer aggregates. */
+  totalToolCalls: number;
+}
+
+/** Percent token/call savings of the nexiq arm vs grep; null when not computable. */
+export interface TokenSavings {
+  /** From summed provider usage (true consumption incl. re-sent history). */
+  apiPct: number | null;
+  /** From the local once-per-message tiktoken estimate. */
+  localPct: number | null;
+  /** From total MCP tool calls. */
+  callsPct: number | null;
 }
 
 export interface GateResult {

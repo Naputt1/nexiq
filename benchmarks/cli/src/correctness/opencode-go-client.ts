@@ -6,14 +6,22 @@ import type {
   ChatCompletionCreateParamsNonStreaming,
   ChatCompletionMessageParam,
 } from "openai/resources/chat/completions";
-import type { BenchmarkStep, LlmClient, ToolCall } from "../runner.js";
+import type {
+  BenchmarkStep,
+  ChatUsage,
+  LlmClient,
+  ToolCall,
+} from "../runner.js";
 
 /**
  * The correctness test runs on exactly one model: DeepSeek V4.1 Flash served
  * by OpenCode Go. No other model is used for the agent layer.
  */
-export const TEST_MODEL = "deepseek-v4.1-flash";
-export const TEST_MODEL_DISPLAY = "DeepSeek V4.1 Flash (OpenCode Go)";
+export const TEST_MODEL =
+  process.env.NEXIQ_BENCH_MODEL ?? "deepseek-v4.1-flash";
+export const TEST_MODEL_DISPLAY =
+  process.env.NEXIQ_BENCH_MODEL ??
+  "DeepSeek V4.1 Flash (OpenCode Go)";
 export const OPENCODE_GO_BASE_URL =
   process.env.OPENCODE_GO_BASE_URL ?? "http://127.0.0.1:17321/v1";
 
@@ -60,7 +68,7 @@ export class OpenCodeGoClient implements LlmClient {
   async chat(
     messages: BenchmarkStep[],
     tools: unknown[],
-  ): Promise<{ content?: string; toolCalls?: ToolCall[] }> {
+  ): Promise<{ content?: string; toolCalls?: ToolCall[]; usage?: ChatUsage }> {
     const formattedMessages: ChatCompletionMessageParam[] = messages.map((m) => {
       if (m.role === "tool") {
         return {
@@ -118,9 +126,21 @@ export class OpenCodeGoClient implements LlmClient {
         arguments: JSON.parse(call.function.arguments) as unknown,
       }));
 
+    const rawUsage = response.usage;
+    const usage: ChatUsage | undefined = rawUsage
+      ? {
+          promptTokens: rawUsage.prompt_tokens,
+          completionTokens: rawUsage.completion_tokens,
+          totalTokens:
+            rawUsage.total_tokens ??
+            rawUsage.prompt_tokens + rawUsage.completion_tokens,
+        }
+      : undefined;
+
     return {
       content: message.content || undefined,
       toolCalls,
+      usage,
     };
   }
 }

@@ -644,3 +644,68 @@ Findings:
 No README claim updated. Next: fix #147 (suppress subProject scoping for
 find_unused_exports or return partial + unanalysed-sibling reason), then
 re-run the F-series only.
+
+## Phase 10 — harness token persistence (2026-12-13, #266/#267)
+
+The harness now persists per-run token totals: provider `usage` summed
+across turns (`api*Tokens`, present only when every turn reported), the
+local once-per-message tiktoken estimate (`localTokens`), and MCP tool-call
+counts; aggregates expose means and `tokenSavings` (api/local/calls % vs
+grep) stored in every result artifact. Before this, totals were printed to
+console and dropped by the scorer, so README figures traced only to
+intermediate run traces.
+
+Evergreen rerun attempted 2026-12-13: tool layer refreshed cleanly
+(macro-F1 0.78, hard-F1 0.90, recall 1.00, silent-miss 0%); the agent layer
+could not run — the model gateway returned 429 (monthly OpenCode Go usage
+limit, resets ~1d 9h). All agent entries are recorded errors with
+`tokenSavings: null` (honest absence, not zeros). Agent rerun under current
+skills (post stale-gate/batch/descriptions) remains pending quota; README
+token figures carry a staleness note until then.
+
+Same session, server-side: dirty-scope path normalization fixed (#267) and
+`NEXIQ_STALE_WAIT_MS` default raised 3000 → 8000 ms after measuring warm
+re-analysis on the large fixture at 4.75–5.18 s.
+
+## Phase 11 — full rerun on the second OpenCode Go account (2026-12-13)
+
+Both corpora rerun end-to-end (1 trial per arm per query; steering still
+asymmetric — only the nexiq arm gets the extra guidance). The 429s cleared
+after switching the `.env`-pinned key to the second account; no run in
+either suite errored on quota.
+
+Artifacts: evergreen `correctness_2026-12-13T15-58-43.452Z.json`,
+tuned `correctness_2026-12-13T17-10-01.008Z.json`. Same suites under
+Muse Ember 1.1 Free (`NEXIQ_BENCH_MODEL=muse-ember-1.1-free`):
+evergreen `correctness_2026-12-13T17-38-32.759Z.json` (agent 0.66 vs
+0.51, advantage +0.15; API −93.3%, local −20.5%, calls −10.7%) and
+tuned `correctness_2026-12-13T18-08-44.989Z.json` (agent 0.88 vs 0.86,
+advantage +0.02, silent-miss 4% both arms; API −39.9%, local −45.5%,
+calls +35.4%; tool hard-F1 0.85 again). Accuracy advantage is
+model-dependent; the token deficit is not — see
+`plan/agent-cost-next-phase.md` for per-query attribution.
+
+| corpus | arm | macro-F1 | mean API tok | mean local tok | calls |
+|---|---|---|---|---|---|
+| tuned (n=27) | nexiq | 0.81 | 156,477 | 22,808 | 196 |
+| tuned (n=27) | grep | 0.87 | 89,969 | 15,757 | 229 |
+| tuned (n=27) | savings vs grep | −0.06 F1 | **−73.9%** | −44.7% | +14.4% |
+| evergreen (n=10) | nexiq | 0.59 | 198,274 | 23,183 | 97 |
+| evergreen (n=10) | grep | 0.66 | 78,544 | 14,432 | 80 |
+| evergreen (n=10) | savings vs grep | −0.07 F1 | **−152.4%** | −60.6% | −21.2% |
+
+Tool layer: evergreen hard-F1 0.90 (PASS), silent-miss 0%; tuned hard-F1
+0.85 (FAIL vs 0.90 gate), silent-miss 4%. Agent gate (+0.20 advantage)
+fails on both corpora; VERDICT: STOP stands.
+
+Reading: under provider-reported usage — the counting that bills — the
+agent-loop cost advantage **does not currently hold on either corpus**,
+and the older −35%/−23% figures (local once-per-message estimates from a
+prior harness and skills) are withdrawn from the README. Even the local
+estimate is now negative on both corpora, so this is not only a counting
+artifact: the nexiq arm iterates with larger tool results and pays
+history re-sends each turn. The graph tool layer itself remains accurate
+(low silent-miss); the leak is agent iteration behavior. Next steps:
+symmetric-steering ablation (is the gap the extra guidance?), per-query
+cost attribution on the worst nexiq-arm queries, then a ≥3-trial rerun
+before any cost claim returns.
