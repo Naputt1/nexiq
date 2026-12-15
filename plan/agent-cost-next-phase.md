@@ -38,7 +38,11 @@ symptom-only prompts, hidden-test verify. Nexiq verified 5/6 vs grep 2/6;
 tokens: fade api +19.3%/local +34.6%, btw api −4.3%/local +10.7% — verification
 rate is the nexiq win on ambiguous tasks; absolutes dominated by agent
 iteration thrash (history replay), not tool payloads. Next candidates:
-retail-dashboard tasks, agent finish-discipline.
+retail-dashboard tasks, agent finish-discipline. Third task added
+2026-12-15 (lead-digest-popup-opaque, React, upstream #7713): nexiq 2/3
+vs grep 0/3 (api −4.9%, local +23.2%); suite now nexiq 7/9 vs grep 2/9.
+Retail harvest shelved — app is Angular, where the nexiq graph is TS-only
+(no template bindings); revisit only as an explicit stress test.
 Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,

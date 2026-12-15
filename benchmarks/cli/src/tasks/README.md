@@ -13,6 +13,7 @@ decides pass/fail. Token accounting matches the correctness harness
 |---|---|---|---|
 | `chat-table-edge-fade` | `c7e4188ede` (openchamber v2.8.2) | `node --test scripts/perf/markdown-table.browser.test.mjs` (CDP/Chrome) | CSS-inset symptom only |
 | `btw-mobile-keyboard` | `aa45f5e7b1` (pre-#8661) | `bun test packages/ui/src/components/chat/useMobileAutocompleteMaxHeight.test.tsx` | mobile keyboard oscillation symptom only |
+| `lead-digest-popup-opaque` | `f613498eff` (pre-#7713) | `bun test src/styles/designSystem.surfaces.test.ts` | see-through popover symptom only (issue #7712) |
 
 Source worktrees live outside this repo (`/Users/naputt/code/openchamber-*`);
 defs in `src/tasks/tasks.ts` carry absolute paths and pinned SHAs.
@@ -64,11 +65,22 @@ Savings: api −4.3% (nexiq more), local +10.7%, calls −29.0%. Nexiq trial 1
 never edited; trials 2–3 independently recreated the upstream fix shape
 (same hook/test filenames). Grep trial 2 verified with a near-identical file set.
 
+### lead-digest-popup-opaque — `results/tasks_2026-12-15T02-37-10.011Z.json`
+
+| arm | verified | mean API | mean local | calls | turns |
+|---|---|---|---|---|---|
+| nexiq | **2/3** | 2,656,291 | 132,822 | 45 | 30 |
+| grep | 0/3 | 2,532,524 | 172,890 | 32 | 30 |
+
+Savings: api −4.9% (nexiq more), local +23.2%, calls −40.6%. All three grep
+trials ended `changed=0` — the agent never edited anything. Nexiq trial 3
+edited 4 files but failed the surface-pairing assertion.
+
 ### Reading these numbers
 
-- **Verification rate is the headline**: nexiq 5/6 vs grep 2/6 across both
-  tasks. On ambiguous symptom-only prompts, graph discovery reliably locates
-  the edit site; grep sometimes never finds it.
+- **Verification rate is the headline**: nexiq 7/9 vs grep 2/9 across the
+  three tasks. On ambiguous symptom-only prompts, graph discovery reliably
+  locates the edit site; grep frequently never edits at all.
 - **Token absolutes are inflated by agent behavior, not tool size**: most
   trials run 22–30 iterations (verifying via shell, thrashing on cwd), and
   provider history replay multiplies unique content ~15–20×. Relative
