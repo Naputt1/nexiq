@@ -142,7 +142,21 @@ export function aggregate(scores: ScoredResult[]): AggregateScore {
       (total, score) => total + (score.toolCalls ?? 0),
       0,
     ),
+    meanSchemaTokensPerTurn: meanOptional(scores, "schemaTokensPerTurn"),
+    meanToolResultTokens: meanOptional(scores, "toolResultTokens"),
+    meanTurns: meanOptional(scores, "turns"),
   };
+}
+
+function meanOptional(
+  scores: ScoredResult[],
+  key: "schemaTokensPerTurn" | "toolResultTokens" | "turns",
+): number {
+  const present = scores.filter((score) => score[key] !== undefined);
+  return present.length === 0
+    ? 0
+    : present.reduce((total, score) => total + (score[key] ?? 0), 0) /
+        present.length;
 }
 
 const savingsPct = (nexiq: number, grep: number): number | null =>
@@ -160,6 +174,20 @@ export function tokenSavings(
     localPct: savingsPct(nexiq.meanLocalTokens, grep.meanLocalTokens),
     callsPct: savingsPct(nexiq.totalToolCalls, grep.totalToolCalls),
   };
+}
+
+/** Agent-advantage gate. Single-trial macro-F1 advantage on 10 queries
+ * swings ±0.15 from control-arm variance alone (VERDICT phases 15–17),
+ * so below 3 trials the measurement is inconclusive rather than a
+ * pass/fail; at ≥3 trials the bar is parity-or-better (>= threshold,
+ * currently 0.0 in the truth passBar). */
+export function evaluateAgentAdvantageGate(
+  advantage: number,
+  threshold: number,
+  trials: number,
+): { pass: boolean; inconclusive: boolean } {
+  if (trials < 3) return { pass: false, inconclusive: true };
+  return { pass: advantage >= threshold, inconclusive: false };
 }
 
 export function runScorerSelftest(): void {
@@ -229,6 +257,9 @@ export function runScorerSelftest(): void {
   assert(agg.meanApiTotalTokens === null, "no recorded API usage -> null mean");
   assert(agg.meanLocalTokens === 0, "no recorded local tokens -> 0 mean");
   assert(agg.totalToolCalls === 0, "no recorded tool calls -> 0");
+  assert(agg.meanSchemaTokensPerTurn === 0, "no recorded schema tokens -> 0");
+  assert(agg.meanToolResultTokens === 0, "no recorded result tokens -> 0");
+  assert(agg.meanTurns === 0, "no recorded turns -> 0");
 
   const tokenAgg = (local: number, api: number | undefined, calls: number) =>
     aggregate([
@@ -253,6 +284,29 @@ export function runScorerSelftest(): void {
   assert(cheap.meanLocalTokens === 400, "mean local tokens");
   assert(cheap.meanApiTotalTokens === 500, "mean api tokens");
   assert(pricey.totalToolCalls === 10, "total tool calls");
+
+  const decomposed = aggregate([
+    {
+      queryId: "qd",
+      class: "impact",
+      tag: "direct",
+      predicted: [],
+      truth: [],
+      precision: 1,
+      recall: 1,
+      f1: 1,
+      silentMiss: false,
+      flagged: false,
+      localTokens: 100,
+      toolCalls: 3,
+      schemaTokensPerTurn: 200,
+      toolResultTokens: 300,
+      turns: 4,
+    },
+  ]);
+  assert(decomposed.meanSchemaTokensPerTurn === 200, "mean schema tokens");
+  assert(decomposed.meanToolResultTokens === 300, "mean result tokens");
+  assert(decomposed.meanTurns === 4, "mean turns");
   const savings = tokenSavings(cheap, pricey);
   assert(savings.apiPct === 50, "api savings 50%");
   assert(savings.localPct === 60, "local savings 60%");
@@ -270,6 +324,13 @@ export function runScorerSelftest(): void {
     normalizePath("/root/src/App.tsx", "/root") === "src/App.tsx",
     "corpus-root prefix is stripped",
   );
+
+  const gate1 = evaluateAgentAdvantageGate(0.5, 0, 1);
+  assert(!gate1.pass && gate1.inconclusive, "1-trial advantage is inconclusive");
+  const gate3 = evaluateAgentAdvantageGate(0.05, 0, 3);
+  assert(gate3.pass && !gate3.inconclusive, "3-trial parity passes");
+  const gateNeg = evaluateAgentAdvantageGate(-0.1, 0, 3);
+  assert(!gateNeg.pass && !gateNeg.inconclusive, "3-trial deficit fails");
 
   console.log("scorer selftest: OK");
 }

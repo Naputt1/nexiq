@@ -95,6 +95,60 @@ describe("buildSystemPrompt", () => {
     expect(prompt).not.toContain("Declared workspace package roots");
   });
 
+  it("adds the symmetric grep strategy only when grepSteer is set", () => {
+    const base = {
+      projectRoot,
+      extractor: "definitionFiles" as const,
+      steer: false,
+      declaredSubProjects: [],
+    };
+    const plain = buildSystemPrompt(base);
+    expect(plain).not.toContain("TARGETED SEARCH FIRST");
+    const steered = buildSystemPrompt({ ...base, grepSteer: true });
+    expect(steered).toContain("TARGETED SEARCH FIRST");
+    expect(steered).not.toContain("GRAPH FIRST");
+  });
+
+  it("carries the skill call-budget rule in both steered arms, and only there", () => {
+    const base = {
+      projectRoot,
+      extractor: "definitionFiles" as const,
+      declaredSubProjects: [],
+    };
+    const plain = buildSystemPrompt({ ...base, steer: false });
+    expect(plain).not.toContain("BUDGET YOUR CALLS");
+
+    const graph = buildSystemPrompt({ ...base, steer: true });
+    expect(graph).toContain("BUDGET YOUR CALLS");
+    expect(graph).toContain("~6 calls");
+    expect(graph).toContain("queries[]");
+    expect(graph).toContain("get_task_context");
+    expect(graph).toContain("do not chain into get_task_context/get_relations");
+    // Impact precision: exclude non-shipped-source usages, prefer renders.
+    expect(graph).toContain("pass exclude patterns to get_symbol_info");
+    expect(graph).toContain("*.stories.*");
+    expect(graph).toContain('kind "render"');
+
+    const grep = buildSystemPrompt({ ...base, steer: false, grepSteer: true });
+    expect(grep).toContain("BUDGET YOUR CALLS");
+    expect(grep).toContain("~6 calls");
+    expect(grep).not.toContain("get_task_context");
+    expect(grep).not.toContain("queries[]");
+    expect(grep).not.toContain("get_change_impact");
+    expect(grep).not.toContain("*.stories.*");
+
+    // Never-empty is arm-neutral (negative-answer rule ships always).
+    for (const prompt of [plain, graph, grep]) {
+      expect(prompt).toContain("uncertainty is not emptiness");
+    }
+    expect(plain).not.toContain("*.stories.*");
+
+    // Commit-early guidance ships in both steered budget paragraphs.
+    expect(graph).toContain("Commit early");
+    expect(grep).toContain("Commit early");
+    expect(plain).not.toContain("Commit early");
+  });
+
   it("tells the agent not to guess barrel paths", () => {
     const prompt = buildSystemPrompt({
       projectRoot,

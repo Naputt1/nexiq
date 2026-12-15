@@ -261,6 +261,11 @@ export interface CancelAnalysisArgs {
   subProject?: string;
 }
 
+export interface ToolsSearchArgs {
+  query?: string;
+  names?: string[];
+}
+
 export interface ToolArgsMap {
   get_analysis_status: GetAnalysisStatusArgs;
   cancel_analysis: CancelAnalysisArgs;
@@ -293,6 +298,7 @@ export interface ToolArgsMap {
   write_file: WriteFileArgs;
   replace_file_content: ReplaceFileContentArgs;
   multi_replace_file_content: MultiReplaceFileContentArgs;
+  tools_search: ToolsSearchArgs;
 }
 
 type KnownToolCall = {
@@ -347,12 +353,219 @@ const DEFAULT_EXCLUDES = [
   "**/.nexiq/**",
 ];
 
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: unknown;
+  outputSchema?: unknown;
+}
+
+export type ToolProfile = "full" | "core" | "minimal";
+
+/**
+ * Tools listed by default under the `core` profile: the discovery/traversal
+ * set the skill steers agents to, plus bounded file fallback. Everything
+ * else (edits, shell, labels, package/file niche queries, extension tools)
+ * stays callable but unlisted, discoverable via `tools_search`. Tool
+ * schemas are re-sent every turn, so listing fewer tools is a per-turn
+ * token saving independent of result size.
+ */
+export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "get_task_context",
+  "find_entity",
+  "get_symbol_info",
+  "get_field_accesses",
+  "get_prop_definitions",
+  "get_relations",
+  "get_component_hierarchy",
+  "trace_data_flow",
+  "get_change_impact",
+  "find_unused_exports",
+  "get_symbol_content",
+  "find_files",
+  "get_workspace_info",
+  "get_analysis_status",
+  "list_directory",
+  "read_file",
+  "grep_search",
+]);
+
+/**
+ * Tools listed by default under the `minimal` profile: the discovery
+ * essentials for read-only agents (task context, identity/symbol lookup,
+ * bounded source, file fallback). Traversal/impact tools (`get_relations`,
+ * `trace_data_flow`, `get_change_impact`, …) are deferred but discoverable
+ * via `tools_search`, exactly as under `core`.
+ */
+export const MINIMAL_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "get_task_context",
+  "find_entity",
+  "get_symbol_info",
+  "get_symbol_content",
+  "find_files",
+  "get_workspace_info",
+  "get_analysis_status",
+  "list_directory",
+  "read_file",
+  "grep_search",
+]);
+
+/** Names listed by default under a reduced profile (`full` lists everything). */
+export function listedToolNames(profile: ToolProfile): ReadonlySet<string> {
+  if (profile === "core") return CORE_TOOL_NAMES;
+  if (profile === "minimal") return MINIMAL_TOOL_NAMES;
+  return new Set();
+}
+
+export const TOOLS_SEARCH_TOOL: ToolDefinition = {
+  name: "tools_search",
+  description:
+    "Search tools not listed by default (core/minimal profiles); returns full schemas for matches, callable by name. Empty query lists available deferred names. query grammar: `select:a,b` exact tools, `+name` always include, else keyword on name/description. names[] also exact-selects.",
+  inputSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description: "Keyword matched against deferred tool names and descriptions",
+      },
+      names: {
+        type: "array",
+        items: { type: "string" },
+        description: "Exact deferred tool names to return schemas for",
+      },
+    },
+  },
+  outputSchema: {
+    type: "object",
+    properties: {
+      tools: { type: "array" },
+      totalDeferred: { type: "number" },
+      truncated: { type: "boolean" },
+      available: { type: "array", items: { type: "string" } },
+      hint: { type: "string" },
+    },
+  },
+};
+
+export function resolveToolProfile(
+  envValue: string | undefined,
+): ToolProfile {
+  const value = envValue?.trim().toLowerCase();
+  return value === "core" || value === "minimal" ? value : "full";
+}
+
+export function applyToolProfile(
+  tools: ToolDefinition[],
+  profile: ToolProfile,
+): ToolDefinition[] {
+  if (profile === "full") {
+    return tools;
+  }
+  const listed = listedToolNames(profile);
+  const kept = tools.filter((tool) => listed.has(tool.name));
+  return [...kept, TOOLS_SEARCH_TOOL];
+}
+
+export interface DeferredToolSearchResult {
+  tools: ToolDefinition[];
+  totalDeferred: number;
+  truncated: boolean;
+  /** Every deferred tool name — browse mode (empty query) returns these
+   * without schemas so the agent can pick what to expand. */
+  available: string[];
+}
+
+export function searchDeferredTools(
+  tools: ToolDefinition[],
+  query: string | undefined,
+  names: string[] | undefined,
+  profile: ToolProfile = "core",
+): DeferredToolSearchResult {
+  // Under `full` nothing is deferred; under reduced profiles the deferred
+  // set is everything the active profile does not list.
+  const listed = profile === "full" ? null : listedToolNames(profile);
+  const deferred =
+    listed === null ? [] : tools.filter((tool) => !listed.has(tool.name));
+  const available = deferred.map((tool) => tool.name);
+
+  // Query grammar: `select:a,b` exact-selects; `+name` tokens are always
+  // included; any remaining text is a keyword matched against
+  // name+description (name hits outrank description hits). names[] is
+  // exact-select too. Required/exact matches come first, in ask order.
+  const exact: string[] = [];
+  const required: string[] = [];
+  const keywordTokens: string[] = [];
+  const raw = query?.trim() ?? "";
+  const isSelect = /^select:/i.test(raw);
+  const body = isSelect ? raw.slice("select:".length) : raw;
+  for (const token of body.split(/[\s,]+/).filter((t) => t.length > 0)) {
+    if (token.startsWith("+")) required.push(token.slice(1));
+    else if (isSelect) exact.push(token);
+    else keywordTokens.push(token);
+  }
+  for (const name of names ?? []) {
+    const trimmed = name.trim();
+    if (trimmed.length > 0) exact.push(trimmed);
+  }
+  const keyword = keywordTokens.join(" ").toLowerCase();
+
+  const ranked: ToolDefinition[] = [];
+  const seen = new Set<string>();
+  const push = (tool: ToolDefinition): void => {
+    if (!seen.has(tool.name)) {
+      seen.add(tool.name);
+      ranked.push(tool);
+    }
+  };
+  for (const name of [...required, ...exact]) {
+    const tool = deferred.find((t) => t.name === name);
+    if (tool) push(tool);
+  }
+  if (keyword.length > 0) {
+    const scored = deferred
+      .filter((tool) => !seen.has(tool.name))
+      .map((tool) => ({
+        tool,
+        score:
+          (tool.name.toLowerCase().includes(keyword) ? 2 : 0) +
+          (tool.description.toLowerCase().includes(keyword) ? 1 : 0),
+      }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score);
+    for (const { tool } of scored) push(tool);
+  }
+  const capped = ranked.slice(0, 20);
+  return {
+    tools: capped,
+    totalDeferred: deferred.length,
+    truncated: ranked.length > capped.length,
+    available,
+  };
+}
+
+/** Result-size diet caps, applied at the handler layer only. The PM stays
+ * complete for internal consumers (stale-gate scope checks, task context);
+ * truncation downgrades verified→partial and preserves true totals. */
+const MAX_SYMBOL_LIST = 50;
+const MAX_RELATION_EDGES = 100;
+const MAX_FIELD_ACCESSES = 50;
+
+function joinReasons(
+  ...parts: Array<string | undefined>
+): string | undefined {
+  const kept = parts.filter(
+    (p): p is string => p !== undefined && p.length > 0,
+  );
+  return kept.length > 0 ? kept.join(" ") : undefined;
+}
+
 export class BackendServer {
   private mcpServer: Server;
   private wss: WebSocketServer | null = null;
   private uiConnections = 0;
   private mcpConnected = false;
   private exitTimeout: NodeJS.Timeout | null = null;
+  private buildAllTools: (() => ToolDefinition[]) | undefined;
 
   constructor(
     private projectManager: ProjectManager,
@@ -373,9 +586,13 @@ export class BackendServer {
     this.setupMcpHandlers();
   }
 
+  private toolProfile(): ToolProfile {
+    return resolveToolProfile(process.env.NEXIQ_TOOL_PROFILE);
+  }
+
   private setupMcpHandlers() {
-    this.mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
-      const baseTools = [
+    const buildAllTools = (): ToolDefinition[] => {
+      const baseTools: ToolDefinition[] = [
         {
           name: "get_symbol_info",
           description: "Get symbol definitions and usages. Usages include tests and identifier references (imports, expression-position), not just JSX renders — get_component_hierarchy is render-only. references lists files exposing the symbol via re-exports (barrels); always present, empty when not re-exported. partial + partialReason when resolved only via a workspace package/barrel; grep only when the reason calls for it. Unknown name: find_entity first. Batch: pass queries[] instead of query to fetch many symbols in one call.",
@@ -959,7 +1176,7 @@ export class BackendServer {
       ];
 
       const extensions = this.projectManager.getAllExtensions();
-      const extensionTools = extensions.flatMap((ext) =>
+      const extensionTools: ToolDefinition[] = extensions.flatMap((ext) =>
         (ext.mcpTools || []).map((tool) => ({
           name: `${ext.id}_${tool.name}`,
           description: tool.description,
@@ -968,9 +1185,13 @@ export class BackendServer {
         })),
       );
 
-      return {
-        tools: [...baseTools, ...extensionTools],
-      };
+      return [...baseTools, ...extensionTools];
+    };
+    this.buildAllTools = buildAllTools;
+
+    this.mcpServer.setRequestHandler(ListToolsRequestSchema, async () => {
+      const allTools = buildAllTools();
+      return { tools: applyToolProfile(allTools, this.toolProfile()) };
     });
 
     this.mcpServer.setRequestHandler(CallToolRequestSchema, async (request) => {
@@ -1030,6 +1251,7 @@ export class BackendServer {
     "run_shell_command",
     "get_analysis_status",
     "cancel_analysis",
+    "tools_search",
     "get_workspace_info",
     "list_directory",
     "get_file_outline",
@@ -1346,20 +1568,63 @@ export class BackendServer {
             exclude || DEFAULT_EXCLUDES,
           );
 
+          let truncated = false;
+          const definitions = results.definitions.map((d) => {
+            const processed = processItem(d);
+            if (
+              processed.usages &&
+              processed.usages.length > MAX_SYMBOL_LIST
+            ) {
+              processed.usagesTotal = processed.usages.length;
+              processed.usages = processed.usages.slice(0, MAX_SYMBOL_LIST);
+              truncated = true;
+            }
+            return processed;
+          });
+
+          const allReferences = (results.references ?? []).map((r) => ({
+            ...r,
+          }));
+          if (allReferences.length > MAX_SYMBOL_LIST) truncated = true;
+
+          const allExternalUsages = includeUsage
+            ? (results.externalUsages ?? []).map((u) => {
+                const { loc: _loc, ...rest } = u;
+                return rest as SymbolSearchResult;
+              })
+            : undefined;
+          if (
+            allExternalUsages &&
+            allExternalUsages.length > MAX_SYMBOL_LIST
+          ) {
+            truncated = true;
+          }
+
+          const dietReason = truncated
+            ? `Usage/reference lists capped at ${MAX_SYMBOL_LIST} entries (true totals in usagesTotal/referencesTotal/externalUsagesTotal); use grep_search for the complete list.`
+            : undefined;
+          const partialReason = joinReasons(dietReason, results.partialReason);
+
           const result: SymbolInfo = {
-            definitions: results.definitions.map((d) => processItem(d)),
-            references: (results.references ?? []).map((r) => ({ ...r })),
-            completeness: results.completeness ?? "verified",
-            ...(results.partialReason
-              ? { partialReason: results.partialReason }
+            definitions,
+            references: allReferences.slice(0, MAX_SYMBOL_LIST),
+            ...(allReferences.length > MAX_SYMBOL_LIST
+              ? { referencesTotal: allReferences.length }
               : {}),
+            completeness: truncated
+              ? "partial"
+              : (results.completeness ?? "verified"),
+            ...(partialReason ? { partialReason } : {}),
           };
 
-          if (includeUsage) {
-            result.externalUsages = (results.externalUsages ?? []).map((u) => {
-              const { loc: _loc, ...rest } = u;
-              return rest as SymbolSearchResult;
-            });
+          if (allExternalUsages) {
+            result.externalUsages = allExternalUsages.slice(
+              0,
+              MAX_SYMBOL_LIST,
+            );
+            if (allExternalUsages.length > MAX_SYMBOL_LIST) {
+              result.externalUsagesTotal = allExternalUsages.length;
+            }
           }
 
           return result;
@@ -1427,6 +1692,20 @@ export class BackendServer {
           subProject,
           contextLines ?? 2,
         );
+
+        if (results.results.length > MAX_FIELD_ACCESSES) {
+          const capped = {
+            ...results,
+            results: results.results.slice(0, MAX_FIELD_ACCESSES),
+            resultsTotal: results.results.length,
+            completeness: "partial" as const,
+            partialReason: joinReasons(
+              `Field accesses capped at ${MAX_FIELD_ACCESSES} entries (true total in resultsTotal); use grep_search for the complete list.`,
+              results.partialReason,
+            ),
+          };
+          return this.toStructuredResult(this.filterFields(capped, fields));
+        }
 
         return this.toStructuredResult(this.filterFields(results, fields));
       }
@@ -1696,7 +1975,32 @@ export class BackendServer {
           kind,
           direction,
         );
-        return this.toStructuredResult(this.stripIds(this.filterFields(result, fields)));
+        const rel = result as unknown as {
+          outgoing?: unknown[];
+          incoming?: unknown[];
+          completeness?: string;
+          partialReason?: string;
+          [key: string]: unknown;
+        };
+        const cappedRel: Record<string, unknown> = { ...rel };
+        let relTruncated = false;
+        if (rel.outgoing && rel.outgoing.length > MAX_RELATION_EDGES) {
+          cappedRel.outgoing = rel.outgoing.slice(0, MAX_RELATION_EDGES);
+          relTruncated = true;
+        }
+        if (rel.incoming && rel.incoming.length > MAX_RELATION_EDGES) {
+          cappedRel.incoming = rel.incoming.slice(0, MAX_RELATION_EDGES);
+          relTruncated = true;
+        }
+        if (relTruncated) {
+          cappedRel.truncated = true;
+          cappedRel.completeness = "partial";
+          cappedRel.partialReason = joinReasons(
+            `Edges capped at ${MAX_RELATION_EDGES} per direction (true totals in totalOutgoing/totalIncoming).`,
+            rel.partialReason,
+          );
+        }
+        return this.toStructuredResult(this.stripIds(this.filterFields(cappedRel, fields)));
       }
 
       case "trace_data_flow": {
@@ -1915,6 +2219,31 @@ export class BackendServer {
           replacements,
         );
         return this.toStructuredResult({ success });
+      }
+
+      case "tools_search": {
+        const { query, names } = knownCall.args;
+        const result = searchDeferredTools(
+          this.buildAllTools?.() ?? [],
+          query,
+          names,
+          this.toolProfile(),
+        );
+        const browsing =
+          result.tools.length === 0 && result.available.length > 0;
+        return this.toStructuredResult({
+          tools: result.tools,
+          totalDeferred: result.totalDeferred,
+          truncated: result.truncated,
+          ...(browsing ? { available: result.available } : {}),
+          ...(result.tools.length === 0
+            ? {
+                hint: browsing
+                  ? `Deferred tools: ${result.available.join(", ")}. Re-call with names[], select:a,b, or a keyword query for full schemas.`
+                  : "No deferred tool matched; try names[] with an exact tool name or a broader query.",
+              }
+            : {}),
+        });
       }
 
       default:

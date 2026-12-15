@@ -392,6 +392,131 @@ describe("BackendServer", () => {
       ).rejects.toThrow(/requires `query` or a non-empty `queries` array/);
     });
 
+    it("should cap oversized get_symbol_info lists and downgrade to partial", async () => {
+      const usages = Array.from({ length: 60 }, (_, i) => ({
+        kind: "jsx",
+        name: "Hot",
+        file: `src/U${i}.tsx`,
+        loc: { line: 1, column: 1 },
+      }));
+      const references = Array.from({ length: 55 }, (_, i) => ({
+        kind: "export",
+        name: "Hot",
+        file: `src/barrel${i}.ts`,
+        loc: { line: 1, column: 1 },
+      }));
+      const externalUsages = Array.from({ length: 70 }, (_, i) => ({
+        kind: "jsx",
+        name: "Hot",
+        file: `src/E${i}.tsx`,
+        loc: { line: 2, column: 1 },
+      }));
+      vi.mocked(mockProjectManager.findSymbol).mockResolvedValue({
+        definitions: [
+          {
+            kind: "component",
+            name: "Hot",
+            file: "src/Hot.tsx",
+            loc: { line: 1, column: 1 },
+            usages,
+          },
+        ],
+        references,
+        externalUsages,
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_symbol_info",
+        args: { projectPath: "/test", query: "Hot", usages: true },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      const defs = structured.definitions as Array<Record<string, unknown>>;
+      expect(defs).toHaveLength(1);
+      expect((defs[0]!.usages as unknown[]).length).toBe(50);
+      expect(defs[0]!.usagesTotal).toBe(60);
+      expect((structured.references as unknown[]).length).toBe(50);
+      expect(structured.referencesTotal).toBe(55);
+      expect((structured.externalUsages as unknown[]).length).toBe(50);
+      expect(structured.externalUsagesTotal).toBe(70);
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("capped at 50");
+    });
+
+    it("should cap oversized get_relations edges and keep true totals", async () => {
+      const outgoing = Array.from({ length: 150 }, (_, i) => ({
+        kind: "renders",
+        toName: `Child${i}`,
+        toId: `id-${i}`,
+        file: "src/App.tsx",
+        line: 1,
+        column: 1,
+      }));
+      vi.mocked(mockProjectManager.getRelations).mockResolvedValue({
+        symbolId: "app",
+        symbolName: "App",
+        totalOutgoing: 150,
+        totalIncoming: 0,
+        completeness: "verified",
+        outgoing,
+        incoming: [],
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_relations",
+        args: { projectPath: "/test", symbolId: "app" },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      expect((structured.outgoing as unknown[]).length).toBe(100);
+      expect(structured.totalOutgoing).toBe(150);
+      expect(structured.truncated).toBe(true);
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("capped at 100");
+    });
+
+    it("should cap oversized get_field_accesses results", async () => {
+      const results = Array.from({ length: 80 }, (_, i) => ({
+        file: `src/F${i}.tsx`,
+        line: 1,
+        column: 1,
+        owner: "state",
+        accessPath: ["count"],
+        displayLabel: "count",
+        context: [],
+      }));
+      vi.mocked(mockProjectManager.getFieldAccesses).mockResolvedValue({
+        symbol: "App",
+        fieldPath: "count",
+        results,
+        completeness: "verified",
+      } as never);
+
+      const result = await server.handleCallTool({
+        name: "get_field_accesses",
+        args: { projectPath: "/test", query: "App", fieldPath: "count" },
+      });
+      const structured = (
+        result as unknown as {
+          structuredContent: Record<string, unknown>;
+        }
+      ).structuredContent;
+
+      expect((structured.results as unknown[]).length).toBe(50);
+      expect(structured.resultsTotal).toBe(80);
+      expect(structured.completeness).toBe("partial");
+      expect(String(structured.partialReason)).toContain("capped at 50");
+    });
+
     it("should handle get_symbol_info tool with loc: false", async () => {
       const mockResult = {
         definitions: [
@@ -832,6 +957,159 @@ describe("BackendServer", () => {
       // Descriptions are re-sent to the model on every turn; this guards the
       // per-turn schema tax from creeping back up. Raise only with a reason.
       expect(total).toBeLessThanOrEqual(5000);
+    });
+
+    it("applies the core tool profile when NEXIQ_TOOL_PROFILE=core and keeps deferred tools searchable", async () => {
+      delete process.env.NEXIQ_TOOL_PROFILE;
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{ name: string; description?: string }>;
+      }>;
+      const full = await listToolsHandler();
+      const fullNames = full.tools.map((tool) => tool.name);
+      expect(fullNames).toContain("write_file");
+      expect(fullNames).not.toContain("tools_search");
+
+      process.env.NEXIQ_TOOL_PROFILE = "core";
+      try {
+        const core = await listToolsHandler();
+        const coreNames = core.tools.map((tool) => tool.name);
+        expect(coreNames).toContain("get_task_context");
+        expect(coreNames).toContain("tools_search");
+        expect(coreNames).not.toContain("write_file");
+        expect(coreNames).not.toContain("run_shell_command");
+        expect(coreNames).not.toContain("search_by_label");
+        expect(JSON.stringify(core.tools).length).toBeLessThan(
+          JSON.stringify(full.tools).length * 0.8,
+        );
+
+        const byName = (await server.handleCallTool({
+          name: "tools_search",
+          args: { names: ["write_file"] },
+        })) as unknown as {
+          structuredContent: { tools: Array<{ name: string }> };
+        };
+        expect(
+          byName.structuredContent.tools.map((tool) => tool.name),
+        ).toEqual(["write_file"]);
+
+        const byQuery = (await server.handleCallTool({
+          name: "tools_search",
+          args: { query: "label" },
+        })) as unknown as {
+          structuredContent: { tools: Array<{ name: string }> };
+        };
+        expect(
+          byQuery.structuredContent.tools.map((tool) => tool.name),
+        ).toContain("add_label");
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
+    });
+
+    it("applies the minimal tool profile when NEXIQ_TOOL_PROFILE=minimal", async () => {
+      const listToolsHandler = vi
+        .mocked((server as unknown as { mcpServer: Server }).mcpServer)
+        .setRequestHandler.mock.calls.find(
+          (args) => args[0] === ListToolsRequestSchema,
+        )![1] as () => Promise<{
+        tools: Array<{ name: string; description?: string }>;
+      }>;
+
+      delete process.env.NEXIQ_TOOL_PROFILE;
+      const full = await listToolsHandler();
+
+      process.env.NEXIQ_TOOL_PROFILE = "core";
+      let coreTools: Array<{ name: string; description?: string }>;
+      try {
+        coreTools = (await listToolsHandler()).tools;
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
+
+      process.env.NEXIQ_TOOL_PROFILE = "minimal";
+      try {
+        const minimal = await listToolsHandler();
+        const names = minimal.tools.map((tool) => tool.name);
+        expect(names).toContain("get_task_context");
+        expect(names).toContain("find_entity");
+        expect(names).toContain("get_symbol_info");
+        expect(names).toContain("grep_search");
+        expect(names).toContain("tools_search");
+        expect(names).not.toContain("get_change_impact");
+        expect(names).not.toContain("trace_data_flow");
+        expect(names).not.toContain("find_unused_exports");
+        expect(names).not.toContain("write_file");
+        expect(JSON.stringify(minimal.tools).length).toBeLessThan(
+          JSON.stringify(coreTools!).length,
+        );
+        expect(JSON.stringify(minimal.tools).length).toBeLessThan(
+          JSON.stringify(full.tools).length * 0.6,
+        );
+
+        // A core-only tool stays discoverable from the minimal listing.
+        const found = (await server.handleCallTool({
+          name: "tools_search",
+          args: { names: ["trace_data_flow"] },
+        })) as unknown as {
+          structuredContent: { tools: Array<{ name: string }> };
+        };
+        expect(
+          found.structuredContent.tools.map((tool) => tool.name),
+        ).toEqual(["trace_data_flow"]);
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
+    });
+
+    it("tools_search supports select:, +required, browse, and reports totals", async () => {
+      process.env.NEXIQ_TOOL_PROFILE = "minimal";
+      try {
+        const call = async (args: Record<string, unknown>) =>
+          (await server.handleCallTool({
+            name: "tools_search",
+            args,
+          })) as unknown as { structuredContent: Record<string, unknown> };
+
+        // select: returns full schemas in ask order.
+        const sel = (await call({
+          query: "select:get_relations,get_change_impact",
+        })).structuredContent as {
+          tools: Array<{
+            name: string;
+            inputSchema?: { properties?: Record<string, unknown> };
+          }>;
+          totalDeferred: number;
+          truncated: boolean;
+        };
+        expect(sel.tools.map((tool) => tool.name)).toEqual([
+          "get_relations",
+          "get_change_impact",
+        ]);
+        expect(sel.tools[0]!.inputSchema?.properties).toBeDefined();
+        expect(sel.totalDeferred).toBeGreaterThanOrEqual(2);
+        expect(sel.truncated).toBe(false);
+
+        // +required pins a tool even with a non-matching keyword.
+        const req = (await call({ query: "+write_file zzznomatch" }))
+          .structuredContent as { tools: Array<{ name: string }> };
+        expect(req.tools.map((tool) => tool.name)).toEqual(["write_file"]);
+
+        // Browse: empty query lists available names without schemas.
+        const browse = (await call({})).structuredContent as {
+          tools: unknown[];
+          available: string[];
+          hint: string;
+        };
+        expect(browse.tools).toEqual([]);
+        expect(browse.available).toContain("write_file");
+        expect(browse.hint).toContain("Deferred tools");
+      } finally {
+        delete process.env.NEXIQ_TOOL_PROFILE;
+      }
     });
 
     it("should register get_change_impact with an exact seed schema", async () => {

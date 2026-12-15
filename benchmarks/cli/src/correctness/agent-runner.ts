@@ -37,9 +37,23 @@ export interface AgentRunResult {
   apiTotalTokens?: number;
   toolCalls: number;
   iterations: number;
-  finishReason: "answer" | "empty-answer" | "max-iterations" | "error";
+  /** LLM turns actually taken (== iterations on every return path today). */
+  turns: number;
+  /** Local tiktoken size of the tool schema sent on EVERY turn. */
+  schemaTokensPerTurn: number;
+  /** Sum of local tiktoken sizes of tool results (each counted once). */
+  toolResultTokens: number;
+  finishReason:
+    | "answer"
+    | "empty-answer"
+    | "max-iterations"
+    | "tool-budget"
+    | "error";
   error?: string;
 }
+
+/** Which arms receive strategy steering. Default "nexiq" (legacy asymmetric). */
+export type SteerMode = "nexiq" | "both" | "off";
 
 export interface AgentTraceEvent {
   arm: AgentArm;
@@ -124,16 +138,22 @@ export async function runAgent(options: {
   client: LlmClient;
   mcp: McpRunner;
   maxIterations?: number;
+  /** Hard cap on executed tool calls; run ends as "tool-budget" when hit. */
+  maxToolCalls?: number;
   trace?: boolean;
+  /** @deprecated legacy boolean: false -> "off", true -> "nexiq". */
   steer?: boolean;
+  steerMode?: SteerMode;
   onStep?: (event: AgentTraceEvent) => void;
 }): Promise<AgentRunResult> {
-  const steer = options.steer ?? true;
+  const steerMode: SteerMode =
+    options.steerMode ?? (options.steer === false ? "off" : "nexiq");
   const tools = await options.mcp.listTools();
   const allowedTools =
     options.arm === "nexiq"
       ? tools
       : tools.filter((tool) => GREP_TOOLS.has(tool.name));
+  const schemaTokensPerTurn = countTokens(JSON.stringify(allowedTools));
 
   const declaredSubProjects = resolveDeclaredSubProjects(options.projectRoot);
   const system: BenchmarkStep = {
@@ -141,7 +161,10 @@ export async function runAgent(options: {
     content: buildSystemPrompt({
       projectRoot: options.projectRoot,
       extractor: options.extractor,
-      steer: steer && options.arm === "nexiq",
+      steer:
+        steerMode === "both" ||
+        (steerMode === "nexiq" && options.arm === "nexiq"),
+      grepSteer: steerMode === "both" && options.arm === "grep",
       declaredSubProjects,
     }),
     tokens: 0,
@@ -157,6 +180,8 @@ export async function runAgent(options: {
   const steps: BenchmarkStep[] = [system, user];
   let totalTokens = system.tokens + user.tokens;
   let toolCalls = 0;
+  let toolResultTokens = 0;
+  const maxToolCalls = options.maxToolCalls;
   let apiPromptTokens = 0;
   let apiCompletionTokens = 0;
   let apiTotalTokens = 0;
@@ -223,11 +248,41 @@ export async function runAgent(options: {
         ...apiUsageFields(),
         toolCalls,
         iterations: iteration,
+        turns: iteration,
+        schemaTokensPerTurn,
+        toolResultTokens,
         finishReason: predicted.length > 0 ? "answer" : "empty-answer",
       };
     }
 
     for (const call of response.toolCalls) {
+      if (maxToolCalls !== undefined && toolCalls >= maxToolCalls) {
+        options.onStep?.({
+          arm: options.arm,
+          iteration,
+          content: response.content ?? "",
+          toolCalls: traceCalls,
+          results: traceResults,
+          stepTokens,
+        });
+        const predicted = parseAnswer(
+          response.content,
+          options.extractor,
+          options.projectRoot,
+        );
+        return {
+          arm: options.arm,
+          predicted,
+          totalTokens,
+          ...apiUsageFields(),
+          toolCalls,
+          iterations: iteration,
+          turns: iteration,
+          schemaTokensPerTurn,
+          toolResultTokens,
+          finishReason: "tool-budget",
+        };
+      }
       toolCalls += 1;
       const args = sanitizeToolArgs(
         { ...(call.arguments as Record<string, unknown>) },
@@ -269,6 +324,7 @@ export async function runAgent(options: {
       };
       steps.push(toolMessage);
       totalTokens += toolMessage.tokens;
+      toolResultTokens += toolMessage.tokens;
       stepTokens += toolMessage.tokens;
     }
 
@@ -289,6 +345,9 @@ export async function runAgent(options: {
     ...apiUsageFields(),
     toolCalls,
     iterations: maxIterations,
+    turns: maxIterations,
+    schemaTokensPerTurn,
+    toolResultTokens,
     finishReason: "max-iterations",
   };
 }

@@ -24,15 +24,29 @@ function answerShape(extractor: ExtractorKind): string {
     : "a JSON array of corpus-relative file paths";
 }
 
-// Graph-first steering (nexiq arm only): measured -46% tokens at equal accuracy
-// on renderer queries when the agent queries the pre-built semantic graph before
-// falling back to grep. Gate it behind --no-steer so the effect can be A/B tested.
+// Graph-first steering (nexiq arm only): mirrors the shipped skill rules
+// (docs/skills/nexiq-mcp.md) — graph before grep, plus the call-budget rule
+// (batch lookups, one get_task_context, converge-or-fallback at ~6 calls).
+// The correctness harness does not load the skill file itself, so the budget
+// rule lives here too; keep both in sync. Gate it behind --steer so the
+// effect can be A/B tested (legacy --no-steer maps to steer=off).
 const GRAPH_STEERING = `
 
 TOOL STRATEGY — GRAPH FIRST:
 You have structured query tools over a pre-built React semantic graph. For questions about where a component is rendered, what renders it, where a prop comes from, what uses a symbol, or change impact: FIRST call the graph tools — get_component_hierarchy {componentName, depth} for renderer questions; trace_data_flow {componentName, fieldPath, maxDepth:5} for prop-origin questions; get_symbol_info {query, usages:true} for usage/impact questions; get_field_accesses {query, fieldPath} for prop access sites. For change-impact questions, call get_change_impact {projectPath, symbol or symbolId, maxDepth?} and read affected symbols with their distance/via; its completeness is always "partial", so treat the result as a starting set and grep for consumers it may have missed. For dead-export questions, call find_unused_exports {projectPath, includeTypes?, limit?, exclude?}. Each candidate carries an evidence object. When confidence is "high" and the evidence shows a declarationSite with zero incoming usages and no similarNames hit, the graph searched every analysed package — answer directly from those candidates without grep_search verification; that is negative evidence, not a deletion verdict. Verify only medium (barrel re-export) and low (default export, aliased imports) candidates with grep_search before reporting or deleting them. Do NOT pass packageName to scope this tool: it restricts the search to one package and silently hides candidates exported by other packages or the root — a file-prefix question (e.g. "exports under components/tours/") is answered by filtering the returned candidates' file paths, not by narrowing the search. If a scoped call returns an implausibly small candidate list for the question, re-run it without packageName/exclude once instead of falling back to manual grep. These return compact, precise answers; prefer them over grep_search/read_file.
 
-Fall back to grep_search/read_file/run_shell_command when a graph tool returns an error or an answer that looks incomplete for the question — then combine both. A complete empty result is evidence that nothing matches, not a reason to fall back (see NEGATIVE ANSWERS). Do not re-verify a graph answer that already fully answers the question.`;
+Fall back to grep_search/read_file/run_shell_command when a graph tool returns an error or an answer that looks incomplete for the question — then combine both. A complete empty result is evidence that nothing matches, not a reason to fall back (see NEGATIVE ANSWERS). Do not re-verify a graph answer that already fully answers the question.
+
+BUDGET YOUR CALLS: Every call re-sends the whole conversation, so iterate sparingly. Batch independent symbol lookups into ONE get_symbol_info call via queries[] instead of one call per symbol; for a discovery-plus-impact question prefer a single get_task_context over several single-symbol calls. If ~6 calls in the answer still is not converging, fall back to grep once, then answer with the best evidence instead of hunting further. For impact questions (get_change_impact), answer from that one bounded call — do not chain into get_task_context/get_relations per affected symbol. For usage/impact file lists, pass exclude patterns to get_symbol_info (e.g. ["*.stories.*", "**/__tests__/**", "**/fixtures/**", "**/docs/**", "**/examples/**", "**/codemods/**"]) and prefer usages with kind "render" in shipped source — stories, docs and examples reference components but usually are not files that would need changing. Commit early: secure a candidate answer within your first few calls, then refine it — if iterations run out mid-search you return nothing, and an imperfect list beats an empty one.`;
+
+// Symmetric counterpart for the grep arm (--steer=both ablation): efficient
+// text-search strategy, the grep-shaped equivalent of GRAPH_STEERING.
+const GREP_STEERING = `
+
+TOOL STRATEGY — TARGETED SEARCH FIRST:
+For structural questions, search precisely instead of browsing: start with ONE grep_search for the exact symbol/component name (scoped to the plausible directory when known); from the hits, follow the import/export chain with read_file on only the files that define or re-export the symbol. For renderer questions, first find the component definition, then grep for its JSX usage (<Name) and for imports of it. For prop-origin questions, find where the component is rendered, then read that call site's props. Prefer a bounded grep_search over reading whole large files; when you must read_file, read only the line range that matters. Stop searching as soon as the evidence fully answers the question — do not re-verify with additional searches.
+
+BUDGET YOUR CALLS: Every call re-sends the whole conversation, so iterate sparingly — if ~6 calls in the evidence still is not converging, answer with the best evidence you have instead of hunting with more search variants. Commit early: secure a candidate answer within your first few calls, then refine it — running out of iterations mid-search returns nothing; an imperfect list beats an empty one.`;
 
 const PATH_RULE = `PATH STYLE:
 'filePath'/'path' arguments are relative to the project root, exactly as grep_search and list_directory return them (a leading '/' is accepted). Do not prepend the project root, do not use '..', and do not guess a barrel path such as 'packages/<name>/src/index.ts': confirm the file with list_directory or grep_search before reading it.`;
@@ -51,12 +65,15 @@ Declared workspace package roots: ${declaredSubProjects.join(", ")}. Never pass 
 const NEGATIVE_ANSWER_RULE = `NEGATIVE ANSWERS — SEARCHED AND FOUND NOTHING:
 When the evidence says there are no matches, answer {"answer": []} immediately and stop. Evidence includes a graph tool returning a complete empty result (for example find_unused_exports with an empty candidate list and total: 0), get_symbol_info/search_workspace_symbol reporting the symbol not found, or a bounded grep_search with no hits for the plausible names.
 Do not hunt for counter-examples or re-read guessed files to "make sure". Once an answer looks negative, spend at most ${MAX_NEGATIVE_VERIFICATION_CALLS} more verification tool calls in total; if they still show nothing, return {"answer": []}.
-This rule covers "searched and found nothing". It does not cover a tool that failed (error, timeout, or unavailable): for a failed tool, fall back to another tool once, and if that fallback also fails, return {"answer": []} instead of retrying path or spelling variants.`;
+This rule covers "searched and found nothing". It does not cover a tool that failed (error, timeout, or unavailable): for a failed tool, fall back to another tool once, and if that fallback also fails, return {"answer": []} instead of retrying path or spelling variants. Conversely, if your searches found candidate files but you are unsure the set is complete, list them anyway — uncertainty is not emptiness; return {"answer": []} only when searches genuinely found nothing.`;
 
 export interface SystemPromptOptions {
   projectRoot: string;
   extractor: ExtractorKind;
+  /** Graph-first strategy (nexiq arm). */
   steer: boolean;
+  /** Symmetric grep-first strategy (grep arm, --steer=both ablation). */
+  grepSteer?: boolean;
   declaredSubProjects: readonly string[];
 }
 
@@ -68,7 +85,7 @@ Pass this exact path as the 'projectPath' argument to every tool call.
 
 ${PATH_RULE}
 
-${subProjectRule(options.declaredSubProjects)}${options.steer ? GRAPH_STEERING : ""}
+${subProjectRule(options.declaredSubProjects)}${options.steer ? GRAPH_STEERING : ""}${options.grepSteer ? GREP_STEERING : ""}
 
 ${NEGATIVE_ANSWER_RULE}
 

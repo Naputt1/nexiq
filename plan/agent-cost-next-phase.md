@@ -1,6 +1,49 @@
 # Next phase: make the nexiq agent arm cheaper than grep (post phase 11)
 
-Status: planning. Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
+Status: Phase A + harness cap done 2026-12-13 (VERDICT phase 12): symmetric
+steering does NOT explain the gap; a 10-call budget halves the API deficit
+(−101% → −50%) at ~zero F1 cost; schema tax measured 4,504 tok/turn vs 318.
+Phase 13 (VERDICT): the harness never loaded the skill file, so the budget
+rule was absent from agent context; mirrored into steering prompts
+(`4fc38c3`) — evergreen API deficit −101% → −61% (steer=both) at better F1,
+grep control unchanged. Still STOP. Phase B done (VERDICT phase 14):
+opt-in `NEXIQ_TOOL_PROFILE=core` cuts the schema tax 4,504 → 3,375
+tok/turn and the API deficit −64% → −48% (about half control drift);
+still ~13× grep's per-turn schema. Result-size diet done (VERDICT phase 15, 2026-12-14): handler-side caps
+(get_symbol_info lists ≤50 with totals, get_relations ≤100/direction,
+get_field_accesses ≤50; truncation ⇒ partial). Nexiq result tokens
+−11.5% at no F1 cost, but absolute API flat (169,808 → 168,121) — the
+deficit is schema tax + history re-sends, not result size. Minimal preset
+done (VERDICT phase 16, 2026-12-14): opt-in `minimal` (10 tools) cuts the
+schema tax to 1,822 tok/turn and nexiq absolute API −20%, but F1 advantage
++0.14 → −0.16 — losses concentrated in the deferred-tool shapes
+(B1/C1/C2/C4), turns +28%. Too aggressive as a default candidate.
+Phase D done (VERDICT phase 17, 2026-12-14): core+diet 3-trial —
+advantage +0.05 (parity; p15/p16 single-trial swings were grep-arm
+variance), API −38.8% vs full −41.5% (not material), nexiq absolute
+API −10%. NO default flip: full stays default, core/minimal opt-in.
+Done (VERDICT phase 18, 2026-12-14): tools_search select:/+required/
+browse grammar + totals; impact-shape budget hints in skill+steering;
+agent gate = parity-or-better at ≥3 trials, INCONCLUSIVE below 3
+(passBar 0.20→0.00). Phase 19 (VERDICT, 2026-12-14): first ≥3-trial
+run under the new criterion — VERDICT CONTINUE (evergreen): advantage
++0.007 at n=30/arm (parity, not a win), tool gates PASS; tokens still
+negative (api −69.6% on control drift, nexiq absolute flat vs p17).
+Remaining: tuned-suite tool hard-F1 0.85 (separate fidelity
+workstream); nexiq agent silent-miss watch (16.7% p19 vs 6.7% p17);
+token deficit structural — no default flip. Phase 20 (VERDICT, 2026-12-14): impact exclude hints + never-empty rule — nexiq C1 pred 23–27→13–14, F1 ~0.31→0.62 (all trials); advantage +0.15 (about half grep drift), api −22.1%, local +1.1%. C2 trial2 still empty despite the rule. Phase 21 (VERDICT, 2026-12-14): commit-early guidance — no measurable effect (empties 2→1/30, C2 still empties once per run); third consecutive evergreen CONTINUE. Tuned scoping: #277 renderedBy test files, #276 mid-B2 trace divergence.
+Realistic-task pilot done (2026-12-14, `benchmarks/cli/src/tasks/`): two
+harvested real-fix tasks (chat-table-edge-fade, btw-mobile-keyboard),
+symptom-only prompts, hidden-test verify. Nexiq verified 5/6 vs grep 2/6;
+tokens: fade api +19.3%/local +34.6%, btw api −4.3%/local +10.7% — verification
+rate is the nexiq win on ambiguous tasks; absolutes dominated by agent
+iteration thrash (history replay), not tool payloads. Next candidates:
+retail-dashboard tasks, agent finish-discipline. Third task added
+2026-12-15 (lead-digest-popup-opaque, React, upstream #7713): nexiq 2/3
+vs grep 0/3 (api −4.9%, local +23.2%); suite now nexiq 7/9 vs grep 2/9.
+Retail harvest shelved — app is Angular, where the nexiq graph is TS-only
+(no template bindings); revisit only as an explicit stress test.
+Evidence base: phase-11 reruns (VERDICT.md) + Muse Ember
 reruns, evergreen (`correctness_2026-12-13T17-38-32.759Z.json`, advantage
 +0.15, API −93.3%) and tuned (`correctness_2026-12-13T18-08-44.989Z.json`,
 advantage +0.02, API −39.9%, calls +35.4%), per-query attribution over all
