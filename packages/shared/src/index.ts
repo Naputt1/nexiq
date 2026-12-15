@@ -8,6 +8,7 @@ import type {
   EntityMetadata,
 } from "./component.js";
 import type { RouteRow, RouteLinkRow } from "./types/routes.js";
+import type { EndpointRow } from "./types/endpoints.js";
 import { SqliteDB } from "./db/sqlite.js";
 
 export { SqliteDB };
@@ -268,6 +269,7 @@ export type DatabaseData = {
   relations: RelationRow[];
   routes?: RouteRow[] | undefined;
   route_links?: RouteLinkRow[] | undefined;
+  endpoint_contracts?: EndpointRow[] | undefined;
   analysis_runs?: AnalysisRunRow[] | undefined;
   file_run_status?: FileRunStatusRow[] | undefined;
   file_analysis_errors?: FileAnalysisErrorRow[] | undefined;

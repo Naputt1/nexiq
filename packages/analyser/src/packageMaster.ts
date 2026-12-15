@@ -342,6 +342,10 @@ export class PackageMaster {
   private readonly knownFilePaths: ReadonlySet<string>;
   private readonly componentDB: ComponentDB;
   private readonly packageRow: PackageRow | undefined;
+  // Always set: a package without a published name/version is identified by
+  // its directory (see PackageJson.getPackageIdForFile), and that id gets a
+  // `packages` row so `files.package_id` can reference it.
+  private readonly packageId: string;
   private readonly runId: string;
   private readonly startedAt: string;
   private readonly packageName: string;
@@ -382,6 +386,10 @@ export class PackageMaster {
       knownFilePaths: this.knownFilePaths,
     });
     this.packageRow = getPackageRow(this.packageJson, this.srcDir);
+    this.packageId =
+      this.packageRow?.id ??
+      (this.packageJson.getPackageIdForFile(resolvePath(this.srcDir)) ??
+        this.srcDir);
     this.packageName =
       this.packageRow?.name ||
       ((this.packageJson.rawData as { name?: string }).name ?? this.srcDir);
@@ -394,53 +402,71 @@ export class PackageMaster {
       return;
     }
 
-    const row: PackageRow | undefined =
-      this.packageRow ??
-      this.buildFallbackPackageRow(this.packageJson, this.srcDir);
+    const raw = this.packageJson.rawData as {
+      name?: string;
+      version?: string;
+      dependencies?: Record<string, string>;
+      devDependencies?: Record<string, string>;
+    };
 
-    if (row) {
-      this.sqlite.insertPackage(row);
-      this.sqlite.clearPackageDependencies(row.id);
-      const raw = this.packageJson.rawData as {
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-      };
-      for (const [dependency_name, dependency_version] of Object.entries(
-        raw.dependencies || {},
-      )) {
-        this.sqlite.insertPackageDependency({
-          package_id: row.id,
-          dependency_name,
-          dependency_version,
-          is_dev: false,
-        });
-      }
-      for (const [dependency_name, dependency_version] of Object.entries(
-        raw.devDependencies || {},
-      )) {
-        this.sqlite.insertPackageDependency({
-          package_id: row.id,
-          dependency_name,
-          dependency_version,
-          is_dev: true,
-        });
-      }
+    // Always write a row, even for a package.json without name/version:
+    // file rows carry this id as their package_id, and that column is a
+    // foreign key into `packages` (#272).
+    const row: PackageRow = this.packageRow ?? {
+      id: this.packageId,
+      name: raw.name ?? path.basename(this.srcDir),
+      version: raw.version ?? "",
+      path: this.srcDir,
+    };
+
+    this.sqlite.insertPackage(row);
+    this.sqlite.clearPackageDependencies(row.id);
+    for (const [dependency_name, dependency_version] of Object.entries(
+      raw.dependencies || {},
+    )) {
+      this.sqlite.insertPackageDependency({
+        package_id: row.id,
+        dependency_name,
+        dependency_version,
+        is_dev: false,
+      });
+    }
+    for (const [dependency_name, dependency_version] of Object.entries(
+      raw.devDependencies || {},
+    )) {
+      this.sqlite.insertPackageDependency({
+        package_id: row.id,
+        dependency_name,
+        dependency_version,
+        is_dev: true,
+      });
     }
   }
 
-  private buildFallbackPackageRow(
-    packageJson: PackageJsonStore,
-    srcDir: string,
-  ): PackageRow | undefined {
-    const raw = packageJson.rawData as { name?: string };
-    if (!raw.name) return undefined;
-    const packageIdForFile = packageJson.getPackageIdForFile(srcDir);
-    return {
-      id: packageIdForFile ?? srcDir,
-      name: raw.name,
-      version: "",
-      path: srcDir,
-    };
+  /**
+   * Insert a `packages` row for every package.json discovered while analyzing
+   * (root included, skipped because upsertPackageMetadata already wrote it).
+   * Worker results carry the id of the nearest package.json for each file, and
+   * nested packages can differ from the analysed root; writing those rows only
+   * after the file batch left `files.package_id` pointing at a missing row and
+   * aborted the whole run (#272). Must run before saveFileResultsBatch.
+   */
+  private upsertLoadedPackageRows() {
+    if (!this.sqlite) {
+      return;
+    }
+    for (const [dir, rawPkgJson] of this.packageJson.getAllLoadedPackages()) {
+      const id = this.packageJson.getPackageIdForFile(dir) ?? dir;
+      if (id === this.packageId) {
+        continue;
+      }
+      this.sqlite.insertPackage({
+        id,
+        name: rawPkgJson.name ?? path.basename(dir),
+        version: rawPkgJson.version ?? "",
+        path: dir,
+      });
+    }
   }
 
   private startRun() {
@@ -635,7 +661,7 @@ export class PackageMaster {
     for (const file of files) {
       for (const fileExport of Object.values(file.export)) {
         exports.push({
-          packageId: this.packageRow?.id || this.srcDir,
+          packageId: this.packageId,
           packageName: this.packageName,
           filePath: file.path,
           exportName: fileExport.name,
@@ -676,7 +702,7 @@ export class PackageMaster {
         }
 
         externalImports.push({
-          packageId: this.packageRow?.id || this.srcDir,
+          packageId: this.packageId,
           packageName: this.packageName,
           filePath: file.path,
           sourceModule: source,
@@ -694,7 +720,7 @@ export class PackageMaster {
     }
 
     return {
-      packageId: this.packageRow?.id || this.srcDir,
+      packageId: this.packageId,
       packageName: this.packageName,
       exports,
       starExports,
@@ -751,8 +777,12 @@ export class PackageMaster {
         fingerprint: result.fingerPrint,
       });
       const file = this.componentDB.getFile(filePath);
-      if (this.sqlite && file) {
-        file.package_id = this.packageRow?.id;
+      if (this.sqlite && file && this.packageRow) {
+        // The worker already stamped the id of the file's nearest
+        // package.json. Keep it when the analysed package has no published
+        // name/version, or the id would differ from the serial path (and from
+        // the row written for this package, #272).
+        file.package_id = this.packageRow.id;
       }
       succeededFiles.push(filePath);
       return false;
@@ -1144,6 +1174,9 @@ export class PackageMaster {
           persistFiles.push(file);
         }
       }
+      // Every package a file row can reference must exist before the batch:
+      // files.package_id is a foreign key into packages (#272).
+      this.upsertLoadedPackageRows();
       this.sqlite.saveFileResultsBatch(
         persistFiles,
         this.runId,
@@ -1158,20 +1191,6 @@ export class PackageMaster {
       // re-analysed files' edges first, then write the final set.
       this.sqlite.deleteEdgesForFiles(succeededFiles);
       this.sqlite.saveEdges(edges);
-
-      const packages = this.packageJson.getAllLoadedPackages();
-      for (const [dir, rawPkgJson] of packages) {
-        if (!rawPkgJson.name || !rawPkgJson.version) {
-          continue;
-        }
-        const pkgId = `${rawPkgJson.name}@${rawPkgJson.version}`;
-        this.sqlite.insertPackage({
-          id: pkgId,
-          name: rawPkgJson.name,
-          version: rawPkgJson.version,
-          path: dir,
-        });
-      }
 
       for (const fullfileName of succeededFiles) {
         const file = this.componentDB.getFile(fullfileName);
@@ -1245,7 +1264,7 @@ export class PackageMaster {
     );
 
     return {
-      packageId: this.packageRow?.id || this.srcDir,
+      packageId: this.packageId,
       packageName: this.packageName,
       runId: this.runId,
       srcDir: this.srcDir,

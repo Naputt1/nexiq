@@ -97,6 +97,59 @@ describe("SqliteDB legacy relations schemas (#263)", () => {
     expect(db.getEdges()).toEqual([
       { from: "a.vue:A", to: "b.vue:B", label: "imports" },
     ]);
+    // No endpoint_contracts table: the field stays absent.
+    expect(data.endpoint_contracts).toBeUndefined();
+    db.db.close();
+  });
+
+  it("reads endpoint_contracts rows when the table exists", () => {
+    const db = openDb(
+      `
+      CREATE TABLE relations (
+        file_id INTEGER, from_id TEXT, to_id TEXT, kind TEXT,
+        line INTEGER, "column" INTEGER, data_json TEXT
+      );
+      CREATE TABLE endpoint_contracts (
+        id TEXT PRIMARY KEY, contract_id TEXT, kind TEXT, role TEXT,
+        framework TEXT, source TEXT, method TEXT, path_pattern TEXT,
+        symbol_id TEXT, file_path TEXT, line INTEGER, "column" INTEGER,
+        confidence REAL, data_json TEXT
+      );
+      `,
+      (raw) => {
+        raw
+          .prepare(
+            `INSERT INTO endpoint_contracts
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            "ep:1",
+            "http::GET::/users/{p1}",
+            "http",
+            "provider",
+            "express",
+            "code",
+            "GET",
+            "/users/{p1}",
+            "sym:handler",
+            "src/users.ts",
+            10,
+            2,
+            0.9,
+            '{"originalPath":"/users/:id"}',
+          );
+      },
+    );
+
+    const data = db.getAllData();
+    expect(data.endpoint_contracts).toHaveLength(1);
+    expect(data.endpoint_contracts?.[0]).toMatchObject({
+      id: "ep:1",
+      contract_id: "http::GET::/users/{p1}",
+      role: "provider",
+      symbol_id: "sym:handler",
+      path_pattern: "/users/{p1}",
+    });
     db.db.close();
   });
 });

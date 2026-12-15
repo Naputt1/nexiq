@@ -67,6 +67,7 @@ import type {
   PackageDependencyRow,
   RouteRow,
   RouteLinkRow,
+  EndpointRow,
 } from "../index.js";
 
 export class SqliteDB {
@@ -249,6 +250,13 @@ export class SqliteDB {
     const route_links = this.tableExists("route_links")
       ? (this.db.prepare("SELECT * FROM route_links").all() as RouteLinkRow[])
       : undefined;
+    // Endpoint contracts are written by endpoint-scanner extensions after
+    // analysis, so the table is absent until one has run.
+    const endpoint_contracts = this.tableExists("endpoint_contracts")
+      ? (
+          this.db.prepare("SELECT * FROM endpoint_contracts").all() as EndpointRow[]
+        ).map((row) => this.demapRowIds(row, ["symbol_id"]))
+      : undefined;
 
     return {
       packages,
@@ -262,6 +270,7 @@ export class SqliteDB {
       relations,
       routes,
       route_links,
+      endpoint_contracts,
       analysis_runs,
       file_run_status,
       file_analysis_errors,

@@ -6,6 +6,7 @@ export * from "./object.js";
 export * from "./git.js";
 export * from "./config.js";
 export * from "./routes.js";
+export * from "./endpoints.js";
 
 export interface ProjectStatus {
   hasConfig: boolean;

@@ -26,6 +26,7 @@ import type {
   ComponentInfoRender,
   RouteRow,
   RouteLinkRow,
+  EndpointRow,
   Completeness,
 } from "@nexiq/shared";
 
@@ -44,6 +45,7 @@ export type {
   ComponentInfoRender,
   RouteRow,
   RouteLinkRow,
+  EndpointRow,
 };
 export type {
   RouteFramework,
@@ -558,6 +560,7 @@ export function getTaskData(context: TaskContext): DatabaseData {
       relations: [],
       routes: [],
       route_links: [],
+      endpoint_contracts: [],
     };
     context.taskDataCache = empty;
     return empty;
@@ -595,6 +598,7 @@ export function getTaskData(context: TaskContext): DatabaseData {
       relations: [],
       routes: [],
       route_links: [],
+      endpoint_contracts: [],
     };
 
     filteredPackages.forEach((pkg, index) => {
@@ -910,6 +914,22 @@ export function getTaskData(context: TaskContext): DatabaseData {
             .all() as RouteLinkRow[];
           aggregated.route_links!.push(...linkRows);
         }
+
+        // 10. Endpoint contracts
+        if (pkgTableExists("endpoint_contracts")) {
+          const endpointRows = pkgDb
+            .prepare(
+              `SELECT
+                '${pkgPrefix}' || id as id,
+                contract_id, kind, role, framework, source, method,
+                path_pattern,
+                CASE WHEN symbol_id IS NOT NULL THEN '${pkgPrefix}' || symbol_id ELSE NULL END as symbol_id,
+                file_path, line, "column", confidence, data_json
+              FROM endpoint_contracts`,
+            )
+            .all() as EndpointRow[];
+          aggregated.endpoint_contracts!.push(...endpointRows);
+        }
       } finally {
         pkgDb.close();
       }
@@ -928,6 +948,7 @@ export function getTaskData(context: TaskContext): DatabaseData {
   const hasExports = tableExists("exports");
   const hasRoutes = tableExists("routes");
   const hasRouteLinks = tableExists("route_links");
+  const hasEndpoints = tableExists("endpoint_contracts");
 
   // relations.label landed in schema v22; select it only when present.
   const relationsLabelExprSingle =
@@ -1022,6 +1043,12 @@ export function getTaskData(context: TaskContext): DatabaseData {
       : [],
     route_links: hasRouteLinks
       ? (db.prepare("SELECT * FROM route_links").all() as RouteLinkRow[])
+      : [],
+    endpoint_contracts: hasEndpoints
+      ? demapRows(
+          db.prepare("SELECT * FROM endpoint_contracts").all() as EndpointRow[],
+          ["symbol_id"],
+        )
       : [],
     diff: context.snapshotData?.diff || context.taskDataCache?.diff,
   };
@@ -1250,3 +1277,5 @@ export function initRouteTables(db: Database) {
 
 export type * from "./db.js";
 export * from "./scannerUtils.js";
+export * from "./endpoints.js";
+export * from "./httpConsumers.js";
