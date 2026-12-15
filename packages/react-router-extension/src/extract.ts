@@ -71,6 +71,25 @@ function pathPatternFromValue(value: t.Node | null): string | null {
   return literalString(node);
 }
 
+/**
+ * Path string from a JSX attribute value. Template literals join their
+ * quasis with `:param` placeholders for interpolations, so
+ * `` `${url}/pl/:postid` `` becomes `/:param/pl/:postid` (after joining)
+ * instead of being dropped as non-literal.
+ */
+function jsxPathString(value: t.Node | null): string | null {
+  const node = unwrapExpression(value);
+  if (!node) {
+    return null;
+  }
+  if (t.isTemplateLiteral(node)) {
+    return node.quasis
+      .map((quasi) => quasi.value.cooked ?? quasi.value.raw)
+      .join(":param");
+  }
+  return literalString(node);
+}
+
 function arrayElements(
   value: t.Node | null,
   variables: Map<string, t.ArrayExpression>,
@@ -124,37 +143,77 @@ function extractJsxRoutes(
   routes: ExtractedRoute[],
 ): void {
   for (const child of children) {
-    if (t.isJSXFragment(child)) {
-      extractJsxRoutes(child.children, parent, routes);
-      continue;
+    visitJsxRouteNode(child, parent, routes);
+  }
+}
+
+/**
+ * Visit one node inside a `<Routes>` element. Descends through fragments,
+ * expression containers (`{cond ? <Route/> : null}`, `{cond && <Route/>}`),
+ * arrays, and wrapper elements (providers, divs, custom components), which
+ * are pathless: nested routes keep the nearest `<Route>` ancestor as parent.
+ */
+function visitJsxRouteNode(
+  node: t.Node,
+  parent: RouteParent,
+  routes: ExtractedRoute[],
+): void {
+  if (t.isJSXFragment(node)) {
+    extractJsxRoutes(node.children, parent, routes);
+    return;
+  }
+  if (t.isJSXExpressionContainer(node)) {
+    visitJsxRouteNode(node.expression, parent, routes);
+    return;
+  }
+  if (t.isJSXElement(node)) {
+    const tag = jsxTagName(node.openingElement.name);
+    if (tag === "Route") {
+      const pathAttribute = findJsxAttribute(node.openingElement, "path");
+      const indexAttribute = findJsxAttribute(node.openingElement, "index");
+      const rawPath = pathAttribute
+        ? jsxPathString(pathAttribute.value ?? null)
+        : null;
+      if (pathAttribute && rawPath === null) {
+        // Dynamic path expression: not statically resolvable — descend
+        // into children without inventing a route for this element.
+        extractJsxRoutes(node.children, parent, routes);
+        return;
+      }
+      const isIndex = indexAttribute !== null && isTruthyIndex(indexAttribute);
+      const elementAttribute = findJsxAttribute(
+        node.openingElement,
+        "element",
+      );
+      const componentName = elementAttribute
+        ? componentNameFromValue(elementAttribute.value ?? null)
+        : null;
+      const index = addRoute(routes, parent, rawPath, isIndex, componentName);
+      extractJsxRoutes(
+        node.children,
+        { index, path: routes[index]?.pathPattern ?? parent.path },
+        routes,
+      );
+      return;
     }
-    if (!t.isJSXElement(child)) {
-      continue;
+    extractJsxRoutes(node.children, parent, routes);
+    return;
+  }
+  if (t.isConditionalExpression(node)) {
+    visitJsxRouteNode(node.consequent, parent, routes);
+    visitJsxRouteNode(node.alternate, parent, routes);
+    return;
+  }
+  if (t.isLogicalExpression(node)) {
+    visitJsxRouteNode(node.right, parent, routes);
+    return;
+  }
+  if (t.isArrayExpression(node)) {
+    for (const element of node.elements) {
+      if (element) {
+        visitJsxRouteNode(element, parent, routes);
+      }
     }
-    const tag = jsxTagName(child.openingElement.name);
-    if (tag === "Fragment" || tag === "React.Fragment") {
-      extractJsxRoutes(child.children, parent, routes);
-      continue;
-    }
-    if (tag !== "Route") {
-      continue;
-    }
-    const pathAttribute = findJsxAttribute(child.openingElement, "path");
-    const indexAttribute = findJsxAttribute(child.openingElement, "index");
-    const rawPath = pathAttribute
-      ? literalString(pathAttribute.value ?? null)
-      : null;
-    const isIndex = indexAttribute !== null && isTruthyIndex(indexAttribute);
-    const elementAttribute = findJsxAttribute(child.openingElement, "element");
-    const componentName = elementAttribute
-      ? componentNameFromValue(elementAttribute.value ?? null)
-      : null;
-    const index = addRoute(routes, parent, rawPath, isIndex, componentName);
-    extractJsxRoutes(
-      child.children,
-      { index, path: routes[index]?.pathPattern ?? parent.path },
-      routes,
-    );
   }
 }
 
@@ -199,33 +258,83 @@ function extractJsxRoutesV5(
   routes: ExtractedRoute[],
 ): void {
   for (const child of children) {
-    if (t.isJSXFragment(child)) {
-      extractJsxRoutesV5(child.children, routes);
-      continue;
+    visitJsxRouteNodeV5(child, routes);
+  }
+}
+
+function addRouteFromElementV5(
+  element: t.JSXElement,
+  routes: ExtractedRoute[],
+): void {
+  const pathAttribute = findJsxAttribute(element.openingElement, "path");
+  if (
+    !pathAttribute &&
+    element.openingElement.attributes.some((attribute) =>
+      t.isJSXSpreadAttribute(attribute),
+    )
+  ) {
+    // `<Route {...props}>`: the path arrives via spread props (wrapper
+    // components like LoggedInRoute), so it is not statically knowable here.
+    // Emitting a catch-all would invent a route.
+    return;
+  }
+  const resolvedPath = pathAttribute
+    ? jsxPathString(pathAttribute.value ?? null)
+    : null;
+  if (pathAttribute && resolvedPath === null) {
+    // Dynamic path expression (`path={url}`, `path={'/' + x}`): not
+    // statically resolvable — skip instead of inventing a catch-all.
+    // Only a truly absent path attribute is a v5 catch-all.
+    return;
+  }
+  const rawPath = resolvedPath ?? "*";
+  const componentAttribute =
+    findJsxAttribute(element.openingElement, "component") ??
+    findJsxAttribute(element.openingElement, "element");
+  const componentName = componentAttribute
+    ? componentNameFromValue(componentAttribute.value ?? null)
+    : null;
+  addRouteV5(routes, rawPath, componentName);
+}
+
+/**
+ * Visit one node inside a v5 `<Switch>`. Descends through fragments,
+ * expression containers (ternary/&&-guarded `<Route>`s are common in v5
+ * codebases), arrays, and wrapper elements.
+ */
+function visitJsxRouteNodeV5(node: t.Node, routes: ExtractedRoute[]): void {
+  if (t.isJSXFragment(node)) {
+    extractJsxRoutesV5(node.children, routes);
+    return;
+  }
+  if (t.isJSXExpressionContainer(node)) {
+    visitJsxRouteNodeV5(node.expression, routes);
+    return;
+  }
+  if (t.isJSXElement(node)) {
+    const tag = jsxTagName(node.openingElement.name);
+    if (tag === "Route") {
+      addRouteFromElementV5(node, routes);
+      return;
     }
-    if (!t.isJSXElement(child)) {
-      continue;
+    extractJsxRoutesV5(node.children, routes);
+    return;
+  }
+  if (t.isConditionalExpression(node)) {
+    visitJsxRouteNodeV5(node.consequent, routes);
+    visitJsxRouteNodeV5(node.alternate, routes);
+    return;
+  }
+  if (t.isLogicalExpression(node)) {
+    visitJsxRouteNodeV5(node.right, routes);
+    return;
+  }
+  if (t.isArrayExpression(node)) {
+    for (const element of node.elements) {
+      if (element) {
+        visitJsxRouteNodeV5(element, routes);
+      }
     }
-    const tag = jsxTagName(child.openingElement.name);
-    if (tag === "Fragment" || tag === "React.Fragment") {
-      extractJsxRoutesV5(child.children, routes);
-      continue;
-    }
-    if (tag !== "Route") {
-      continue;
-    }
-    const pathAttribute = findJsxAttribute(child.openingElement, "path");
-    const rawPath = pathAttribute
-      ? (literalString(pathAttribute.value ?? null) ?? "*")
-      : "*";
-    const componentAttribute = findJsxAttribute(
-      child.openingElement,
-      "component",
-    );
-    const componentName = componentAttribute
-      ? componentNameFromValue(componentAttribute.value ?? null)
-      : null;
-    addRouteV5(routes, rawPath, componentName);
   }
 }
 
@@ -351,6 +460,23 @@ export function extractSource(code: string): ExtractedSource | null {
       }
       if (tag === "Switch") {
         extractJsxRoutesV5(node.children, routes);
+        return;
+      }
+      if (tag === "Route") {
+        // Standalone v5 `<Route>` outside any `<Switch>`/`<Routes>` (e.g.
+        // `<Router><Route path='/' component={Root}/></Router>`). Routes
+        // inside a container are emitted by the container handlers above;
+        // the ancestor check prevents double-counting since walkAst still
+        // descends into them.
+        const insideContainer = ancestors.some(
+          (ancestor) =>
+            t.isJSXElement(ancestor) &&
+            (jsxTagName(ancestor.openingElement.name) === "Routes" ||
+              jsxTagName(ancestor.openingElement.name) === "Switch"),
+        );
+        if (!insideContainer) {
+          addRouteFromElementV5(node, routes);
+        }
         return;
       }
       if (tag !== "Link" && tag !== "Navigate") {
