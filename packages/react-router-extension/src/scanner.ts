@@ -3,7 +3,9 @@ import path from "node:path";
 import type { RouteScanner, RouteScanContext } from "@nexiq/extension-sdk";
 import {
   collectSourceFiles,
+  findConfigFile,
   findFileRow,
+  getDefaultExportStringProps,
   initRouteTables,
   listTables,
   refreshRouteTables,
@@ -13,6 +15,7 @@ import {
 } from "@nexiq/extension-sdk";
 import { extractSource } from "./extract.js";
 import type { ExtractedLink, ExtractedRoute } from "./extract.js";
+import { extractFrameworkRoutes } from "./framework.js";
 
 interface PendingRoute extends ExtractedRoute {
   id: string;
@@ -35,6 +38,27 @@ const DEPENDENCY_FIELDS = [
 ] as const;
 
 const ROUTER_DEPENDENCIES = ["react-router", "react-router-dom"] as const;
+
+/** React Router framework config files that may set `appDirectory`. */
+const REACT_ROUTER_CONFIG_FILENAMES = [
+  "react-router.config.ts",
+  "react-router.config.mts",
+  "react-router.config.js",
+  "react-router.config.mjs",
+] as const;
+
+/** Framework-mode route declaration files inside the app directory. */
+const FRAMEWORK_ROUTES_FILENAMES = [
+  "routes.ts",
+  "routes.tsx",
+  "routes.js",
+  "routes.jsx",
+  "routes.mts",
+  "routes.mjs",
+] as const;
+
+/** Default framework app directory when the config does not say otherwise. */
+const DEFAULT_APP_DIRECTORY = "app";
 
 function readManifest(file: string): Record<string, unknown> | null {
   try {
@@ -68,12 +92,92 @@ function declaresRouter(manifest: Record<string, unknown>): boolean {
  *
  * Handles declarative `<Routes>/<Route>` trees, React Router v5
  * `<Switch>/<Route>` trees, `createBrowserRouter` / `createHashRouter` /
- * `useRoutes` configuration arrays and navigation
- * references from `<Link>`, `<Navigate>`, `useNavigate()` and `navigate()`.
+ * `useRoutes` configuration arrays, framework-mode `routes.ts`
+ * declarations (`route()` / `index()` / `layout()` / `prefix()`) and
+ * navigation references from `<Link>`, `<Navigate>`, `useNavigate()` and
+ * `navigate()`.
  */
 export class ReactRouterScanner implements RouteScanner {
   readonly id = "react-router";
   readonly framework = "react-router";
+
+  /**
+   * The framework app directory of a project root: `appDirectory` from
+   * `react-router.config.*` when configured, else the default `app/`.
+   */
+  private resolveAppDirectory(root: string): string {
+    const configFile = findConfigFile(root, REACT_ROUTER_CONFIG_FILENAMES);
+    const props =
+      configFile !== null ? getDefaultExportStringProps(configFile) : null;
+    const appDirectory = props?.appDirectory;
+    return path.join(
+      root,
+      typeof appDirectory === "string" && appDirectory.length > 0
+        ? appDirectory
+        : DEFAULT_APP_DIRECTORY,
+    );
+  }
+
+  /**
+   * Routes declared by a framework-mode `routes.ts` under the app
+   * directory, when one exists. File references resolve relative to the
+   * app directory; component symbols stay unresolved (the helpers name
+   * files, not symbols) but the row's `filePath` points at the component
+   * file.
+   */
+  private frameworkRoutesForRoot(
+    db: RouteScanContext["db"],
+    tables: Set<string>,
+    projectRoot: string,
+    root: string,
+  ): PendingRoute[] {
+    const appDir = this.resolveAppDirectory(root);
+    const routesFile = findConfigFile(appDir, FRAMEWORK_ROUTES_FILENAMES);
+    if (routesFile === null) {
+      return [];
+    }
+    let source: string;
+    try {
+      source = fs.readFileSync(routesFile, "utf8");
+    } catch {
+      return [];
+    }
+    const extracted = extractFrameworkRoutes(source);
+    if (extracted.length === 0) {
+      return [];
+    }
+    const routesFilePath = toProjectPath(projectRoot, routesFile);
+    return extracted.map((route, index) => {
+      const absoluteFile = path.resolve(appDir, route.fileRef);
+      const candidates = [
+        ...new Set([
+          toProjectPath(projectRoot, absoluteFile),
+          toProjectPath(root, absoluteFile),
+        ]),
+      ];
+      const fileRow = findFileRow(db, tables, candidates);
+      return {
+        pathPattern: route.pathPattern,
+        routeType: route.routeType,
+        routeKind: route.routeKind,
+        componentName: null,
+        parentIndex: route.parentIndex,
+        data: route.data,
+        priority: route.priority,
+        id: `rrf:${routesFilePath}#${index}`,
+        filePath: fileRow?.path ?? candidates[0] ?? route.fileRef,
+        componentSymbolId: null,
+        params:
+          route.data.dynamicParams.length > 0
+            ? JSON.stringify(route.data.dynamicParams)
+            : null,
+        parentRouteId:
+          route.parentIndex === null
+            ? null
+            : `rrf:${routesFilePath}#${route.parentIndex}`,
+      };
+    });
+  }
 
   supported(context: RouteScanContext): boolean {
     const roots =
@@ -168,6 +272,12 @@ export class ReactRouterScanner implements RouteScanner {
             : null,
       }));
       links.push(...fileLinks);
+    }
+
+    for (const root of [...new Set(roots)]) {
+      routes.push(
+        ...this.frameworkRoutesForRoot(db, tables, projectRoot, root),
+      );
     }
 
     refreshRouteTables(
