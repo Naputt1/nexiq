@@ -66,6 +66,26 @@ export const TASKS: TaskDef[] = [
     verifyTimeoutMs: 300_000,
     maxIterations: 30,
   },
+  {
+    id: "lead-digest-popup-opaque",
+    title: "Lead digest popover shows the transcript through it on mobile",
+    sourceDir: "/Users/naputt/code/openchamber-leaddigest",
+    // Parent of fix(chat) 5128f8041d (openchamber/openchamber#7713, issue #7712).
+    seedCommit: "f613498effa1744c940e7096813eeba92d97a6b3",
+    analysisEntry: "packages/ui/src",
+    prompt:
+      "On the Android app (OpenChamber 2.8.0), open a lead session that has a digest, scroll some transcript above the panel, then tap the \"1 needs you\" row. The digest panel that opens is see-through — the transcript text behind it shows through and overlaps the panel's own sections, so both texts are unreadable and it looks like duplicated content. Desktop looks fine.",
+    overlays: [
+      {
+        path: "packages/ui/src/styles/designSystem.surfaces.test.ts",
+        fromCommit: "5128f8041dc4ee26e1efac70c83903913b844018",
+      },
+    ],
+    verifyCommand: [BUN, "test", "src/styles/designSystem.surfaces.test.ts"],
+    verifyCwd: "packages/ui",
+    verifyTimeoutMs: 300_000,
+    maxIterations: 30,
+  },
 ];
 
 export function getTask(id: string): TaskDef {
