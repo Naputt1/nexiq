@@ -442,6 +442,128 @@ describe("ReactRouterScanner", () => {
     db.close();
   });
 
+  it("scans framework-mode routes.ts declarations", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-framework-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({
+          dependencies: { "react-router-dom": "^7.0.0" },
+        }),
+      );
+      const write = (relative: string, content: string): void => {
+        const file = path.join(dir, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content);
+      };
+      write(
+        "app/routes.ts",
+        `import type { RouteConfig } from "@react-router/dev/routes";
+import { index, layout, prefix, route } from "@react-router/dev/routes";
+
+export default [
+  layout("routes/auth/layout.tsx", [
+    route("/login", "routes/auth/login.tsx"),
+    route("/signup", "routes/auth/signup.tsx"),
+  ]),
+  index("routes/home.tsx"),
+  prefix("concerts", [
+    index("routes/concerts/index.tsx"),
+    route(":citySlug", "routes/concerts/city.tsx"),
+  ]),
+  route("dashboard", "routes/dashboard.tsx", [
+    index("routes/dashboard/index.tsx"),
+    route("settings", "routes/dashboard/settings.tsx"),
+  ]),
+] satisfies RouteConfig;
+`,
+      );
+      for (const relative of [
+        "routes/auth/layout.tsx",
+        "routes/auth/login.tsx",
+        "routes/auth/signup.tsx",
+        "routes/home.tsx",
+        "routes/concerts/index.tsx",
+        "routes/concerts/city.tsx",
+        "routes/dashboard.tsx",
+        "routes/dashboard/index.tsx",
+        "routes/dashboard/settings.tsx",
+      ]) {
+        write(`app/${relative}`, "export default function Page() { return null; }\n");
+      }
+
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      new ReactRouterScanner().scan(context(db, dir));
+      const routes = readRoutes(db).filter((route) =>
+        route.id.startsWith("rrf:"),
+      );
+      const byPath = (pattern: string): RouteRecord[] =>
+        routes.filter((route) => route.path_pattern === pattern);
+      const byFile = (pattern: string): RouteRecord | undefined =>
+        routes.find((route) => route.file_path === pattern);
+
+      const authLayout = byFile("/app/routes/auth/layout.tsx");
+      expect(authLayout?.path_pattern).toBe("/");
+      expect(authLayout?.parent_route_id).toBeNull();
+
+      const login = byFile("/app/routes/auth/login.tsx");
+      expect(login?.path_pattern).toBe("/login");
+      expect(login?.parent_route_id).toBe(authLayout?.id);
+
+      expect(byFile("/app/routes/auth/signup.tsx")?.path_pattern).toBe(
+        "/signup",
+      );
+      expect(byFile("/app/routes/home.tsx")?.path_pattern).toBe("/");
+
+      expect(byPath("/concerts")).toHaveLength(1);
+      expect(
+        byFile("/app/routes/concerts/index.tsx")?.path_pattern,
+      ).toBe("/concerts");
+      const city = byFile("/app/routes/concerts/city.tsx");
+      expect(city?.path_pattern).toBe("/concerts/:citySlug");
+      expect(city?.route_kind).toBe("dynamic");
+      expect(city?.params).toBe(JSON.stringify(["citySlug"]));
+
+      const dashboard = byFile("/app/routes/dashboard.tsx");
+      expect(dashboard?.path_pattern).toBe("/dashboard");
+      const dashboardIndex = byFile("/app/routes/dashboard/index.tsx");
+      expect(dashboardIndex?.path_pattern).toBe("/dashboard");
+      expect(dashboardIndex?.parent_route_id).toBe(dashboard?.id);
+      expect(
+        byFile("/app/routes/dashboard/settings.tsx")?.parent_route_id,
+      ).toBe(dashboard?.id);
+
+      // A configured `appDirectory` relocates the routes.ts lookup.
+      write(
+        "react-router.config.ts",
+        `import type { Config } from "@react-router/dev/config";
+
+export default {
+  appDirectory: "web",
+  ssr: true,
+} satisfies Config;
+`,
+      );
+      write(
+        "web/routes.ts",
+        `import { route } from "@react-router/dev/routes";
+
+export default [route("/custom", "routes/custom.tsx")];
+`,
+      );
+      write("web/routes/custom.tsx", "export default function Page() { return null; }\n");
+      new ReactRouterScanner().scan(context(db, dir));
+      const custom = readRoutes(db).find(
+        (route) => route.id.startsWith("rrf:") && route.path_pattern === "/custom",
+      );
+      expect(custom?.file_path).toBe("/web/routes/custom.tsx");
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("records links with types, route targets and enclosing entities", () => {
     const db = new Database(":memory:");
     seedAnalyserTables(db);
