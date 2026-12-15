@@ -2628,6 +2628,80 @@ describe("ProjectManager", () => {
       await projectManager.openProject(projectPath);
     });
 
+    // #276: two renderedBy parents both pass `articles` to ArticleList;
+    // DB row order puts Profile first. `resolved` decides which parents'
+    // render dependencies carry a valueId.
+    const mockTwoParentTrace = (resolved: (parentId: string) => boolean) => {
+      const renderDeps = (parentId: string) =>
+        JSON.stringify({
+          dependencies: [
+            {
+              name: "articles",
+              value: {
+                type: "ref",
+                refType: "qualified",
+                names: ["props", "articles"],
+                ...(resolved(parentId)
+                  ? { valueId: `${parentId}-dep` }
+                  : {}),
+              },
+            },
+          ],
+        });
+      mockDb.prepare.mockImplementation((sql: string) => {
+        const s = createMockStmt();
+        if (
+          sql.includes("FROM symbols s") &&
+          sql.includes("WHERE s.name = ? AND e.kind = 'component'")
+        ) {
+          s.all.mockReturnValue([
+            {
+              id: "sym-child",
+              entity_id: "ent-child",
+              name: "ArticlePreview",
+              file: "/src/ArticlePreview.js",
+            },
+          ]);
+        } else if (sql.includes("rel.kind = 'render'")) {
+          s.all.mockImplementation((childId: string) =>
+            childId === "ent-child"
+              ? [
+                  {
+                    parent_entity_id: "ent-profile",
+                    parent_name: "Profile",
+                    parent_file: "/src/Profile.js",
+                    file_id: "file-profile",
+                  },
+                  {
+                    parent_entity_id: "ent-mainview",
+                    parent_name: "MainView",
+                    parent_file: "/src/Home/MainView.js",
+                    file_id: "file-mainview",
+                  },
+                ]
+              : [],
+          );
+        } else if (sql.includes("FROM files")) {
+          s.get.mockImplementation((id: string) => ({
+            id,
+            path:
+              id === "file-profile"
+                ? "/src/Profile.js"
+                : "/src/Home/MainView.js",
+          }));
+        } else if (sql.includes("SELECT r.*")) {
+          s.get.mockImplementation((parentId: string) => ({
+            data_json: renderDeps(parentId),
+            line: 10,
+            column: 1,
+          }));
+        } else if (sql.includes("usage-render-call")) {
+          s.all.mockReturnValue([]);
+        }
+        return s as unknown as Database.Statement;
+      });
+    };
+
     it("should iterate all entities and pick the one with the traceable field", async () => {
       mockDb.prepare.mockImplementation((sql: string) => {
         const s = createMockStmt();
@@ -2750,6 +2824,46 @@ describe("ProjectManager", () => {
       expect(result.chain!).toHaveLength(2);
       expect(result.chain![0].file).toBe("/src/post_list.tsx");
       expect(result.chain![1].component).toBe("PostView");
+    });
+
+    it("prefers the parent whose render passes the field with a resolved dependency (#276)", async () => {
+      mockTwoParentTrace((parentId) => parentId === "ent-mainview");
+
+      const result = await projectManager.traceDataFlow(
+        projectPath,
+        "ArticlePreview",
+        "articles",
+        undefined,
+        3,
+      );
+      expect(result.chain!.map((c) => c.component)).toEqual([
+        "ArticlePreview",
+        "MainView",
+      ]);
+      expect(result.completeness).toBe("verified");
+      expect(result.ambiguities).toBeUndefined();
+    });
+
+    it("reports tied field-passing parents as ambiguities with partial completeness (#276)", async () => {
+      mockTwoParentTrace(() => true);
+
+      const result = await projectManager.traceDataFlow(
+        projectPath,
+        "ArticlePreview",
+        "articles",
+        undefined,
+        3,
+      );
+      // Deterministic tie-break (name order), but flagged as ambiguous.
+      expect(result.chain!.map((c) => c.component)).toEqual([
+        "ArticlePreview",
+        "MainView",
+      ]);
+      expect(result.completeness).toBe("partial");
+      expect(result.partialReason).toContain("Multiple render parents");
+      expect(result.ambiguities?.[0]?.candidates).toEqual(
+        expect.arrayContaining(["MainView", "Profile"]),
+      );
     });
 
     it("should stop at maxDepth and protect against cycles", async () => {

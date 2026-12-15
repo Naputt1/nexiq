@@ -4153,11 +4153,47 @@ export class ProjectManager {
       usage: makeUsageSource(source.db, source.mapFile),
     }));
 
+    // Score a candidate parent by whether its render of the current
+    // component actually passes the traced field, and whether that
+    // dependency resolved to a symbol (`valueId`): a resolved field-passing
+    // render outranks an unresolved one, which outranks a render that does
+    // not pass the field at all (#276).
+    const scoreCandidateRender = (
+      render: RenderRow | undefined,
+      field: string,
+    ): number => {
+      if (!render?.data_json) return 0;
+      try {
+        const data = JSON.parse(decodeRowPayload(render.data_json)) as {
+          dependencies?: Array<{
+            name: string;
+            value: { type: string; refType?: string; valueId?: string };
+          }>;
+        };
+        const dep = (data.dependencies || []).find((c) => c.name === field);
+        if (!dep) return 0;
+        return dep.value.valueId ? 2 : 1;
+      } catch {
+        return 0;
+      }
+    };
+
     const findNextParent = (
       currentEntityId: string,
       currentName: string,
+      currentField: string,
       visited: Set<string>,
-    ): { parent: ParentRow; source: TraceSource } | null => {
+    ): {
+      parent: ParentRow;
+      source: TraceSource;
+      alternatives?: ParentRow[];
+    } | null => {
+      // Gather every relation parent across sources and pick by traced-field
+      // score (then deterministically by name/file) instead of DB row order.
+      const byParent = new Map<
+        string,
+        { parent: ParentRow; source: TraceSource; score: number }
+      >();
       for (const traceSource of traceSources) {
         const relationParents = (
           traceSource.findParent.all(currentEntityId) as ParentRow[]
@@ -4166,9 +4202,46 @@ export class ProjectManager {
             parent.parent_entity_id !== currentEntityId &&
             !visited.has(parent.parent_entity_id),
         );
-        if (relationParents.length > 0) {
-          return { parent: relationParents[0]!, source: traceSource };
+        for (const parent of relationParents) {
+          const render = traceSource.findRender.get(
+            parent.parent_entity_id,
+            currentName,
+          ) as RenderRow | undefined;
+          const score = scoreCandidateRender(render, currentField);
+          const existing = byParent.get(parent.parent_entity_id);
+          if (!existing || score > existing.score) {
+            byParent.set(parent.parent_entity_id, {
+              parent,
+              source: traceSource,
+              score,
+            });
+          }
         }
+      }
+      if (byParent.size > 0) {
+        const candidates = [...byParent.values()].sort((a, b) => {
+          if (b.score !== a.score) return b.score - a.score;
+          const byName = a.parent.parent_name.localeCompare(
+            b.parent.parent_name,
+          );
+          if (byName !== 0) return byName;
+          return a.parent.parent_file.localeCompare(b.parent.parent_file);
+        });
+        const best = candidates[0]!;
+        const tied = candidates.filter(
+          (c) =>
+            c !== best &&
+            c.score === best.score &&
+            c.score > 0 &&
+            c.parent.parent_entity_id !== best.parent.parent_entity_id,
+        );
+        return {
+          parent: best.parent,
+          source: best.source,
+          ...(tied.length > 0
+            ? { alternatives: tied.map((c) => c.parent) }
+            : {}),
+        };
       }
 
       // Fallback: usage-render-call rows matched by display label, with the
@@ -4209,6 +4282,7 @@ export class ProjectManager {
       depth: number;
       fieldFound: boolean;
       stopped?: { step: number; component: string; reason: string };
+      ambiguities?: { step: number; component: string; candidates: string[] }[];
     }
 
     const traceFrom = (startEntity: {
@@ -4224,9 +4298,26 @@ export class ProjectManager {
       let currentDepth = 0;
       let fieldFound = false;
       let stopped: TraceResult["stopped"];
+      const ambiguities: NonNullable<TraceResult["ambiguities"]> = [];
 
       while (currentDepth < maxDepth) {
-        const found = findNextParent(currentEntityId, currentName, visited);
+        const found = findNextParent(
+          currentEntityId,
+          currentName,
+          currentField,
+          visited,
+        );
+
+        if (found?.alternatives && found.alternatives.length > 0) {
+          ambiguities.push({
+            step: currentDepth + 1,
+            component: currentName,
+            candidates: [
+              found.parent.parent_name,
+              ...found.alternatives.map((a) => a.parent_name),
+            ],
+          });
+        }
 
         if (!found) {
           const stoppedStep = currentDepth + 1;
@@ -4305,7 +4396,13 @@ export class ProjectManager {
         currentDepth++;
       }
 
-      return { chain, depth: currentDepth, fieldFound, stopped };
+      return {
+        chain,
+        depth: currentDepth,
+        fieldFound,
+        stopped,
+        ...(ambiguities.length > 0 ? { ambiguities } : {}),
+      };
     };
 
     const results = entities.map((entity) => traceFrom(entity));
@@ -4334,11 +4431,27 @@ export class ProjectManager {
         ? `${tierReason} ${partialReason}`
         : tierReason;
     }
+    if (best.ambiguities && best.ambiguities.length > 0) {
+      completeness = "partial";
+      const detail = best.ambiguities
+        .map(
+          (a) =>
+            `step ${a.step} ("${a.component}"): ${a.candidates.join(", ")}`,
+        )
+        .join("; ");
+      const reason =
+        `Multiple render parents pass the traced field at ${detail}; ` +
+        `the chain shows one deterministic choice and the actual origin may differ.`;
+      partialReason = partialReason
+        ? `${reason} ${partialReason}`
+        : reason;
+    }
 
     return {
       component: componentName,
       field: fieldPath,
       chain: best.chain,
+      ambiguities: best.ambiguities,
       note:
         best.chain.length > 0
           ? "Further resolution may require reading source at the final render location."
