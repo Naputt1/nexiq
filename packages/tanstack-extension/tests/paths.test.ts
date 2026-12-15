@@ -227,3 +227,14 @@ describe("buildUrlPath", () => {
     expect(buildUrlPath(["posts", ":postId"])).toBe("/posts/:postId");
   });
 });
+
+describe("bare $ splat (#299)", () => {
+  it("maps a bare $ file segment to the catch-all", () => {
+    expect(parseRouteFileName("$.tsx")?.segments).toEqual(["*"]);
+    expect(parseRouteFileName("posts.$.tsx")?.segments).toEqual(["posts", "*"]);
+  });
+
+  it("maps a bare $ directory to the catch-all segment", () => {
+    expect(dirUrlSegment("$")).toBe("*");
+  });
+});
