@@ -190,6 +190,19 @@ describe("extractTrpcConsumers", () => {
       terminal: "queryOptions",
     });
   });
+
+  it("ignores chains whose root is not a tRPC client (#295)", () => {
+    const hits = extractTrpcConsumers(
+      parseOrThrow(`
+        function Page() {
+          const a = something.deep.chain.useQuery();
+          const b = trpc.post.byId.useQuery({ id: 1 });
+          return null;
+        }
+      `),
+    );
+    expect(hits.map((hit) => hit.path)).toEqual([["post", "byId"]]);
+  });
 });
 
 describe("TrpcScanner", () => {
@@ -254,6 +267,66 @@ describe("TrpcScanner", () => {
       (row) => row.contract_id === "trpc::health",
     );
     expect(healthProvider?.confidence).toBe(0.9);
+  });
+
+  it("composes cross-file routers through aliased imports (#295)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { "@trpc/server": "^11.0.0" },
+      }),
+      "src/server/post.ts": `
+        import { initTRPC } from "@trpc/server";
+        const t = initTRPC.create();
+        export const postRouter = createTRPCRouter({
+          byId: t.procedure.query(() => null),
+        });
+      `,
+      "src/server/router.ts": `
+        import { initTRPC } from "@trpc/server";
+        import { postRouter as posts } from "./post";
+        const t = initTRPC.create();
+        export const appRouter = createTRPCRouter({
+          post: posts,
+          health: t.procedure.query(() => "ok"),
+        });
+      `,
+    });
+    const ids = scanProject(root)
+      .filter((row) => row.role === "provider")
+      .map((row) => row.contract_id);
+    expect(ids).toContain("trpc::post.byId");
+    expect(ids).toContain("trpc::health");
+  });
+
+  it("does not compose imported names the target file does not export (#295)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { "@trpc/server": "^11.0.0" },
+      }),
+      "src/server/post.ts": `
+        import { initTRPC } from "@trpc/server";
+        const t = initTRPC.create();
+        export const postRouter = createTRPCRouter({
+          byId: t.procedure.query(() => null),
+        });
+      `,
+      "src/server/router.ts": `
+        import { initTRPC } from "@trpc/server";
+        import { missingRouter } from "./post";
+        const t = initTRPC.create();
+        export const appRouter = createTRPCRouter({
+          post: missingRouter,
+          health: t.procedure.query(() => "ok"),
+        });
+      `,
+    });
+    const ids = scanProject(root)
+      .filter((row) => row.role === "provider")
+      .map((row) => row.contract_id);
+    // No composed path is minted for the unresolvable import; the
+    // sub-router file's own standalone root emission remains.
+    expect(ids).not.toContain("trpc::post.byId");
+    expect(ids).toEqual(expect.arrayContaining(["trpc::health"]));
   });
 
   it("gates on the manifest when one exists", () => {

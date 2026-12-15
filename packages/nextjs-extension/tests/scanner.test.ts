@@ -429,6 +429,47 @@ describe("NextjsScanner scan", () => {
     }
   });
 
+  it("resolves aliased verb export symbols by their local name (#305)", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-next-alias-"));
+    try {
+      fs.mkdirSync(path.join(root, "app", "users", "[id]"), {
+        recursive: true,
+      });
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({ dependencies: { next: "^15.0.0" } }),
+      );
+      fs.writeFileSync(
+        path.join(root, "app", "users", "[id]", "route.ts"),
+        [
+          "async function remove() { return Response.json({}); }",
+          "export { remove as DELETE };",
+          "",
+        ].join("\n"),
+      );
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      db.prepare("INSERT INTO files (id, path) VALUES (901, '/app/users/[id]/route.ts')").run();
+      db.prepare("INSERT INTO scopes (id, file_id, kind) VALUES ('scope:Remove', 901, 'module')").run();
+      db.prepare(
+        `INSERT INTO entities (id, scope_id, kind, name, type, line, "column", end_line)
+         VALUES ('entity:remove', 'scope:Remove', 'function', 'remove', 'function', 1, 0, 1)`,
+      ).run();
+      db.prepare(
+        "INSERT INTO symbols (id, entity_id, scope_id, name) VALUES ('symbol:remove', 'entity:remove', 'scope:Remove', 'remove')",
+      ).run();
+      new NextjsScanner().scan(context(db, root));
+      const row = db
+        .prepare("SELECT * FROM endpoint_contracts WHERE method = 'DELETE'")
+        .get() as Record<string, unknown> | undefined;
+      expect(row?.contract_id).toBe("http::DELETE::/users/{p1}");
+      expect(row?.symbol_id).toBe("symbol:remove");
+      db.close();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("scans the app directory into a deterministic row set", () => {
     const db = new Database(":memory:");
     seedAnalyserTables(db);

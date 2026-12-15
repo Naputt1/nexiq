@@ -80,6 +80,22 @@ describe("extractFastifyRoutes", () => {
       { receiver: "app", prefix: "/api/v1", mountedName: "usersPlugin" },
     ]);
   });
+
+  it("defaults route() to GET only when method is absent (#296)", () => {
+    const ast = parseSource(`
+      fastify.route({ method: methodVar, url: "/dyn", handler: h });
+      fastify.route({ url: "/plain", handler: h });
+      fastify.route({ method: "DELETE", url: "/gone", handler: h });
+    `);
+    if (ast === null) {
+      throw new Error("parse failed");
+    }
+    const { routes } = extractFastifyRoutes(ast);
+    expect(routes.map((r) => `${r.method} ${r.rawPath}`)).toEqual([
+      "GET /plain",
+      "DELETE /gone",
+    ]);
+  });
 });
 
 describe("FastifyScanner", () => {

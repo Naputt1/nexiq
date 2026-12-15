@@ -10,6 +10,7 @@ import {
   applyMountFacts,
   buildHttpContractId,
   collectSourceFiles,
+  exportedLocalNames,
   findFileRow,
   initEndpointTables,
   listTables,
@@ -138,6 +139,38 @@ export class ExpressScanner implements RouteScanner {
 
     const contracts: EndpointContract[] = [];
     const facts: MountFact[] = [];
+    // Receiver name a mount fact must carry: the *target file's* local
+    // name for the exported binding (default imports / aliased named
+    // imports make the importer's alias useless for matching).
+    const exportedLocalsCache = new Map<string, Map<string, string>>();
+    const targetReceiver = (
+      binding: ImportBinding,
+      mountedName: string,
+    ): string => {
+      let locals = exportedLocalsCache.get(binding.file);
+      if (locals === undefined) {
+        locals = new Map<string, string>();
+        try {
+          if (fs.statSync(binding.file).size <= MAX_FILE_BYTES) {
+            const targetAst = parseSource(
+              fs.readFileSync(binding.file, "utf8"),
+            );
+            if (targetAst !== null) {
+              locals = exportedLocalNames(targetAst);
+            }
+          }
+        } catch {
+          // fall through to the import-name fallback
+        }
+        exportedLocalsCache.set(binding.file, locals);
+      }
+      return (
+        locals.get(binding.importedName) ??
+        (binding.importedName === "default"
+          ? mountedName
+          : binding.importedName)
+      );
+    };
 
     for (const root of roots) {
       for (const file of collectSourceFiles(root)) {
@@ -214,10 +247,7 @@ export class ExpressScanner implements RouteScanner {
               ]);
               facts.push({
                 targetFile: targetRow?.path ?? projectPathFor(binding.file),
-                receiver:
-                  binding.importedName === "default"
-                    ? mount.mountedName
-                    : binding.importedName,
+                receiver: targetReceiver(binding, mount.mountedName),
                 prefix: mount.prefix,
               });
             }

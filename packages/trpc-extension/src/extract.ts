@@ -372,12 +372,64 @@ function chainSegments(callee: t.Node): string[] | null {
 }
 
 /**
+ * Root identifiers that are tRPC clients in this file: locals imported
+ * from `@trpc/*`, variables initialized through a `createTRPC*` factory
+ * chain (`createTRPCReact<Model>().create()`), plus the conventional
+ * `trpc` and `client` names (the documented vanilla-proxy variable).
+ * Ungated chains (`foo.bar.baz.useQuery()`) are not consumers.
+ */
+function trpcClientRoots(ast: t.File): Set<string> {
+  const roots = new Set<string>(["trpc", "client"]);
+  for (const [local, source] of importBindings(ast)) {
+    if (source === "@trpc/server" || source.startsWith("@trpc/")) {
+      roots.add(local);
+    }
+  }
+  walkAst(ast, [], (node) => {
+    if (
+      node.type !== "VariableDeclarator" ||
+      node.id.type !== "Identifier" ||
+      node.init === null ||
+      node.init === undefined
+    ) {
+      return;
+    }
+    let current: t.Node | null = node.init;
+    while (current !== null) {
+      const unwrapped = unwrapExpression(current);
+      if (unwrapped === null || unwrapped.type !== "CallExpression") {
+        break;
+      }
+      const callee = unwrapExpression(unwrapped.callee);
+      if (callee === null) {
+        break;
+      }
+      const calleeName =
+        callee.type === "Identifier"
+          ? callee.name
+          : callee.type === "MemberExpression" &&
+              callee.property.type === "Identifier"
+            ? callee.property.name
+            : null;
+      if (calleeName !== null && /createtrpc/i.test(calleeName)) {
+        roots.add(node.id.name);
+        break;
+      }
+      current =
+        callee.type === "MemberExpression" ? callee.object : null;
+    }
+  });
+  return roots;
+}
+
+/**
  * Extract tRPC proxy-chain consumers such as
  * `trpc.post.byId.useQuery(input)` or `client.user.get.query(input)`.
  * Plain TanStack hooks are bare identifiers and never match here.
  */
 export function extractTrpcConsumers(ast: t.File): TrpcConsumerHit[] {
   const hits: TrpcConsumerHit[] = [];
+  const clientRoots = trpcClientRoots(ast);
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression") {
       return;
@@ -388,6 +440,10 @@ export function extractTrpcConsumers(ast: t.File): TrpcConsumerHit[] {
     }
     const segments = chainSegments(callee);
     if (segments === null || segments.length < 3) {
+      return;
+    }
+    const root = segments[0];
+    if (root === undefined || !clientRoots.has(root)) {
       return;
     }
     const terminal = segments[segments.length - 1];

@@ -639,20 +639,30 @@ function toContract(
     return null;
   }
 
+  // Join an axios instance `baseURL` (from `axios.create({ baseURL })`)
+  // so instance consumers pair with mounted providers.
+  const rawUrl =
+    resolved.hit.baseURL !== null && resolved.hit.baseURL !== ""
+      ? resolved.hit.baseURL.replace(/\/+$/, "") +
+        (resolved.hit.url.startsWith("/")
+          ? resolved.hit.url
+          : `/${resolved.hit.url}`)
+      : resolved.hit.url;
+
   const symbolId =
     fileId !== null && call.enclosingName !== null
       ? resolveEnclosingEntity(db, tables, fileId, call.enclosingName, call.line)
       : null;
 
   return {
-    id: buildHttpContractId(resolved.hit.method, resolved.hit.url),
+    id: buildHttpContractId(resolved.hit.method, rawUrl),
     kind: "http",
     role: "consumer",
     framework: FRAMEWORK,
     source: "code",
     confidence: confidenceFor(resolved),
     method: resolved.hit.method,
-    path: resolved.hit.url,
+    path: rawUrl,
     symbolId,
     filePath: projectPath,
     line: call.line,
@@ -666,7 +676,7 @@ function toContract(
       crossFileWrapper: resolved.crossFile,
       httpClient: resolved.hit.clientKind,
       clientName: resolved.hit.clientName,
-      originalPath: resolved.hit.url,
+      originalPath: rawUrl,
     },
   };
 }

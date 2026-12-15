@@ -69,10 +69,19 @@ function receiverOf(
         memberPropertyName(callee) === "basePath")
     ) {
       const base = receiverOf(callee.object);
+      if (base === null) {
+        return null;
+      }
       const firstArg = unwrapped.arguments[0];
-      const basePath =
+      const argPath =
         firstArg !== undefined ? literalString(firstArg) : null;
-      return base !== null ? { receiver: base.receiver, basePath } : null;
+      // Nested route()/basePath() chains accumulate instead of the
+      // outer call overwriting the inner prefix.
+      const basePath =
+        base.basePath !== null && argPath !== null
+          ? joinPaths(base.basePath, argPath)
+          : (argPath ?? base.basePath);
+      return { receiver: base.receiver, basePath };
     }
   }
   return null;
@@ -269,17 +278,31 @@ export function extractHonoRoutes(ast: t.File): {
     let rawPath: string | null;
     let handlerArg: t.Node | undefined;
     if (receiver.basePath !== null) {
-      // Chained `.route(path).<verb>(...)`: the handler is the last arg.
-      // rawPath already carries the route() prefix; only a variable-level
-      // basePath prefix still needs joining.
+      // Chained `.route(path).<verb>(...)`. Hono verb calls take an
+      // optional literal path (`route("/api").get("/users", h)` joins
+      // both); a single handler arg is the express-style chain.
       const varBase = varBasePaths.get(receiver.receiver);
-      rawPath =
+      const chainedBase =
         varBase !== undefined
           ? joinPaths(varBase, receiver.basePath)
           : receiver.basePath;
+      const first = node.arguments[0];
+      const firstPath =
+        first !== undefined ? literalString(first) : null;
+      if (node.arguments.length >= 2 && firstPath !== null) {
+        rawPath = joinPaths(chainedBase, firstPath);
+      } else if (node.arguments.length === 1 && firstPath === null) {
+        rawPath = chainedBase;
+      } else {
+        return; // path-only call: another chain segment, not a route
+      }
       handlerArg = node.arguments[node.arguments.length - 1];
-      if (handlerArg !== undefined && literalString(handlerArg) !== null) {
-        return; // verb called with only a path: another chain segment
+      if (
+        handlerArg !== undefined &&
+        literalString(handlerArg) !== null &&
+        node.arguments.length >= 2
+      ) {
+        return;
       }
       pushRoute(
         method,
