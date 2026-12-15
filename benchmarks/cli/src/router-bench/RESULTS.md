@@ -18,7 +18,7 @@ and trims trailing slashes. Runner: `run.mjs` (see `README.md` for corpora).
 | Corpus | Shape | Actual | Truth | Recall | Precision | Links |
 |---|---|---:|---:|---:|---:|---:|
 | nexiq-ui @7844767 | RR v7 JSX `<Routes>` | 1 | 1 | 1.00 | 1.00 | 0 |
-| mattermost-webapp @149cb00 | RR v5.3.4 `<Switch>` | 9 | 11 | 0.73 | 0.89 | 78 |
+| mattermost-webapp @149cb00 | RR v5.3.4 `<Switch>` | 28 | 28 | 1.00 | 1.00 | 78 |
 | TanStack `basic-file-based` @55735fc | file-based | 6 | 6 | 1.00 | 1.00 | 11 |
 | TanStack `kitchen-sink-file-based` @55735fc | file-based | 12 | 12 | 1.00 | 1.00 | 10 |
 | TanStack `basic` @55735fc | code-based | 4 | 4 | 1.00 | 1.00 | 8 |
@@ -39,15 +39,20 @@ and trims trailing slashes. Runner: `run.mjs` (see `README.md` for corpora).
 - **React Router framework mode (#283, fixed):** `app/routes.ts`
   `route()`/`index()`/`layout()`/`prefix()` declarations (app directory from
   `react-router.config.*`) are now scanned; was zero routes.
-- **React Router v5 nested routes (#284, open):** on mattermost-webapp, 3 of 11
-  routes missed — `/`, `/:team/activity-and-insights`
-  (`center_channel.tsx:134`), `/:team/threads/:id` — consistent with the
-  scanner walk not descending through non-Route wrapper elements.
+- **React Router v5 nested routes (#284, fixed):** the v5 walk only fired
+  under `<Switch>` over direct `<Route>` children, missing the standalone
+  `/` route, routes inside ternary/`&&` expression containers
+  (e.g. `center_channel.tsx:134`), and routes under wrapper components.
+  Both JSX walkers now descend through expression containers, conditionals,
+  and wrapper elements; standalone `<Route>` elements outside
+  `Switch`/`Routes` emit; template-literal paths join quasis with `:param`;
+  spread-path (`<Route {...props}>`) and dynamic-expression paths are
+  skipped as statically unresolvable instead of inventing `/*`.
 
 ## What works perfectly
 
-React Router v7 JSX (nexiq-ui), TanStack code-based routes
-(`createRoute`/`createRootRoute`), TanStack file-based routes, and React
-Router framework-mode `routes.ts` all scored 1.00 recall / 1.00 precision,
-with route links extracted (8–78 per corpus). The remaining gap is React
-Router v5 nested routes (#284).
+React Router v7 JSX (nexiq-ui), React Router v5 `<Switch>` (mattermost —
+28 routes), TanStack code-based routes (`createRoute`/`createRootRoute`),
+TanStack file-based routes, and React Router framework-mode `routes.ts`
+all scored 1.00 recall / 1.00 precision, with route links extracted
+(8–78 per corpus).
