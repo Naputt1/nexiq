@@ -12,7 +12,9 @@ import {
   analyzePath,
   collectSourceFiles,
   computePriority,
+  findConfigFile,
   findFileRow,
+  getVitePluginOptions,
   initRouteTables,
   joinRoutePath,
   listTables,
@@ -50,11 +52,16 @@ export const ROUTE_ID_PREFIX = "tsr:";
 export const LINK_ID_PREFIX = "tsrl:";
 
 /**
- * Directory convention scanned for file-based routes. Only `src/routes/` is
- * recognized (TanStack Router's default file-route directory); other roots
- * such as `app/routes/` are intentionally not scanned.
+ * Default directory scanned for file-based routes (TanStack Router's
+ * default). A `routesDirectory` configured in `tsr.config.json` or in the
+ * Vite plugin options takes precedence — see `resolveRoutesDirectory`.
  */
 const ROUTES_DIR_CANDIDATES = [path.join("src", "routes")] as const;
+
+/** TanStack Router CLI config file consulted for `routesDirectory`. */
+const TSR_CONFIG_FILENAME = "tsr.config.json";
+/** Vite plugin callee names whose options may carry `routesDirectory`. */
+const TANSTACK_VITE_PLUGIN_NAMES = ["tanstackRouter"] as const;
 
 const DEPENDENCY_FIELDS = [
   "dependencies",
@@ -209,16 +216,55 @@ function scanRoots(context: RouteScanContext): string[] {
   return [...new Set(roots)].sort((a, b) => a.localeCompare(b));
 }
 
-/** Find the file-route directory of a project root (`src/routes/`). */
-export function findRoutesDir(root: string): string | null {
-  for (const candidate of ROUTES_DIR_CANDIDATES) {
-    const routesDir = path.join(root, candidate);
+/** True when `dir` exists and is a directory. */
+function isDirectory(dir: string): boolean {
+  try {
+    return fs.statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * `routesDirectory` from the project's TanStack config, when configured:
+ * `tsr.config.json` first (the CLI source of truth), then the Vite plugin
+ * options (`tanstackRouter({ routesDirectory })`). Resolved relative to the
+ * project root. Returns null when nothing usable is configured.
+ */
+export function resolveConfiguredRoutesDirectory(root: string): string | null {
+  const tsrConfig = findConfigFile(root, [TSR_CONFIG_FILENAME]);
+  if (tsrConfig !== null) {
     try {
-      if (fs.statSync(routesDir).isDirectory()) {
-        return routesDir;
+      const parsed: unknown = JSON.parse(fs.readFileSync(tsrConfig, "utf8"));
+      const dir =
+        parsed !== null && typeof parsed === "object"
+          ? (parsed as Record<string, unknown>).routesDirectory
+          : undefined;
+      if (typeof dir === "string" && dir.length > 0) {
+        return path.resolve(root, dir);
       }
     } catch {
-      // try the next candidate
+      // fall through to the Vite plugin options
+    }
+  }
+  const viteOptions = getVitePluginOptions(root, TANSTACK_VITE_PLUGIN_NAMES);
+  const viteDir = viteOptions?.routesDirectory;
+  if (typeof viteDir === "string" && viteDir.length > 0) {
+    return path.resolve(root, viteDir);
+  }
+  return null;
+}
+
+/** Find the file-route directory of a project root (`src/routes/`). */
+export function findRoutesDir(root: string): string | null {
+  const configured = resolveConfiguredRoutesDirectory(root);
+  if (configured !== null && isDirectory(configured)) {
+    return configured;
+  }
+  for (const candidate of ROUTES_DIR_CANDIDATES) {
+    const routesDir = path.join(root, candidate);
+    if (isDirectory(routesDir)) {
+      return routesDir;
     }
   }
   return null;
@@ -517,6 +563,9 @@ export class TanstackScanner implements RouteScanner {
     let rootRouteId = state.parentRouteId;
     let dirRouteId: string | null = null;
     const pathlessIds = new Map<string, string>();
+    // Layout rows keyed by their URL path, so dot-notation leaves and child
+    // directories can parent onto the matching `*.route.tsx` layout.
+    const layoutByPath = new Map<string, string>();
 
     const rootFile = merged.find((file) => file.kind === "root");
     if (rootFile) {
@@ -546,8 +595,14 @@ export class TanstackScanner implements RouteScanner {
         continue;
       }
       if (file.kind === "dirLayout") {
+        // Folder-form `route.tsx` has no segments (the directory is the
+        // path); dot-form `posts.route.tsx` carries its segments along.
+        const layoutPath = buildUrlPath([
+          ...state.urlSegments,
+          ...file.segments,
+        ]);
         const built = this.buildRow(scope, path.join(dir, file.fileName), {
-          pathPattern: dirPath,
+          pathPattern: layoutPath,
           routeType: "layout",
           isIndex: false,
           isRoot: false,
@@ -556,7 +611,10 @@ export class TanstackScanner implements RouteScanner {
         }, linkScanned);
         routes.push(built.row);
         links.push(...built.links);
-        dirRouteId = built.row.id;
+        layoutByPath.set(layoutPath, built.row.id);
+        if (file.segments.length === 0) {
+          dirRouteId = built.row.id;
+        }
         continue;
       }
       if (file.kind === "pathless") {
@@ -573,13 +631,24 @@ export class TanstackScanner implements RouteScanner {
         pathlessIds.set(file.layoutName ?? "", built.row.id);
         continue;
       }
-      const fileSegments = file.kind === "index" ? [] : file.segments;
+      // Index files collapse onto their segments: folder-form `index.tsx`
+      // has none, dot-form `posts.index.tsx` carries the `posts` segment.
+      const leafPath = buildUrlPath([
+        ...state.urlSegments,
+        ...file.segments,
+      ]);
       const built = this.buildRow(scope, path.join(dir, file.fileName), {
-        pathPattern: buildUrlPath([...state.urlSegments, ...fileSegments]),
+        pathPattern: leafPath,
         routeType: "page",
         isIndex: file.kind === "index",
         isRoot: false,
-        parentRouteId: dirRouteId ?? rootRouteId,
+        parentRouteId:
+          (file.pathlessParentName !== null
+            ? pathlessIds.get(file.pathlessParentName)
+            : undefined) ??
+          layoutByPath.get(leafPath) ??
+          dirRouteId ??
+          rootRouteId,
         flags: file.lazy ? ["lazy"] : [],
       }, linkScanned);
       routes.push(built.row);
@@ -588,6 +657,10 @@ export class TanstackScanner implements RouteScanner {
 
     for (const entry of entries) {
       if (!entry.isDirectory()) {
+        continue;
+      }
+      // TanStack ignores `-`-prefixed folders (e.g. `-components`) entirely.
+      if (entry.name.startsWith("-")) {
         continue;
       }
       if (entry.name.startsWith("_") && entry.name.length > 1) {
@@ -608,14 +681,30 @@ export class TanstackScanner implements RouteScanner {
         }
         const segment = dirUrlSegment(entry.name);
         if (segment === null) {
+          // `(group)` folder: URL-invisible, but routes inside still count.
+          this.walkDirectory(
+            scope,
+            path.join(dir, entry.name),
+            {
+              urlSegments: state.urlSegments,
+              parentRouteId: dirRouteId ?? rootRouteId,
+            },
+            routes,
+            links,
+            linkScanned,
+          );
           continue;
         }
+        const childSegments = [...state.urlSegments, segment];
         this.walkDirectory(
           scope,
           path.join(dir, entry.name),
           {
-            urlSegments: [...state.urlSegments, segment],
-            parentRouteId: dirRouteId ?? rootRouteId,
+            urlSegments: childSegments,
+            parentRouteId:
+              layoutByPath.get(buildUrlPath(childSegments)) ??
+              dirRouteId ??
+              rootRouteId,
           },
           routes,
           links,

@@ -820,3 +820,148 @@ describe("TanstackScanner project-wide links", () => {
     }
   });
 });
+
+describe("TanstackScanner dot notation and configured routes directory", () => {
+  function writeFile(root: string, relative: string, content: string): void {
+    const file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+  }
+
+  function writeManifest(root: string): void {
+    writeFile(
+      root,
+      "package.json",
+      JSON.stringify({
+        dependencies: { "@tanstack/react-router": "^1.0.0" },
+      }),
+    );
+  }
+
+  it("resolves dot-notation index/layout, pathless parents and (group) folders", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-tsr-dots-"));
+    try {
+      writeManifest(root);
+      writeFile(root, "src/routes/__root.tsx", ROOT_FILE);
+      writeFile(root, "src/routes/posts.route.tsx", DASHBOARD_ROUTE_FILE);
+      writeFile(root, "src/routes/posts.index.tsx", POST_INDEX_FILE);
+      writeFile(root, "src/routes/posts.$postId.tsx", POST_FILE);
+      writeFile(root, "src/routes/_auth.tsx", PATHLESS_FILE);
+      writeFile(root, "src/routes/_auth.profile.tsx", LOGIN_FILE);
+      writeFile(root, "src/routes/(account)/settings.tsx", SETTINGS_FILE);
+      writeFile(root, "src/routes/-components/hidden.tsx", LOGIN_FILE);
+      writeFile(
+        root,
+        "src/routes/dashboard.invoices.route.tsx",
+        DASHBOARD_ROUTE_FILE,
+      );
+      writeFile(
+        root,
+        "src/routes/dashboard.invoices.index.tsx",
+        DASHBOARD_INDEX_FILE,
+      );
+
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      new TanstackScanner().scan(context(db, root));
+      const routes = readRoutes(db);
+      const byFile = (filePath: string): RouteRecord | undefined =>
+        routes.find((route) => route.file_path === filePath);
+      const paths = routes.map((route) => route.path_pattern);
+
+      const postsLayout = byFile("/src/routes/posts.route.tsx");
+      expect(postsLayout?.path_pattern).toBe("/posts");
+      const postsIndex = byFile("/src/routes/posts.index.tsx");
+      expect(postsIndex?.path_pattern).toBe("/posts");
+      expect(postsIndex?.parent_route_id).toBe(postsLayout?.id);
+      expect(byFile("/src/routes/posts.$postId.tsx")?.path_pattern).toBe(
+        "/posts/:postId",
+      );
+
+      const authLayout = byFile("/src/routes/_auth.tsx");
+      const profile = byFile("/src/routes/_auth.profile.tsx");
+      expect(profile?.path_pattern).toBe("/profile");
+      expect(profile?.parent_route_id).toBe(authLayout?.id);
+
+      expect(byFile("/src/routes/(account)/settings.tsx")?.path_pattern).toBe(
+        "/settings",
+      );
+
+      const invoicesLayout = byFile(
+        "/src/routes/dashboard.invoices.route.tsx",
+      );
+      expect(invoicesLayout?.path_pattern).toBe("/dashboard/invoices");
+      const invoicesIndex = byFile(
+        "/src/routes/dashboard.invoices.index.tsx",
+      );
+      expect(invoicesIndex?.path_pattern).toBe("/dashboard/invoices");
+      expect(invoicesIndex?.parent_route_id).toBe(invoicesLayout?.id);
+
+      expect(paths).not.toContain("/posts/index");
+      expect(paths).not.toContain("/posts/route");
+      expect(paths).not.toContain("/hidden");
+      expect(paths).not.toContain("/(account)/settings");
+      db.close();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("honors routesDirectory from the Vite plugin options", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-tsr-vite-"));
+    try {
+      writeManifest(root);
+      writeFile(
+        root,
+        "vite.config.ts",
+        `import { tanstackRouter } from "@tanstack/react-router/vite";
+import { defineConfig } from "vite";
+
+export default defineConfig({
+  plugins: [tanstackRouter({ routesDirectory: "app/routes" })],
+});
+`,
+      );
+      writeFile(root, "app/routes/__root.tsx", ROOT_FILE);
+      writeFile(root, "app/routes/home.tsx", INDEX_FILE);
+      writeFile(root, "src/routes/decoy.tsx", LOGIN_FILE);
+
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      const scanner = new TanstackScanner();
+      expect(scanner.supported(context(db, root))).toBe(true);
+      scanner.scan(context(db, root));
+      const routes = readRoutes(db);
+      const paths = routes.map((route) => route.path_pattern);
+      expect(paths).toContain("/home");
+      expect(paths).not.toContain("/decoy");
+      db.close();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("honors routesDirectory from tsr.config.json", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-tsr-config-"));
+    try {
+      writeManifest(root);
+      writeFile(
+        root,
+        "tsr.config.json",
+        JSON.stringify({ routesDirectory: "web/routes" }),
+      );
+      writeFile(root, "web/routes/about.tsx", ABOUT_FILE);
+
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      const scanner = new TanstackScanner();
+      expect(scanner.supported(context(db, root))).toBe(true);
+      scanner.scan(context(db, root));
+      const paths = readRoutes(db).map((route) => route.path_pattern);
+      expect(paths).toContain("/about");
+      db.close();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

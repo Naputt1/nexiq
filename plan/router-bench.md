@@ -15,10 +15,18 @@ Script + results: `benchmarks/cli/src/router-bench/` (RESULTS.md).
 - RR v5 (mattermost): recall 0.73, precision 0.89 → issue #284 (nested
   routes under wrapper elements missed).
 
+## Fixed (2026-12-16, branch `fix/router-framework-config`)
+
+- #282: TanStack filename semantics (dot-notation `index`/`route` collapse,
+  `_name.child` pathless parents, `(group)` segments, `-`-prefixed ignores)
+  and `routesDirectory` from `tsr.config.json` / Vite `tanstackRouter({...})`.
+  Both file-based corpora now 1.00 / 1.00.
+- #283: React Router framework-mode `routes.ts` scanner (`route`/`index`/
+  `layout`/`prefix`, `appDirectory` from `react-router.config.*`). Fixture
+  now 1.00 / 1.00 (was 0 routes).
+
 ## Next steps
 
-1. Fix #282 (paths.ts semantics) — smallest, highest measured impact.
-2. Fix #284 (scanner walk through wrapper elements).
-3. #283 framework-mode scanner — larger feature; needs filename-convention
-   mapping + `routes.ts` config parsing.
-4. Re-run `run.mjs` after each fix; update RESULTS.md.
+1. Fix #284 (RR v5 scanner walk through wrapper elements; mattermost
+   recall 0.73).
+2. Re-run `run.mjs` after each fix; update RESULTS.md.
