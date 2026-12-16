@@ -1348,4 +1348,68 @@ describe("StoreScanner review regressions", () => {
     ).toHaveLength(0);
     expect(links.filter((l) => l.direction === "write")).toHaveLength(1);
   });
+
+  it("keeps root-key reads on the wrapped combineReducers store (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { redux: "^4", "react-redux": "^8" },
+      }),
+      "src/reducers.ts": `
+        import { combineReducers, createStore } from "redux";
+        export function mainReducer(state = { n: 0 }, action) { return state; }
+        export const root = combineReducers({ main: mainReducer });
+        export const store = createStore(root);
+      `,
+      "src/ui.tsx": `
+        import { connect } from "react-redux";
+        function mapState(state) { return { n: state.main.n }; }
+        export function Widget() { return null; }
+        export const Connected = connect(mapState)(Widget);
+      `,
+    });
+    const { contracts, links } = scanProject(root);
+    const ids = contracts.map((c) => c.id as string);
+    expect(ids).toContain("store::redux::/src/reducers.ts#root");
+    expect(ids).not.toContain("store::redux::/src/reducers.ts#store");
+    expect(
+      links.some(
+        (l) =>
+          l.direction === "read" &&
+          l.contract_id === "store::redux::/src/reducers.ts#root",
+      ),
+    ).toBe(true);
+  });
+
+  it("mounts inline combineReducers keys on the createStore contract (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { redux: "^4", "react-redux": "^8" },
+      }),
+      "src/store.ts": `
+        import { combineReducers, createStore } from "redux";
+        export function mainReducer(state = { n: 0 }, action) { return state; }
+        export const store = createStore(combineReducers({ main: mainReducer }));
+      `,
+      "src/ui.tsx": `
+        import { connect } from "react-redux";
+        function mapState(state) { return { n: state.main.n }; }
+        export function Widget() { return null; }
+        export const Connected = connect(mapState)(Widget);
+      `,
+    });
+    const { contracts, links } = scanProject(root);
+    const store = contracts.find(
+      (c) => c.id === "store::redux::/src/store.ts#store",
+    );
+    expect(store).toBeDefined();
+    const data = JSON.parse(store?.data_json ?? "{}") as Record<string, unknown>;
+    expect(data.stateKeys).toEqual(["main"]);
+    expect(
+      links.some(
+        (l) =>
+          l.direction === "read" &&
+          l.contract_id === "store::redux::/src/store.ts#store",
+      ),
+    ).toBe(true);
+  });
 });

@@ -682,11 +682,34 @@ function extractLegacyDefs(
         : null;
       let slices: string[] = [];
       let reducerKeyToLocal = new Map<string, string>();
+      let wrapsMintedRoot = false;
       if (reducerArgNode && reducerArgNode.type === "Identifier") {
         const prev = stores.find((s) => s.localName === reducerArgNode.name);
         if (prev) {
+          wrapsMintedRoot = true;
           slices = prev.sliceNames;
           reducerKeyToLocal = prev.reducerKeyToLocal;
+        }
+      } else if (
+        reducerArgNode &&
+        reducerArgNode.type === "CallExpression" &&
+        reduxCall(reducerArgNode.callee) === "combineReducers"
+      ) {
+        // Inline `createStore(combineReducers({ main: … }))`.
+        const innerArg = reducerArgNode.arguments[0];
+        slices = objectKeysOf(innerArg);
+        const inner = innerArg ? unwrapExpression(innerArg) : null;
+        if (inner && inner.type === "ObjectExpression") {
+          for (const prop of inner.properties) {
+            if (prop.type !== "ObjectProperty" || prop.computed) {
+              continue;
+            }
+            const key = propertyName(prop.key);
+            const value = unwrapExpression(prop.value);
+            if (key && value && value.type === "Identifier") {
+              reducerKeyToLocal.set(key, value.name);
+            }
+          }
         }
       }
       stores.push({
@@ -695,16 +718,22 @@ function extractLegacyDefs(
         reducerKeyToLocal,
         sliceNames: slices,
       });
-      defs.push({
-        framework: "redux",
-        kind: "store",
-        localName: node.id.name,
-        qualifiedName: node.id.name,
-        confidence: 0.9,
-        line: pos.line,
-        column: pos.column,
-        stateKeys: slices,
-      });
+      // Wrapping an already-minted combineReducers store: the
+      // wrapped contract stays the mounted-key owner. Minting a
+      // second store with the same keys would make every root-key
+      // read ambiguous (unique-owner resolution) and drop it.
+      if (!wrapsMintedRoot) {
+        defs.push({
+          framework: "redux",
+          kind: "store",
+          localName: node.id.name,
+          qualifiedName: node.id.name,
+          confidence: 0.9,
+          line: pos.line,
+          column: pos.column,
+          stateKeys: slices,
+        });
+      }
       return;
     }
     if (canonical !== "combineReducers") {
