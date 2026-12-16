@@ -35,6 +35,10 @@ const STORE_DEPENDENCIES = [
   "jotai",
 ];
 
+// Deliberately narrower than the core analyser's isTestFile: a
+// `counter.test-utils.ts` helper or a `test/` directory of fixtures
+// can legitimately define stores; only `*.test.*`/`*.spec.*` files
+// and `__tests__/` directories are excluded from contract minting.
 const TEST_FILE_PATTERN = /(^|\/)__tests__(\/|$)|\.(test|spec)\.[tj]sx?$/;
 
 function isTestFilePath(projectPath: string): boolean {
@@ -444,11 +448,15 @@ export class StoreScanner implements RouteScanner {
         // Exact contract name (legacy action creators, slice-qualified
         // action names): unique contracts only — same-named contracts
         // in several files must not collapse onto an arbitrary one.
-        // Legacy links may target contracts minted under rtk/redux.
+        // Cross-framework alternates are tried only for redux links:
+        // an RTK read whose root key happens to match a legacy action
+        // contract's localName must not land on an action contract.
         const direct =
           uniqueByName(link.framework, link.targetQualifiedName) ??
-          uniqueByName("redux", link.targetQualifiedName) ??
-          uniqueByName("rtk", link.targetQualifiedName);
+          (link.framework === "redux"
+            ? (uniqueByName("redux", link.targetQualifiedName) ??
+              uniqueByName("rtk", link.targetQualifiedName))
+            : undefined);
         if (direct) {
           return direct;
         }

@@ -203,22 +203,75 @@ export function initializerObject(node: t.Node | null): t.Node | null {
 }
 
 /** In-file name -> function declaration / variable initializer node. */
+/**
+ * In-file name -> declarator inits / function declarations. Lists
+ * (not last-wins): same-named initializers in different scopes union
+ * their keys instead of silently overwriting each other.
+ */
 export function collectNamedInits(
   ast: t.File,
-): Map<string, t.Node> {
-  const map = new Map<string, t.Node>();
+): Map<string, t.Node[]> {
+  const map = new Map<string, t.Node[]>();
+  const add = (name: string, node: t.Node): void => {
+    const bucket = map.get(name) ?? [];
+    bucket.push(node);
+    map.set(name, bucket);
+  };
   walkAst(ast, [], (node) => {
     if (t.isFunctionDeclaration(node) && node.id) {
-      map.set(node.id.name, node);
+      add(node.id.name, node);
     }
     if (
       t.isVariableDeclarator(node) &&
       t.isIdentifier(node.id) &&
       node.init
     ) {
-      map.set(node.id.name, node.init);
+      add(node.id.name, node.init);
     }
   });
+  return map;
+}
+
+/** Nearest enclosing function node (or the file at ancestors[0]). */
+export function scopeNodeOf(ancestors: readonly t.Node[]): t.Node {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const node = ancestors[i] as t.Node;
+    if (t.isFunction(node) || i === 0) {
+      return node;
+    }
+  }
+  return ancestors[0] as t.Node;
+}
+
+/** Innermost-scope-first lookup in scoped binding tables. */
+export function lookupScoped<V>(
+  scopes: ReadonlyMap<t.Node, ReadonlyMap<string, V>>,
+  ancestors: readonly t.Node[],
+  name: string,
+): V | undefined {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const node = ancestors[i] as t.Node;
+    if (t.isFunction(node) || i === 0) {
+      const hit = scopes.get(node)?.get(name);
+      if (hit !== undefined) {
+        return hit;
+      }
+    }
+  }
+  return undefined;
+}
+
+/** The binding map for the scope enclosing a site at `ancestors`. */
+export function scopedMapFor<V>(
+  scopes: Map<t.Node, Map<string, V>>,
+  ancestors: readonly t.Node[],
+): Map<string, V> {
+  const scope = scopeNodeOf(ancestors);
+  let map = scopes.get(scope);
+  if (!map) {
+    map = new Map<string, V>();
+    scopes.set(scope, map);
+  }
   return map;
 }
 
@@ -230,7 +283,7 @@ export function collectNamedInits(
  */
 export function resolveObjectNodes(
   node: t.Node | null,
-  named: ReadonlyMap<string, t.Node>,
+  named: ReadonlyMap<string, readonly t.Node[]>,
   depth: number,
   seen: Set<string>,
 ): t.Node[] {
@@ -250,12 +303,14 @@ export function resolveObjectNodes(
     } else {
       for (const statement of unwrapped.body.body) {
         if (t.isReturnStatement(statement) && statement.argument) {
+          // Clone `seen` per return branch so one conditional branch
+          // cannot suppress another branch's named initializers.
           out.push(
             ...resolveObjectNodes(
               statement.argument,
               named,
               depth + 1,
-              seen,
+              new Set(seen),
             ),
           );
         }
@@ -268,16 +323,26 @@ export function resolveObjectNodes(
       return [];
     }
     seen.add(unwrapped.name);
-    const target = named.get(unwrapped.name);
-    return target ? resolveObjectNodes(target, named, depth + 1, seen) : [];
+    const out: t.Node[] = [];
+    for (const target of named.get(unwrapped.name) ?? []) {
+      out.push(
+        ...resolveObjectNodes(target, named, depth + 1, new Set(seen)),
+      );
+    }
+    return out;
   }
   if (t.isCallExpression(unwrapped)) {
     const callee = unwrapExpression(unwrapped.callee);
     if (t.isIdentifier(callee) && !seen.has(callee.name)) {
       seen.add(callee.name);
-      const target = named.get(callee.name);
-      if (target) {
-        return resolveObjectNodes(target, named, depth + 1, seen);
+      const out: t.Node[] = [];
+      for (const target of named.get(callee.name) ?? []) {
+        out.push(
+          ...resolveObjectNodes(target, named, depth + 1, new Set(seen)),
+        );
+      }
+      if (out.length > 0) {
+        return out;
       }
     }
     const arg = unwrapped.arguments[0];
@@ -289,7 +354,7 @@ export function resolveObjectNodes(
 /** Key sets across object nodes, expanding spreads through named inits. */
 export function expandedObjectKeySets(
   nodes: readonly t.Node[],
-  named: ReadonlyMap<string, t.Node>,
+  named: ReadonlyMap<string, readonly t.Node[]>,
 ): ObjectKeySets {
   const all = new Set<string>();
   const functions = new Set<string>();
@@ -338,12 +403,28 @@ export function expandedObjectKeySets(
 function isCreateCall(
   node: t.Node | null,
   createNames: ReadonlySet<string>,
+  namespaceNames: ReadonlySet<string> = new Set(),
 ): boolean {
   if (!node || !t.isCallExpression(node)) {
     return false;
   }
   const callee = unwrapExpression(node.callee);
-  return t.isIdentifier(callee) && createNames.has(callee.name);
+  if (t.isIdentifier(callee)) {
+    return createNames.has(callee.name);
+  }
+  // Namespace form: `Zustand.create(...)` from `import * as Zustand from "zustand"`.
+  if (
+    t.isMemberExpression(callee) &&
+    t.isIdentifier(callee.object) &&
+    namespaceNames.has(callee.object.name) &&
+    t.isIdentifier(callee.property)
+  ) {
+    return (
+      callee.property.name === "create" ||
+      callee.property.name === "createStore"
+    );
+  }
+  return false;
 }
 
 /**
@@ -354,6 +435,7 @@ function isCreateCall(
 export function zustandInitializer(
   expr: t.Node,
   createNames: ReadonlySet<string>,
+  namespaceNames: ReadonlySet<string> = new Set(),
 ): t.Node | null {
   let cur: t.Node = unwrapExpression(expr) ?? expr;
   // Generic unwraps (middleware like `devtools(...)`) are only taken
@@ -362,9 +444,17 @@ export function zustandInitializer(
   // store-hook selector call) would mint a phantom Zustand def.
   let seenCreate = false;
   while (t.isCallExpression(cur)) {
+    if (isCreateCall(cur, createNames, namespaceNames)) {
+      seenCreate = true;
+      const arg = cur.arguments[0];
+      if (!arg) return null;
+      cur = unwrapExpression(arg) ?? arg;
+      if (t.isFunction(cur) || t.isObjectExpression(cur)) return cur;
+      continue;
+    }
     const callee = unwrapExpression(cur.callee);
     if (t.isCallExpression(callee)) {
-      if (isCreateCall(callee, createNames)) {
+      if (isCreateCall(callee, createNames, namespaceNames)) {
         seenCreate = true;
         const arg = cur.arguments[0];
         if (!arg) return null;
@@ -376,27 +466,32 @@ export function zustandInitializer(
       cur = callee;
       continue;
     }
-    if (t.isIdentifier(callee) && createNames.has(callee.name)) {
-      seenCreate = true;
-      const arg = cur.arguments[0];
-      if (!arg) return null;
-      cur = unwrapExpression(arg) ?? arg;
-      if (t.isFunction(cur) || t.isObjectExpression(cur)) return cur;
+    if (!seenCreate) return null;
+    // Middleware unwrap (`create(devtools(fn))`) or a factory-call
+    // initializer (`create(makeSlice())`): a non-initializer first
+    // argument means this call itself is the initializer expression
+    // the caller resolves through named inits.
+    const arg = cur.arguments[0];
+    if (!arg) return cur;
+    const next = unwrapExpression(arg) ?? arg;
+    if (t.isFunction(next) || t.isObjectExpression(next)) return next;
+    if (t.isIdentifier(next) || t.isCallExpression(next)) {
+      cur = next;
       continue;
     }
-    if (!seenCreate) return null;
-    const arg = cur.arguments[0];
-    if (!arg) return null;
-    cur = unwrapExpression(arg) ?? arg;
-    if (t.isFunction(cur) || t.isObjectExpression(cur)) return cur;
+    return cur;
   }
   // Reached only when the loop never ran (init is directly a
   // function/object) or unwrap ended elsewhere: without a seen
   // `create` call this is a component/handler const, not a store.
-  // An identifier is allowed: `create(sliceInitializer)` refers to a
-  // named initializer resolved by the caller.
+  // An identifier or call expression is allowed: `create(sliceFn)` /
+  // `create(makeSlice())` refer to a named initializer resolved by
+  // the caller.
   return seenCreate &&
-    (t.isFunction(cur) || t.isObjectExpression(cur) || t.isIdentifier(cur))
+    (t.isFunction(cur) ||
+      t.isObjectExpression(cur) ||
+      t.isIdentifier(cur) ||
+      t.isCallExpression(cur))
     ? cur
     : null;
 }
@@ -418,6 +513,7 @@ interface ZustandStoreShape {
 function extractZustandDefs(
   ast: t.File,
   createNames: ReadonlySet<string>,
+  namespaceNames: ReadonlySet<string> = new Set(),
 ): { defs: RawStoreDef[]; stores: Map<string, ZustandStoreShape> } {
   const defs: RawStoreDef[] = [];
   const stores = new Map<string, ZustandStoreShape>();
@@ -430,7 +526,7 @@ function extractZustandDefs(
     ) {
       return;
     }
-    const init = zustandInitializer(node.init, createNames);
+    const init = zustandInitializer(node.init, createNames, namespaceNames);
     if (init === null) {
       return;
     }
@@ -467,24 +563,32 @@ function extractZustandLinks(
   if (stores.size === 0) {
     return links;
   }
-  // Local variable -> { storeLocal, key } for action references bound
-  // by destructuring or selector-member assignment.
-  const actionVars = new Map<string, { storeLocal: string; key: string }>();
+  // Scoped binding tables keyed by enclosing function scope:
+  // same-named bindings for different stores in sibling components
+  // must never cross-attribute writes (innermost scope wins).
+  const actionScopes = new Map<
+    t.Node,
+    Map<string, { storeLocal: string; key: string }>
+  >();
+  const calledScopes = new Map<t.Node, Map<string, boolean>>();
+  const wasCalled = (
+    name: string,
+    ancestors: readonly t.Node[],
+  ): boolean => lookupScoped(calledScopes, ancestors, name) === true;
 
-  // Binding pre-pass: action bindings are collected file-wide before
+  // Binding pre-pass: action bindings are collected per scope before
   // any link is emitted, so a call site textually before its binding
-  // still resolves (previously walk-order dependent). `calledBindings`
-  // records every identifier invoked as a function, letting the emit
-  // walk suppress a read for a destructured action that is only ever
-  // called (its write is emitted at the call site).
-  const calledBindings = new Set<string>();
+  // still resolves (previously walk-order dependent). `calledScopes`
+  // records every identifier invoked as a function in its scope,
+  // letting the emit walk suppress a read for a destructured action
+  // that is only ever called (its write is emitted at the call site).
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression") {
       return;
     }
     const calleePre = unwrapExpression(node.callee);
     if (t.isIdentifier(calleePre)) {
-      calledBindings.add(calleePre.name);
+      scopedMapFor(calledScopes, ancestors).set(calleePre.name, true);
     }
     const parentPre = ancestors[ancestors.length - 1];
     let storeLocal: string | null = null;
@@ -519,7 +623,10 @@ function extractZustandLinks(
             continue;
           }
           if (shape.actionKeys.includes(key) || !shape.actionsKnown) {
-            actionVars.set(property.value.name, { storeLocal, key });
+            scopedMapFor(actionScopes, ancestors).set(
+              property.value.name,
+              { storeLocal, key },
+            );
           }
         }
       }
@@ -554,7 +661,7 @@ function extractZustandLinks(
             key !== null &&
             (!shape.actionsKnown || shape.actionKeys.includes(key))
           ) {
-            actionVars.set(parentPre.id.name, {
+            scopedMapFor(actionScopes, ancestors).set(parentPre.id.name, {
               storeLocal: calleePre.name,
               key,
             });
@@ -652,9 +759,12 @@ function extractZustandLinks(
     const enclosingName = enclosingEntityName(ancestors);
     const pos = nodePosition(node);
 
-    // Bound action reference invoked directly.
-    if (t.isIdentifier(node.callee) && actionVars.has(node.callee.name)) {
-      const bound = actionVars.get(node.callee.name)!;
+    // Bound action reference invoked directly (innermost scope wins).
+    const boundAction = t.isIdentifier(node.callee)
+      ? lookupScoped(actionScopes, ancestors, node.callee.name)
+      : undefined;
+    if (boundAction) {
+      const bound = boundAction;
       push({
         viaName: bound.storeLocal,
         direction: "write",
@@ -674,13 +784,43 @@ function extractZustandLinks(
       const storeLocal = callee.name;
       const shape = stores.get(storeLocal)!;
       if (node.arguments.length === 0) {
-        registerDestructuredReads(node, parent, shape, calledBindings, push, enclosingName, pos);
+        registerDestructuredReads(node, parent, shape, (name) =>
+          wasCalled(name, ancestors), push, enclosingName, pos);
         return;
       }
       const first = node.arguments[0];
       if (!first) return;
       linkFromSelector(first, storeLocal, enclosingName, pos);
       return;
+    }
+
+    // useStore.getState().<action>() — invoking through getState is
+    // a write (the inner getState() call itself emits nothing).
+    if (
+      t.isMemberExpression(callee) &&
+      t.isCallExpression(callee.object)
+    ) {
+      const innerCallee = unwrapExpression(
+        (callee.object as t.CallExpression).callee,
+      );
+      // Inner callee is `useStore.getState`: a member expression
+      // whose object is the store hook local.
+      if (
+        t.isMemberExpression(innerCallee) &&
+        t.isIdentifier(innerCallee.object) &&
+        stores.has(innerCallee.object.name) &&
+        memberKey(innerCallee) === "getState"
+      ) {
+        push({
+          viaName: innerCallee.object.name,
+          direction: "write",
+          key: memberKey(callee) ?? undefined,
+          line: pos.line,
+          column: pos.column,
+          enclosingName,
+        });
+        return;
+      }
     }
 
     if (
@@ -697,17 +837,28 @@ function extractZustandLinks(
           parent.type === "MemberExpression" &&
           memberKey(parent) !== null
         ) {
-          push({
-            viaName: storeLocal,
-            direction: "read",
-            key: memberKey(parent) ?? undefined,
-            line: pos.line,
-            column: pos.column,
-            enclosingName,
-          });
+          // `useStore.getState().inc()` invokes the action: the
+          // write is emitted when the outer call is visited, so do
+          // not also count a read of the invoked key here.
+          const grandparent = ancestors[ancestors.length - 2];
+          const invoked =
+            grandparent !== undefined &&
+            grandparent.type === "CallExpression" &&
+            (grandparent as t.CallExpression).callee === parent;
+          if (!invoked) {
+            push({
+              viaName: storeLocal,
+              direction: "read",
+              key: memberKey(parent) ?? undefined,
+              line: pos.line,
+              column: pos.column,
+              enclosingName,
+            });
+          }
           return;
         }
-        registerDestructuredReads(node, parent, shape, calledBindings, push, enclosingName, pos);
+        registerDestructuredReads(node, parent, shape, (name) =>
+          wasCalled(name, ancestors), push, enclosingName, pos);
         return;
       }
       if (method === "setState") {
@@ -758,7 +909,7 @@ function registerDestructuredReads(
   callNode: t.CallExpression,
   parent: t.Node | undefined,
   shape: ZustandStoreShape,
-  calledBindings: ReadonlySet<string>,
+  wasCalled: (name: string) => boolean,
   push: (
     link: Omit<RawStoreLink, "framework" | "confidence"> & {
       confidence?: number;
@@ -780,12 +931,12 @@ function registerDestructuredReads(
       if (key === null) {
         continue;
       }
-      // A destructured action invoked somewhere in the file is a
-      // write (emitted at the call site via the binding pre-pass),
-      // not also a read here.
+      // A destructured action invoked somewhere in the enclosing
+      // scope is a write (emitted at the call site via the scoped
+      // binding pre-pass), not also a read here.
       if (
         t.isIdentifier(property.value) &&
-        calledBindings.has(property.value.name) &&
+        wasCalled(property.value.name) &&
         (shape.actionKeys.includes(key) || !shape.actionsKnown)
       ) {
         continue;
@@ -822,9 +973,30 @@ export function extractZustand(ast: t.File): RawStoreExtraction {
       createNames.add(name);
     }
   }
+  // Namespace imports (`import * as Zustand from "zustand"`) mint
+  // defs via member calls (`Zustand.create(...)`).
+  const namespaceNames = new Set<string>();
+  walkAst(ast, [], (node) => {
+    if (
+      node.type === "ImportDeclaration" &&
+      ZUSTAND_CREATE_SOURCES.some((source) =>
+        node.source.value.includes(source),
+      )
+    ) {
+      for (const specifier of node.specifiers) {
+        if (specifier.type === "ImportNamespaceSpecifier") {
+          namespaceNames.add(specifier.local.name);
+        }
+      }
+    }
+  });
   // No local create() means every store here is imported; links still
   // resolve through the scanner's import bindings.
-  const { defs, stores } = extractZustandDefs(ast, createNames);
+  const { defs, stores } = extractZustandDefs(
+    ast,
+    createNames,
+    namespaceNames,
+  );
   // Imported stores defined elsewhere: register their hook locals with
   // unknown shape so call sites emit links the scanner resolves through
   // import bindings to the defining file's contract.
@@ -857,7 +1029,12 @@ export function extractZustand(ast: t.File): RawStoreExtraction {
 export function extractJotai(ast: t.File): RawStoreExtraction {
   const bySource = importedLocalsBySource(ast);
   const atomNames = canonicalLocals(bySource, "jotai", "atom");
-  const familyNames = canonicalLocals(bySource, "jotai", "atomFamily");
+  // atomFamily is exported from "jotai/utils" (and re-exported by
+  // "jotai" in newer versions) — union both sources.
+  const familyNames = new Set<string>([
+    ...canonicalLocals(bySource, "jotai", "atomFamily"),
+    ...canonicalLocals(bySource, "jotai/utils", "atomFamily"),
+  ]);
   const namespaceLocals = new Set<string>();
   walkAst(ast, [], (node) => {
     if (
@@ -942,7 +1119,8 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
   ) {
     return { defs, links };
   }
-  const setterVars = new Map<string, string>();
+  // Scoped setter bindings: name -> atom local, by enclosing scope.
+  const setterScopes = new Map<t.Node, Map<string, string>>();
 
   // Canonical hook name for a call: local alias binding, or a
   // `jotai.useAtom(...)` namespace member call.
@@ -978,8 +1156,9 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
     return null;
   };
 
-  // Binding pre-pass: setter bindings collected file-wide first, so
-  // a setter invoked textually before its binding still resolves.
+  // Binding pre-pass: setter bindings collected per scope first, so
+  // a setter invoked textually before its binding still resolves
+  // without cross-attributing same-named setters across components.
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression") {
       return;
@@ -999,12 +1178,12 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
       return;
     }
     if (hook === "useSetAtom" && t.isIdentifier(parent.id)) {
-      setterVars.set(parent.id.name, arg.name);
+      scopedMapFor(setterScopes, ancestors).set(parent.id.name, arg.name);
     }
     if (hook === "useAtom" && t.isArrayPattern(parent.id)) {
       const second = parent.id.elements[1];
       if (second && t.isIdentifier(second)) {
-        setterVars.set(second.name, arg.name);
+        scopedMapFor(setterScopes, ancestors).set(second.name, arg.name);
       }
     }
   });
@@ -1019,10 +1198,19 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
     const firstArgIdent = node.arguments[0]
       ? unwrapExpression(node.arguments[0])
       : null;
-    const atomLocal =
+    let atomLocal =
       firstArgIdent && t.isIdentifier(firstArgIdent)
         ? firstArgIdent.name
         : null;
+    if (atomLocal === null && firstArgIdent && t.isCallExpression(firstArgIdent)) {
+      // useAtomValue(family(id)): the atom-family local is the
+      // inner call's callee; the scanner resolves it to the family
+      // contract.
+      const innerCallee = unwrapExpression(firstArgIdent.callee);
+      if (t.isIdentifier(innerCallee)) {
+        atomLocal = innerCallee.name;
+      }
+    }
     const hook = hookOf(callee);
 
     if (hook === "useAtomValue" && atomLocal !== null) {
@@ -1039,7 +1227,7 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
     }
     if (hook === "useSetAtom") {
       // Obtaining the setter is not itself a write; the write is the
-      // setter invocation, emitted via setterVars below.
+      // setter invocation, emitted via the scoped setter map below.
       return;
     }
     if (hook === "useAtom" && atomLocal !== null) {
@@ -1054,10 +1242,13 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
       });
       return;
     }
-    if (t.isIdentifier(callee) && setterVars.has(callee.name)) {
+    const setterAtom = t.isIdentifier(callee)
+      ? lookupScoped(setterScopes, ancestors, callee.name)
+      : undefined;
+    if (setterAtom !== undefined) {
       links.push({
         framework: "jotai",
-        viaName: setterVars.get(callee.name)!,
+        viaName: setterAtom,
         direction: "write",
         line: pos.line,
         column: pos.column,

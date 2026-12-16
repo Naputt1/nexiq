@@ -39,7 +39,9 @@ import {
   canonicalLocals,
   collectNamedInits,
   importedLocalsBySource,
+  lookupScoped,
   memberKey,
+  scopedMapFor,
 } from "./extract.js";
 import type { RawStoreDef, RawStoreLink } from "./extract.js";
 
@@ -323,7 +325,7 @@ function extractRtkDefs(
     }
     const unwrapped = arg ? unwrapExpression(arg) : null;
     if (unwrapped && unwrapped.type === "Identifier") {
-      return configObject(namedInits.get(unwrapped.name));
+      return configObject((namedInits.get(unwrapped.name) ?? [])[0]);
     }
     return null;
   };
@@ -513,7 +515,79 @@ function extractLegacyDefs(
 ): { defs: RawStoreDef[]; stores: RtkStoreShape[] } {
   const defs: RawStoreDef[] = [];
   const stores: RtkStoreShape[] = [];
+  // Hand-written creators (`const inc = () => ({ type: "INC" })`)
+  // only count as action contracts when the file also shows a
+  // redux signal (a redux import or a combineReducers/createAction
+  // call); otherwise every object-returning helper would mint one.
+  let hasSignal = false;
   walkAst(ast, [], (node) => {
+    if (
+      node.type === "ImportDeclaration" &&
+      node.source.value.includes("redux")
+    ) {
+      hasSignal = true;
+    }
+    if (node.type === "CallExpression" && reduxCall(node.callee) !== null) {
+      hasSignal = true;
+    }
+  });
+  const creatorTypeOf = (fn: t.Node): string | null => {
+    if (
+      fn.type !== "ArrowFunctionExpression" &&
+      fn.type !== "FunctionExpression" &&
+      fn.type !== "FunctionDeclaration"
+    ) {
+      return null;
+    }
+    let expr: t.Node | null = fn.body as t.Node;
+    if (expr.type === "BlockStatement") {
+      expr = null;
+      for (const statement of (fn.body as t.BlockStatement).body) {
+        if (
+          statement.type === "ReturnStatement" &&
+          statement.argument
+        ) {
+          expr = statement.argument;
+          break;
+        }
+      }
+    }
+    const unwrapped = expr ? unwrapExpression(expr) : null;
+    if (!unwrapped || unwrapped.type !== "ObjectExpression") {
+      return null;
+    }
+    for (const prop of unwrapped.properties) {
+      if (prop.type !== "ObjectProperty" || prop.computed) {
+        continue;
+      }
+      if (propertyName(prop.key) !== "type") {
+        continue;
+      }
+      return literalString(prop.value);
+    }
+    return null;
+  };
+  const pushCreator = (localName: string, type: string, pos: { line: number; column: number }): void => {
+    defs.push({
+      framework: "redux",
+      kind: "action",
+      localName,
+      qualifiedName: type,
+      confidence: 0.85,
+      line: pos.line,
+      column: pos.column,
+    });
+  };
+  walkAst(ast, [], (node) => {
+    if (node.type === "FunctionDeclaration" && node.id) {
+      if (hasSignal) {
+        const type = creatorTypeOf(node);
+        if (type !== null) {
+          pushCreator(node.id.name, type, nodePosition(node.id));
+        }
+      }
+      return;
+    }
     if (node.type !== "VariableDeclarator" || !node.init) {
       return;
     }
@@ -521,7 +595,16 @@ function extractLegacyDefs(
       return;
     }
     const init = unwrapExpression(node.init);
-    if (!init || init.type !== "CallExpression") {
+    if (!init) {
+      return;
+    }
+    if (init.type !== "CallExpression") {
+      if (hasSignal) {
+        const type = creatorTypeOf(init);
+        if (type !== null) {
+          pushCreator(node.id.name, type, nodePosition(node));
+        }
+      }
       return;
     }
     const canonical = reduxCall(init.callee);
@@ -699,14 +782,38 @@ export function extractRtkAndRedux(ast: File): {
       importedNames.add(local);
     }
   }
-  const dispatchVars = new Set<string>();
-  const actionsAlias = new Map<string, string>();
-  walkAst(ast, [], (node) => {
-    if (
-      node.type !== "VariableDeclarator" ||
-      !node.init ||
-      node.id.type !== "Identifier"
-    ) {
+  // Scoped binding tables (innermost enclosing scope wins): the
+  // same conventional names (`dispatch`, `acts`) bound to different
+  // stores in sibling components must not cross-attribute.
+  const dispatchScopes = new Map<t.Node, Map<string, boolean>>();
+  const actionsAliasScopes = new Map<t.Node, Map<string, string>>();
+  const destructuredActionsScopes = new Map<
+    t.Node,
+    Map<string, { sliceVar: string; reducer: string }>
+  >();
+  const markDispatchVar = (
+    name: string,
+    ancestors: readonly t.Node[],
+  ): void => {
+    scopedMapFor(dispatchScopes, ancestors).set(name, true);
+  };
+  walkAst(ast, [], (node, ancestors) => {
+    if (node.type === "AssignmentExpression") {
+      const right = unwrapExpression(node.right);
+      if (right && right.type === "CallExpression") {
+        const callee = unwrapExpression(right.callee);
+        if (
+          callee &&
+          callee.type === "Identifier" &&
+          useDispatchNames.has(callee.name) &&
+          node.left.type === "Identifier"
+        ) {
+          markDispatchVar(node.left.name, ancestors);
+        }
+      }
+      return;
+    }
+    if (node.type !== "VariableDeclarator" || !node.init) {
       return;
     }
     const init = unwrapExpression(node.init);
@@ -720,16 +827,66 @@ export function extractRtkAndRedux(ast: File): {
         callee.type === "Identifier" &&
         useDispatchNames.has(callee.name)
       ) {
-        dispatchVars.add(node.id.name);
+        if (node.id.type === "Identifier") {
+          markDispatchVar(node.id.name, ancestors);
+        } else if (node.id.type === "ObjectPattern") {
+          // const { dispatch } = useDispatch()
+          for (const prop of node.id.properties) {
+            if (prop.type !== "ObjectProperty" || prop.computed) {
+              continue;
+            }
+            if (
+              propertyName(prop.key) === "dispatch" &&
+              prop.value.type === "Identifier"
+            ) {
+              markDispatchVar(prop.value.name, ancestors);
+            }
+          }
+        }
       }
     }
-    if (
-      init.type === "MemberExpression" &&
-      init.property.type === "Identifier" &&
-      init.property.name === "actions" &&
-      init.object.type === "Identifier"
-    ) {
-      actionsAlias.set(node.id.name, init.object.name);
+    if (node.id.type === "Identifier") {
+      if (
+        init.type === "MemberExpression" &&
+        init.property.type === "Identifier" &&
+        init.property.name === "actions" &&
+        init.object.type === "Identifier"
+      ) {
+        scopedMapFor(actionsAliasScopes, ancestors).set(
+          node.id.name,
+          init.object.name,
+        );
+      }
+      return;
+    }
+    if (node.id.type === "ObjectPattern") {
+      // const { increment } = counterSlice.actions
+      if (
+        init.type === "MemberExpression" &&
+        init.property.type === "Identifier" &&
+        init.property.name === "actions" &&
+        init.object.type === "Identifier"
+      ) {
+        const sliceVar = init.object.name;
+        const slice = sliceByLocal.get(sliceVar);
+        for (const prop of node.id.properties) {
+          if (prop.type !== "ObjectProperty" || prop.computed) {
+            continue;
+          }
+          const key = propertyName(prop.key);
+          if (key === null || prop.value.type !== "Identifier") {
+            continue;
+          }
+          // Known slice: the key is the reducer name. Imported
+          // slice: fall back to the local name (renames then
+          // resolve by name in the defining file's defs).
+          const reducer = slice ? key : prop.value.name;
+          scopedMapFor(destructuredActionsScopes, ancestors).set(
+            prop.value.name,
+            { sliceVar, reducer },
+          );
+        }
+      }
     }
   });
   // `<slice>.actions.<reducer>(...)` dispatch and `<slice>.reducer`
@@ -744,8 +901,20 @@ export function extractRtkAndRedux(ast: File): {
     // dispatch(<slice>.actions.<reducer>(...)) / store.dispatch(<alias>.<reducer>(...)) / dispatch(<action>(...))
     // Bare `dispatch(...)` only counts when bound from useDispatch();
     // member `x.dispatch(...)` requires a known/imported store receiver.
+    const dispatchBound =
+      callee.type === "Identifier" &&
+      lookupScoped(dispatchScopes, ancestors, callee.name) === true;
+    // props.dispatch(...) / this.props.dispatch(...)
+    const propsDispatch =
+      callee.type === "MemberExpression" &&
+      memberKey(callee) === "dispatch" &&
+      ((callee.object.type === "Identifier" &&
+        callee.object.name === "props") ||
+        (callee.object.type === "MemberExpression" &&
+          memberKey(callee.object) === "props"));
     const isDispatchCall =
-      (callee.type === "Identifier" && dispatchVars.has(callee.name)) ||
+      dispatchBound ||
+      propsDispatch ||
       (callee.type === "MemberExpression" &&
         memberKey(callee) === "dispatch" &&
         callee.object.type === "Identifier" &&
@@ -798,7 +967,7 @@ export function extractRtkAndRedux(ast: File): {
         // in this file): resolve straight to the slice contract.
         const aliasSliceVar =
           actionsObj.type === "Identifier"
-            ? actionsAlias.get(actionsObj.name)
+            ? lookupScoped(actionsAliasScopes, ancestors, actionsObj.name)
             : undefined;
         if (reducerKey && aliasSliceVar !== undefined) {
           const slice = sliceByLocal.get(aliasSliceVar);
@@ -844,6 +1013,32 @@ export function extractRtkAndRedux(ast: File): {
         }
       }
       if (arg && arg.type === "CallExpression" && arg.callee.type === "Identifier") {
+        // const { increment } = counterSlice.actions; dispatch(increment())
+        const destructured = lookupScoped(
+          destructuredActionsScopes,
+          ancestors,
+          arg.callee.name,
+        );
+        if (destructured) {
+          const slice = sliceByLocal.get(destructured.sliceVar);
+          links.push({
+            framework: "rtk",
+            viaName: destructured.sliceVar,
+            subName: destructured.reducer,
+            ...(slice
+              ? {
+                  targetQualifiedName: `${slice.name}/${destructured.reducer}`,
+                }
+              : {}),
+            direction: "write",
+            enclosingName: from,
+            line: pos.line,
+            column: pos.column,
+            key: destructured.reducer,
+            confidence: slice ? 0.9 : 0.8,
+          });
+          return;
+        }
         links.push({
           framework: "rtk",
           viaName: arg.callee.name,

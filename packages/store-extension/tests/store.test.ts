@@ -615,4 +615,194 @@ describe("StoreScanner review regressions", () => {
     expect(data.stateKeys).toEqual(expect.arrayContaining(["theme", "toggle"]));
     expect(data.actionKeys).toEqual(["toggle"]);
   });
+
+  it("attributes writes to the enclosing scope's store (#318)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/storeA.ts": `
+        import { create } from "zustand";
+        export const useAStore = create<{ count: number; inc: () => void }>()((set) => ({ count: 0, inc: () => set({ count: 1 }) }));
+      `,
+      "src/storeB.ts": `
+        import { create } from "zustand";
+        export const useBStore = create<{ count: number; inc: () => void }>()((set) => ({ count: 0, inc: () => set({ count: 1 }) }));
+      `,
+      "src/Panel.tsx": `
+        import { useAStore } from "./storeA";
+        import { useBStore } from "./storeB";
+        export function PanelA() { const inc = useAStore((s) => s.inc); return () => inc(); }
+        export function PanelB() { const inc = useBStore((s) => s.inc); return () => inc(); }
+      `,
+    });
+    const { links } = scanProject(root);
+    const writes = links.filter(
+      (l) => l.key === "inc" && l.direction === "write",
+    );
+    expect(writes.map((w) => w.contract_id).sort()).toEqual([
+      "store::zustand::/src/storeA.ts#useAStore",
+      "store::zustand::/src/storeB.ts#useBStore",
+    ]);
+  });
+
+  it("does not cross-attribute same-named jotai setters (#318)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { jotai: "^2" } }),
+      "src/atoms.ts": `
+        import { atom } from "jotai";
+        export const countAtom = atom(0);
+        export const themeAtom = atom("light");
+      `,
+      "src/Panel.tsx": `
+        import { useSetAtom } from "jotai";
+        import { countAtom, themeAtom } from "./atoms";
+        export function IncButton() { const set = useSetAtom(countAtom); return () => set(1); }
+        export function ThemeButton() { const set = useSetAtom(themeAtom); return () => set("dark"); }
+      `,
+    });
+    const { links } = scanProject(root);
+    const writes = links.filter((l) => l.direction === "write");
+    expect(writes.map((w) => w.contract_id).sort()).toEqual([
+      "store::jotai::/src/atoms.ts#countAtom",
+      "store::jotai::/src/atoms.ts#themeAtom",
+    ]);
+  });
+
+  it("mints hand-written legacy creators and resolves connect writes (#319)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { redux: "^4", "react-redux": "^8" },
+      }),
+      "src/reducers.ts": `
+        import { combineReducers } from "redux";
+        export const increment = () => ({ type: "INC" });
+        export function counter(state = 0, action) { return action.type === "INC" ? state + 1 : state; }
+        export const rootReducer = combineReducers({ counter });
+      `,
+      "src/Connected.tsx": `
+        import { connect } from "react-redux";
+        import { increment } from "./reducers";
+        function mapState(state) { return { count: state.counter }; }
+        function mapDispatch(dispatch) { return { inc: () => dispatch(increment()) }; }
+        export function Widget({ inc }) { return inc; }
+        export const Connected = connect(mapState, mapDispatch)(Widget);
+      `,
+    });
+    const { contracts, links } = scanProject(root);
+    expect(
+      contracts.some((c) => c.id === "store::redux::/src/reducers.ts#INC"),
+    ).toBe(true);
+    expect(
+      links.some(
+        (l) =>
+          l.direction === "write" &&
+          l.contract_id === "store::redux::/src/reducers.ts#INC",
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves dispatch of destructured slice actions (#319)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { "@reduxjs/toolkit": "^2", "react-redux": "^9" },
+      }),
+      "src/counterSlice.ts": `
+        import { createSlice } from "@reduxjs/toolkit";
+        export const counterSlice = createSlice({ name: "counter", initialState: { value: 0 }, reducers: { increment: (s) => { s.value += 1; } } });
+      `,
+      "src/Panel.tsx": `
+        import { useDispatch } from "react-redux";
+        import { counterSlice } from "./counterSlice";
+        export function Panel() {
+          const { dispatch } = useDispatch();
+          const { increment } = counterSlice.actions;
+          return () => dispatch(increment());
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(
+      links.some(
+        (l) =>
+          l.contract_id ===
+            "store::rtk::/src/counterSlice.ts#counter/increment" &&
+          l.direction === "write",
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves zustand create(factory()) initializers (#319)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        const makeSlice = () => (set) => ({ theme: "light", toggle: () => set({ theme: "dark" }) });
+        export const useThemeStore = create(makeSlice());
+      `,
+    });
+    const { contracts } = scanProject(root);
+    const contract = contracts.find(
+      (c) => c.id === "store::zustand::/src/themeStore.ts#useThemeStore",
+    );
+    expect(contract).toBeDefined();
+    const data = JSON.parse(contract?.data_json ?? "{}") as Record<string, unknown>;
+    expect(data.stateKeys).toEqual(expect.arrayContaining(["theme", "toggle"]));
+  });
+
+  it("resolves zustand namespace create calls (#319)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import * as Zustand from "zustand";
+        export const useThemeStore = Zustand.create<{ theme: string }>()(() => ({ theme: "light" }));
+      `,
+    });
+    const { contracts } = scanProject(root);
+    expect(
+      contracts.some(
+        (c) => c.id === "store::zustand::/src/themeStore.ts#useThemeStore",
+      ),
+    ).toBe(true);
+  });
+
+  it("links useAtomValue over an atomFamily call (#319)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { jotai: "^2" } }),
+      "src/atoms.ts": `
+        import { atomFamily } from "jotai/utils";
+        import { atom } from "jotai";
+        export const userAtom = atomFamily((id) => atom({ id }));
+      `,
+      "src/Panel.tsx": `
+        import { useAtomValue } from "jotai";
+        import { userAtom } from "./atoms";
+        export function Panel() { const u = useAtomValue(userAtom(1)); return u; }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(
+      links.some(
+        (l) =>
+          l.contract_id === "store::jotai::/src/atoms.ts#userAtom" &&
+          l.direction === "read",
+      ),
+    ).toBe(true);
+  });
+
+  it("treats getState().action() as a write, not a read (#319)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ theme: string; toggle: () => void }>()((set) => ({ theme: "light", toggle: () => set({ theme: "dark" }) }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function run() { return useThemeStore.getState().toggle(); }
+      `,
+    });
+    const { links } = scanProject(root);
+    const toggleLinks = links.filter((l) => l.key === "toggle");
+    expect(toggleLinks.filter((l) => l.direction === "write")).toHaveLength(1);
+    expect(toggleLinks.filter((l) => l.direction === "read")).toHaveLength(0);
+  });
 });
