@@ -232,29 +232,34 @@ export function collectNamedInits(
   return map;
 }
 
-/** Nearest enclosing function node (or the file at ancestors[0]). */
+/** Nearest enclosing scope node: function, block, or the file. */
 export function scopeNodeOf(ancestors: readonly t.Node[]): t.Node {
   for (let i = ancestors.length - 1; i >= 0; i--) {
     const node = ancestors[i] as t.Node;
-    if (t.isFunction(node) || i === 0) {
+    if (t.isFunction(node) || t.isBlockStatement(node) || i === 0) {
       return node;
     }
   }
   return ancestors[0] as t.Node;
 }
 
-/** Innermost-scope-first lookup in scoped binding tables. */
+/**
+ * Innermost-scope-first lookup in scoped binding tables. A `null`
+ * entry is a shadow sentinel: the name is bound in that scope to
+ * something that is not a store binding, so the walk stops instead
+ * of falling through to an outer scope's store binding.
+ */
 export function lookupScoped<V>(
-  scopes: ReadonlyMap<t.Node, ReadonlyMap<string, V>>,
+  scopes: ReadonlyMap<t.Node, ReadonlyMap<string, V | null>>,
   ancestors: readonly t.Node[],
   name: string,
 ): V | undefined {
   for (let i = ancestors.length - 1; i >= 0; i--) {
     const node = ancestors[i] as t.Node;
-    if (t.isFunction(node) || i === 0) {
-      const hit = scopes.get(node)?.get(name);
-      if (hit !== undefined) {
-        return hit;
+    if (t.isFunction(node) || t.isBlockStatement(node) || i === 0) {
+      const scopeMap = scopes.get(node);
+      if (scopeMap && scopeMap.has(name)) {
+        return scopeMap.get(name) ?? undefined;
       }
     }
   }
@@ -263,16 +268,114 @@ export function lookupScoped<V>(
 
 /** The binding map for the scope enclosing a site at `ancestors`. */
 export function scopedMapFor<V>(
-  scopes: Map<t.Node, Map<string, V>>,
+  scopes: Map<t.Node, Map<string, V | null>>,
   ancestors: readonly t.Node[],
-): Map<string, V> {
+): Map<string, V | null> {
   const scope = scopeNodeOf(ancestors);
   let map = scopes.get(scope);
   if (!map) {
-    map = new Map<string, V>();
+    map = new Map<string, V | null>();
     scopes.set(scope, map);
   }
   return map;
+}
+
+/** All binding names a pattern introduces. */
+function patternNames(pattern: t.Node): string[] {
+  if (t.isIdentifier(pattern)) {
+    return [pattern.name];
+  }
+  if (t.isObjectPattern(pattern)) {
+    const names: string[] = [];
+    for (const property of pattern.properties) {
+      if (t.isRestElement(property)) {
+        names.push(...patternNames(property.argument));
+      } else if (t.isObjectProperty(property)) {
+        names.push(...patternNames(property.value));
+      }
+    }
+    return names;
+  }
+  if (t.isArrayPattern(pattern)) {
+    const names: string[] = [];
+    for (const element of pattern.elements) {
+      if (element) {
+        names.push(...patternNames(element));
+      }
+    }
+    return names;
+  }
+  if (t.isRestElement(pattern)) {
+    return patternNames(pattern.argument);
+  }
+  if (t.isAssignmentPattern(pattern)) {
+    return patternNames(pattern.left);
+  }
+  return [];
+}
+
+/** True when the innermost scope binding `name` is a shadow sentinel. */
+export function hasShadowEntry<V>(
+  scopes: ReadonlyMap<t.Node, ReadonlyMap<string, V | null>>,
+  ancestors: readonly t.Node[],
+  name: string,
+): boolean {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const node = ancestors[i] as t.Node;
+    if (t.isFunction(node) || t.isBlockStatement(node) || i === 0) {
+      const scopeMap = scopes.get(node);
+      if (scopeMap && scopeMap.has(name)) {
+        return scopeMap.get(name) === null;
+      }
+    }
+  }
+  return false;
+}
+
+type ShadowTable = Map<t.Node, Map<string, unknown>>;
+
+/**
+ * Register shadow sentinels (`null`) for every ordinary binding —
+ * function params, declarators, function declarations — so a
+ * same-named local/parameter stops scoped lookup instead of
+ * falling through to an outer store binding. Must run BEFORE the
+ * binding pre-pass, which overwrites sentinels with real bindings
+ * (legal code binds a name once per scope).
+ */
+export function registerShadowBindings(
+  tables: readonly ShadowTable[],
+  ast: t.File,
+): void {
+  const mark = (scope: t.Node, name: string): void => {
+    for (const table of tables) {
+      let scopeMap = table.get(scope);
+      if (!scopeMap) {
+        scopeMap = new Map<string, unknown>();
+        table.set(scope, scopeMap);
+      }
+      if (!scopeMap.has(name)) {
+        scopeMap.set(name, null);
+      }
+    }
+  };
+  walkAst(ast, [], (node, ancestors) => {
+    if (t.isFunction(node)) {
+      for (const param of node.params) {
+        for (const name of patternNames(param)) {
+          mark(node, name);
+        }
+      }
+    }
+    if (t.isVariableDeclarator(node)) {
+      const scope = scopeNodeOf(ancestors);
+      for (const name of patternNames(node.id)) {
+        mark(scope, name);
+      }
+    }
+    if (t.isFunctionDeclaration(node) && node.id) {
+      mark(scopeNodeOf(ancestors), node.id.name);
+    }
+  });
 }
 
 /**
@@ -301,20 +404,26 @@ export function resolveObjectNodes(
         ...resolveObjectNodes(unwrapped.body, named, depth + 1, seen),
       );
     } else {
-      for (const statement of unwrapped.body.body) {
-        if (t.isReturnStatement(statement) && statement.argument) {
-          // Clone `seen` per return branch so one conditional branch
-          // cannot suppress another branch's named initializers.
-          out.push(
-            ...resolveObjectNodes(
-              statement.argument,
-              named,
-              depth + 1,
-              new Set(seen),
-            ),
-          );
+      // Collect returns at any block depth (`if (f) return {...}`),
+      // skipping returns belonging to nested functions. Clone
+      // `seen` per return so one branch cannot suppress another's
+      // named initializers.
+      walkAst(unwrapped.body, [], (inner, innerAncestors) => {
+        if (!t.isReturnStatement(inner) || !inner.argument) {
+          return;
         }
-      }
+        if (innerAncestors.some((a) => t.isFunction(a))) {
+          return;
+        }
+        out.push(
+          ...resolveObjectNodes(
+            inner.argument,
+            named,
+            depth + 1,
+            new Set(seen),
+          ),
+        );
+      });
     }
     return out;
   }
@@ -568,13 +677,17 @@ function extractZustandLinks(
   // must never cross-attribute writes (innermost scope wins).
   const actionScopes = new Map<
     t.Node,
-    Map<string, { storeLocal: string; key: string }>
+    Map<string, { storeLocal: string; key: string } | null>
   >();
-  const calledScopes = new Map<t.Node, Map<string, boolean>>();
+  const calledScopes = new Map<t.Node, Map<string, boolean | null>>();
   const wasCalled = (
     name: string,
     ancestors: readonly t.Node[],
   ): boolean => lookupScoped(calledScopes, ancestors, name) === true;
+
+  // Ordinary bindings first (shadow sentinels); the binding
+  // pre-pass below overwrites them with real store bindings.
+  registerShadowBindings([actionScopes, calledScopes], ast);
 
   // Binding pre-pass: action bindings are collected per scope before
   // any link is emitted, so a call site textually before its binding
@@ -583,12 +696,16 @@ function extractZustandLinks(
   // letting the emit walk suppress a read for a destructured action
   // that is only ever called (its write is emitted at the call site).
   walkAst(ast, [], (node, ancestors) => {
-    if (node.type !== "CallExpression") {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
       return;
     }
     const calleePre = unwrapExpression(node.callee);
     if (t.isIdentifier(calleePre)) {
-      scopedMapFor(calledScopes, ancestors).set(calleePre.name, true);
+      // A shadowed name invoked here must not mark the outer
+      // binding as called (that would suppress its destructure read).
+      if (!hasShadowEntry(calledScopes, ancestors, calleePre.name)) {
+        scopedMapFor(calledScopes, ancestors).set(calleePre.name, true);
+      }
     }
     const parentPre = ancestors[ancestors.length - 1];
     let storeLocal: string | null = null;
@@ -752,7 +869,7 @@ function extractZustandLinks(
   };
 
   walkAst(ast, [], (node, ancestors) => {
-    if (node.type !== "CallExpression") {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
       return;
     }
     const parent = ancestors[ancestors.length - 1];
@@ -906,7 +1023,7 @@ function extractZustandLinks(
 }
 
 function registerDestructuredReads(
-  callNode: t.CallExpression,
+  callNode: t.CallExpression | t.OptionalCallExpression,
   parent: t.Node | undefined,
   shape: ZustandStoreShape,
   wasCalled: (name: string) => boolean,
@@ -1120,7 +1237,8 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
     return { defs, links };
   }
   // Scoped setter bindings: name -> atom local, by enclosing scope.
-  const setterScopes = new Map<t.Node, Map<string, string>>();
+  const setterScopes = new Map<t.Node, Map<string, string | null>>();
+  registerShadowBindings([setterScopes], ast);
 
   // Canonical hook name for a call: local alias binding, or a
   // `jotai.useAtom(...)` namespace member call.
@@ -1160,7 +1278,7 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
   // a setter invoked textually before its binding still resolves
   // without cross-attributing same-named setters across components.
   walkAst(ast, [], (node, ancestors) => {
-    if (node.type !== "CallExpression") {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
       return;
     }
     const hook = hookOf(unwrapExpression(node.callee));
@@ -1171,25 +1289,35 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
     if (!parent || parent.type !== "VariableDeclarator") {
       return;
     }
-    const arg = node.arguments[0]
+    const argNode = node.arguments[0]
       ? unwrapExpression(node.arguments[0])
       : null;
-    if (!arg || !t.isIdentifier(arg)) {
+    let argName: string | null = null;
+    if (argNode && t.isIdentifier(argNode)) {
+      argName = argNode.name;
+    } else if (argNode && t.isCallExpression(argNode)) {
+      // useSetAtom(family(id)): the family local is the inner callee.
+      const inner = unwrapExpression(argNode.callee);
+      if (t.isIdentifier(inner)) {
+        argName = inner.name;
+      }
+    }
+    if (argName === null) {
       return;
     }
     if (hook === "useSetAtom" && t.isIdentifier(parent.id)) {
-      scopedMapFor(setterScopes, ancestors).set(parent.id.name, arg.name);
+      scopedMapFor(setterScopes, ancestors).set(parent.id.name, argName);
     }
     if (hook === "useAtom" && t.isArrayPattern(parent.id)) {
       const second = parent.id.elements[1];
       if (second && t.isIdentifier(second)) {
-        scopedMapFor(setterScopes, ancestors).set(second.name, arg.name);
+        scopedMapFor(setterScopes, ancestors).set(second.name, argName);
       }
     }
   });
 
   walkAst(ast, [], (node, ancestors) => {
-    if (node.type !== "CallExpression") {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
       return;
     }
     const callee = unwrapExpression(node.callee);

@@ -805,4 +805,179 @@ describe("StoreScanner review regressions", () => {
     expect(toggleLinks.filter((l) => l.direction === "write")).toHaveLength(1);
     expect(toggleLinks.filter((l) => l.direction === "read")).toHaveLength(0);
   });
+
+  it("attributes writes per block scope; block bindings do not leak (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/storeA.ts": `
+        import { create } from "zustand";
+        export const useAStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/storeB.ts": `
+        import { create } from "zustand";
+        export const useBStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useAStore } from "./storeA";
+        import { useBStore } from "./storeB";
+        export function Comp({ flag }) {
+          if (flag) { const inc = useAStore((s) => s.inc); inc(); }
+          else { const inc = useBStore((s) => s.inc); inc(); }
+        }
+        export function AfterBlock() {
+          { const inc = useAStore((s) => s.inc); }
+          inc();
+        }
+      `,
+    });
+    const { contracts, links } = scanProject(root);
+    const ids = contracts.map((c) => c.id as string);
+    expect(ids).toHaveLength(2);
+    const writes = links.filter((l) => l.direction === "write");
+    expect(writes).toHaveLength(2);
+    for (const id of ids) {
+      expect(
+        writes.filter((w) => w.contract_id === id),
+        id,
+      ).toHaveLength(1);
+    }
+  });
+
+  it("does not attribute calls to shadowed parameters/locals (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Comp() {
+          const inc = useThemeStore((s) => s.inc);
+          function child(inc) { inc(); }
+          function local() { let inc = () => {}; inc(); }
+          return () => inc();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(1);
+  });
+
+  it("collects keys from block-nested conditional returns (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/stores.ts": `
+        import { create } from "zustand";
+        const base = { count: 0 };
+        function makeSlice(flag) {
+          if (flag) { return { ...base, inc: () => {} }; }
+          return { ...base, reset: () => {} };
+        }
+        export const useStore = create(makeSlice(true));
+      `,
+    });
+    const { contracts } = scanProject(root);
+    const store = contracts.find(
+      (c) => c.id === "store::zustand::/src/stores.ts#useStore",
+    );
+    expect(store).toBeDefined();
+    const data = JSON.parse(store?.data_json ?? "{}") as Record<string, unknown>;
+    expect(data.stateKeys).toEqual(
+      expect.arrayContaining(["count", "inc", "reset"]),
+    );
+  });
+
+  it("resolves useSetAtom(family(id)) setters (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { jotai: "^2" } }),
+      "src/atoms.ts": `
+        import { atom } from "jotai";
+        import { atomFamily } from "jotai/utils";
+        export const userAtom = atomFamily((id) => atom({ id }));
+      `,
+      "src/Panel.tsx": `
+        import { useSetAtom } from "jotai";
+        import { userAtom } from "./atoms";
+        export function Panel() {
+          const set = useSetAtom(userAtom(2));
+          return () => set({ id: 2 });
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    const write = links.find((l) => l.direction === "write");
+    expect(write?.contract_id).toBe("store::jotai::/src/atoms.ts#userAtom");
+  });
+
+  it("does not mint unexported uncorroborated creator helpers (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { redux: "^4" } }),
+      "src/reducers.ts": `
+        import { combineReducers } from "redux";
+        const trackClick = () => ({ type: "CLICK" });
+        function counter(state = 0, action) {
+          switch (action.type) {
+            default: return state;
+          }
+        }
+        export const rootReducer = combineReducers({ counter });
+      `,
+    });
+    const { contracts } = scanProject(root);
+    const ids = contracts.map((c) => c.id as string);
+    expect(ids.some((id) => id.endsWith("#CLICK"))).toBe(false);
+    expect(ids).toContain("store::redux::/src/reducers.ts#rootReducer");
+  });
+
+  it("emits writes for optional-chained action calls (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ reset: () => void }>()(() => ({ reset: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Panel() {
+          const reset = useThemeStore((s) => s.reset);
+          return () => reset?.();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(1);
+  });
+
+  it("does not attribute dispatch calls to a shadowed dispatch parameter (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { "@reduxjs/toolkit": "^2", "react-redux": "^9" },
+      }),
+      "src/counterSlice.ts": `
+        import { createSlice } from "@reduxjs/toolkit";
+        export const counterSlice = createSlice({
+          name: "counter",
+          initialState: { value: 0 },
+          reducers: { increment: (s) => { s.value += 1; } },
+        });
+      `,
+      "src/Panel.tsx": `
+        import { useDispatch } from "react-redux";
+        import { counterSlice } from "./counterSlice";
+        export function Panel() {
+          const dispatch = useDispatch();
+          function helper(dispatch) { dispatch(counterSlice.actions.increment()); }
+          return () => dispatch(counterSlice.actions.increment());
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(
+      links.filter(
+        (l) =>
+          l.direction === "write" && l.contract_id.includes("increment"),
+      ),
+    ).toHaveLength(1);
+  });
 });

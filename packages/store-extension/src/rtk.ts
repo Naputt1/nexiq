@@ -41,6 +41,7 @@ import {
   importedLocalsBySource,
   lookupScoped,
   memberKey,
+  registerShadowBindings,
   scopedMapFor,
 } from "./extract.js";
 import type { RawStoreDef, RawStoreLink } from "./extract.js";
@@ -229,7 +230,7 @@ function mapDispatchCreators(fn: t.Node | undefined | null): string[] {
   const dispatchParam = params[0];
   const creators: string[] = [];
   walkAst(unwrapped, [], (node) => {
-    if (node.type !== "CallExpression") {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
       return;
     }
     const callee = node.callee;
@@ -517,18 +518,57 @@ function extractLegacyDefs(
   const stores: RtkStoreShape[] = [];
   // Hand-written creators (`const inc = () => ({ type: "INC" })`)
   // only count as action contracts when the file also shows a
-  // redux signal (a redux import or a combineReducers/createAction
-  // call); otherwise every object-returning helper would mint one.
+  // redux signal (an exact `redux`/`@reduxjs/toolkit` import or a
+  // combineReducers/createAction call) AND the creator is
+  // corroborated (exported, or its type string referenced
+  // elsewhere); otherwise every object-returning helper in a
+  // redux-importing file would mint a phantom contract.
   let hasSignal = false;
+  const exportedNames = new Set<string>();
+  const stringLiteralCounts = new Map<string, number>();
   walkAst(ast, [], (node) => {
-    if (
-      node.type === "ImportDeclaration" &&
-      node.source.value.includes("redux")
-    ) {
-      hasSignal = true;
+    if (node.type === "ImportDeclaration") {
+      if (
+        node.source.value === "redux" ||
+        node.source.value === "@reduxjs/toolkit"
+      ) {
+        hasSignal = true;
+      }
     }
     if (node.type === "CallExpression" && reduxCall(node.callee) !== null) {
       hasSignal = true;
+    }
+    if (node.type === "ExportNamedDeclaration") {
+      if (
+        node.declaration &&
+        node.declaration.type === "VariableDeclaration"
+      ) {
+        for (const declarator of node.declaration.declarations) {
+          if (declarator.id.type === "Identifier") {
+            exportedNames.add(declarator.id.name);
+          }
+        }
+      }
+      if (
+        node.declaration &&
+        node.declaration.type === "FunctionDeclaration" &&
+        node.declaration.id
+      ) {
+        exportedNames.add(node.declaration.id.name);
+      }
+      for (const specifier of node.specifiers) {
+        exportedNames.add(
+          specifier.exported.type === "Identifier"
+            ? specifier.exported.name
+            : specifier.exported.value,
+        );
+      }
+    }
+    if (node.type === "StringLiteral") {
+      stringLiteralCounts.set(
+        node.value,
+        (stringLiteralCounts.get(node.value) ?? 0) + 1,
+      );
     }
   });
   const creatorTypeOf = (fn: t.Node): string | null => {
@@ -568,6 +608,12 @@ function extractLegacyDefs(
     return null;
   };
   const pushCreator = (localName: string, type: string, pos: { line: number; column: number }): void => {
+    const corroborated =
+      exportedNames.has(localName) ||
+      (stringLiteralCounts.get(type) ?? 0) >= 2;
+    if (!corroborated) {
+      return;
+    }
     defs.push({
       framework: "redux",
       kind: "action",
@@ -785,12 +831,16 @@ export function extractRtkAndRedux(ast: File): {
   // Scoped binding tables (innermost enclosing scope wins): the
   // same conventional names (`dispatch`, `acts`) bound to different
   // stores in sibling components must not cross-attribute.
-  const dispatchScopes = new Map<t.Node, Map<string, boolean>>();
-  const actionsAliasScopes = new Map<t.Node, Map<string, string>>();
+  const dispatchScopes = new Map<t.Node, Map<string, boolean | null>>();
+  const actionsAliasScopes = new Map<t.Node, Map<string, string | null>>();
   const destructuredActionsScopes = new Map<
     t.Node,
-    Map<string, { sliceVar: string; reducer: string }>
+    Map<string, { sliceVar: string; reducer: string } | null>
   >();
+  registerShadowBindings(
+    [dispatchScopes, actionsAliasScopes, destructuredActionsScopes],
+    ast,
+  );
   const markDispatchVar = (
     name: string,
     ancestors: readonly t.Node[],
@@ -892,7 +942,7 @@ export function extractRtkAndRedux(ast: File): {
   // `<slice>.actions.<reducer>(...)` dispatch and `<slice>.reducer`
   // references link writes against the action contract.
   walkAst(ast, [], (node, ancestors) => {
-    if (node.type !== "CallExpression") {
+    if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
       return;
     }
     const callee = node.callee;
