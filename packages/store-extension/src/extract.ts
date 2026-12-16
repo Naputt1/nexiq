@@ -314,6 +314,30 @@ function patternNames(pattern: t.Node): string[] {
   return [];
 }
 
+/**
+ * Register a binding from an assignment-form site: innermost scope
+ * plus the owning scope when the name is already bound further out
+ * (assignment mutates the outer binding, so post-assignment calls
+ * outside the assigning function must see the new value).
+ */
+export function setScopedBinding<V>(
+  scopes: Map<t.Node, Map<string, V | null>>,
+  ancestors: readonly t.Node[],
+  name: string,
+  value: V,
+): void {
+  const owner = owningScopeNode(scopes, ancestors, name);
+  scopedMapFor(scopes, ancestors).set(name, value);
+  if (owner) {
+    let ownerMap = scopes.get(owner);
+    if (!ownerMap) {
+      ownerMap = new Map<string, V | null>();
+      scopes.set(owner, ownerMap);
+    }
+    ownerMap.set(name, value);
+  }
+}
+
 /** True when the innermost scope binding `name` is a shadow sentinel. */
 export function hasShadowEntry<V>(
   scopes: ReadonlyMap<t.Node, ReadonlyMap<string, V | null>>,
@@ -822,14 +846,11 @@ function extractZustandLinks(
                   continue;
                 }
                 if (shapeA.actionKeys.includes(keyA) || !shapeA.actionsKnown) {
-                  scopedMapFor(actionScopes, ancestors).set(
-                    property.value.name,
-                    { storeLocal: storeLocalA, key: keyA },
-                  );
-                  scopedMapFor(calledScopes, ancestors).set(
-                    property.value.name,
-                    false,
-                  );
+                  setScopedBinding(actionScopes, ancestors, property.value.name, {
+                    storeLocal: storeLocalA,
+                    key: keyA,
+                  });
+                  setScopedBinding(calledScopes, ancestors, property.value.name, false);
                 }
               }
             }
@@ -859,14 +880,11 @@ function extractZustandLinks(
                   keyA !== null &&
                   (!shapeA.actionsKnown || shapeA.actionKeys.includes(keyA))
                 ) {
-                  scopedMapFor(actionScopes, ancestors).set(node.left.name, {
+                  setScopedBinding(actionScopes, ancestors, node.left.name, {
                     storeLocal: calleeA.name,
                     key: keyA,
                   });
-                  scopedMapFor(calledScopes, ancestors).set(
-                    node.left.name,
-                    false,
-                  );
+                  setScopedBinding(calledScopes, ancestors, node.left.name, false);
                 }
               }
             }
@@ -1242,12 +1260,14 @@ function registerDestructuredReads(
   enclosingName: string | null,
   pos: { line: number; column: number },
 ): void {
-  if (
-    parent &&
-    parent.type === "VariableDeclarator" &&
-    t.isObjectPattern(parent.id)
-  ) {
-    for (const property of parent.id.properties) {
+  const pattern =
+    parent && parent.type === "VariableDeclarator"
+      ? parent.id
+      : parent && parent.type === "AssignmentExpression"
+        ? parent.left
+        : null;
+  if (pattern && t.isObjectPattern(pattern)) {
+    for (const property of pattern.properties) {
       if (!t.isObjectProperty(property)) {
         continue;
       }
@@ -1521,12 +1541,20 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
       return;
     }
     if (hook === "useSetAtom" && t.isIdentifier(targetId)) {
-      scopedMapFor(setterScopes, ancestors).set(targetId.name, argName);
+      if (parent.type === "AssignmentExpression") {
+        setScopedBinding(setterScopes, ancestors, targetId.name, argName);
+      } else {
+        scopedMapFor(setterScopes, ancestors).set(targetId.name, argName);
+      }
     }
     if (hook === "useAtom" && t.isArrayPattern(targetId)) {
       const second = targetId.elements[1];
       if (second && t.isIdentifier(second)) {
-        scopedMapFor(setterScopes, ancestors).set(second.name, argName);
+        if (parent.type === "AssignmentExpression") {
+          setScopedBinding(setterScopes, ancestors, second.name, argName);
+        } else {
+          scopedMapFor(setterScopes, ancestors).set(second.name, argName);
+        }
       }
     }
   });

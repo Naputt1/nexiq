@@ -212,6 +212,15 @@ export class StoreScanner implements RouteScanner {
         }
       }
     }
+    const candidateCountByType = new Map<string, number>();
+    for (const scan of scans) {
+      for (const cand of scan.creatorCandidates ?? []) {
+        candidateCountByType.set(
+          cand.type,
+          (candidateCountByType.get(cand.type) ?? 0) + 1,
+        );
+      }
+    }
     if (globalSignal) {
       for (const scan of scans) {
         for (const cand of scan.creatorCandidates ?? []) {
@@ -219,7 +228,18 @@ export class StoreScanner implements RouteScanner {
           if (!cand.exported && !dispatched) {
             continue;
           }
-          if (!dispatched && (globalLiteralCounts.get(cand.type) ?? 0) < 2) {
+          // At least one non-candidate reference to the type, and
+          // no competing same-type candidates (two exported
+          // helpers returning {type:"INC"} would otherwise
+          // corroborate each other into phantom contracts).
+          const nonCandidateRefs =
+            (globalLiteralCounts.get(cand.type) ?? 0) -
+            (candidateCountByType.get(cand.type) ?? 0);
+          if (
+            !dispatched &&
+            (nonCandidateRefs < 1 ||
+              (candidateCountByType.get(cand.type) ?? 0) !== 1)
+          ) {
             continue;
           }
           scan.defs.push({
@@ -492,12 +512,24 @@ export class StoreScanner implements RouteScanner {
         }
         const binding = scan.bindings.get(link.viaName);
         if (binding) {
-          const contract = resolveDefInFile(
-            binding.file,
-            link.framework,
-            binding.importedName,
-            link.subName,
-          );
+          // Bare creator dispatches may be emitted under either
+          // framework spelling (legacy creator vs thunk); retry the
+          // alternate redux/rtk namespace when the first misses.
+          const contract =
+            resolveDefInFile(
+              binding.file,
+              link.framework,
+              binding.importedName,
+              link.subName,
+            ) ??
+            (link.framework === "rtk" || link.framework === "redux"
+              ? resolveDefInFile(
+                  binding.file,
+                  link.framework === "rtk" ? "redux" : "rtk",
+                  binding.importedName,
+                  link.subName,
+                )
+              : null);
           if (contract) {
             return contract;
           }

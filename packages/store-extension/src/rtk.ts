@@ -53,7 +53,7 @@ const RTK_CANONICALS = new Set([
   "configureStore",
   "createAction",
 ]);
-const REDUX_CANONICALS = new Set(["combineReducers", "createAction"]);
+const REDUX_CANONICALS = new Set(["combineReducers", "createAction", "createStore"]);
 const REDUX_CONNECT_NAMES = new Set(["connect"]);
 const REACT_REDUX_SOURCES = new Set(["react-redux", "react-redux/*"]);
 
@@ -674,6 +674,39 @@ function extractLegacyDefs(
       });
       return;
     }
+    if (canonical === "createStore") {
+      // Legacy `const store = createStore(rootReducer)`: a store
+      // whose mounted keys come from the combineReducers shape.
+      const reducerArgNode = init.arguments[0]
+        ? unwrapExpression(init.arguments[0])
+        : null;
+      let slices: string[] = [];
+      let reducerKeyToLocal = new Map<string, string>();
+      if (reducerArgNode && reducerArgNode.type === "Identifier") {
+        const prev = stores.find((s) => s.localName === reducerArgNode.name);
+        if (prev) {
+          slices = prev.sliceNames;
+          reducerKeyToLocal = prev.reducerKeyToLocal;
+        }
+      }
+      stores.push({
+        localName: node.id.name,
+        via: node.id.name,
+        reducerKeyToLocal,
+        sliceNames: slices,
+      });
+      defs.push({
+        framework: "redux",
+        kind: "store",
+        localName: node.id.name,
+        qualifiedName: node.id.name,
+        confidence: 0.9,
+        line: pos.line,
+        column: pos.column,
+        stateKeys: slices,
+      });
+      return;
+    }
     if (canonical !== "combineReducers") {
       return;
     }
@@ -824,6 +857,11 @@ export function extractRtkAndRedux(ast: File): {
   const links: RawStoreLink[] = [];
 
   const sliceByLocal = new Map(rtk.slices.map((s) => [s.localName, s] as const));
+  const thunkLocals = new Set(
+    rtk.defs
+      .filter((d) => d.lifecycle && d.lifecycle.length > 0)
+      .map((d) => d.localName),
+  );
 
   // Binding pre-passes: `const dispatch = useDispatch()` variables and
   // same-file `<slice>.actions` aliases, collected file-wide so call
@@ -1114,7 +1152,7 @@ export function extractRtkAndRedux(ast: File): {
         // (redux framework, so it resolves to creator contracts;
         // slice actions arrive via `.actions.`/alias shapes above).
         links.push({
-          framework: "redux",
+          framework: thunkLocals.has(arg.callee.name) ? "rtk" : "redux",
           viaName: arg.callee.name,
           direction: "write",
           enclosingName: from,

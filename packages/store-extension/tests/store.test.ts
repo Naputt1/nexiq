@@ -1203,4 +1203,149 @@ describe("StoreScanner review regressions", () => {
       ),
     ).toBe(true);
   });
+
+  it("attributes post-reassignment outer calls to the new store (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/storeA.ts": `
+        import { create } from "zustand";
+        export const useAStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/storeB.ts": `
+        import { create } from "zustand";
+        export const useBStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useAStore } from "./storeA";
+        import { useBStore } from "./storeB";
+        export function C() {
+          let inc = useAStore((s) => s.inc);
+          function h() { inc = useBStore((s) => s.inc); inc(); }
+          h();
+          inc();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    const writes = links.filter((l) => l.direction === "write");
+    expect(
+      writes.filter(
+        (l) => l.contract_id === "store::zustand::/src/storeA.ts#useAStore",
+      ),
+    ).toHaveLength(0);
+    expect(
+      writes.filter(
+        (l) => l.contract_id === "store::zustand::/src/storeB.ts#useBStore",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it("resolves bare thunk dispatch to the thunk contract (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { "@reduxjs/toolkit": "^2", "react-redux": "^9" },
+      }),
+      "src/things.ts": `
+        import { createAsyncThunk, configureStore } from "@reduxjs/toolkit";
+        export const fetchThing = createAsyncThunk("thing/fetch", async () => 1);
+        export const store = configureStore({ reducer: (s = {}) => s });
+      `,
+      "src/Panel.tsx": `
+        import { useDispatch } from "react-redux";
+        import { fetchThing } from "./things";
+        export function Panel() {
+          const dispatch = useDispatch();
+          return () => dispatch(fetchThing());
+        }
+      `,
+    });
+    const { contracts, links } = scanProject(root);
+    const thunk = contracts.find(
+      (c) =>
+        String(c.id).includes("fetchThing") ||
+        String(c.name).includes("thing/fetch"),
+    );
+    expect(thunk).toBeDefined();
+    expect(
+      links.some(
+        (l) => l.direction === "write" && l.contract_id === thunk?.id,
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves legacy createStore dispatch receivers (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { redux: "^4" } }),
+      "src/reducers.ts": `
+        import { combineReducers } from "redux";
+        export const increment = () => ({ type: "INC" });
+        export function counter(state = 0, action) { return action.type === "INC" ? state + 1 : state; }
+        export const rootReducer = combineReducers({ counter });
+      `,
+      "src/store.ts": `
+        import { createStore } from "redux";
+        import { rootReducer } from "./reducers";
+        import { increment } from "./reducers";
+        export const store = createStore(rootReducer);
+        store.dispatch(increment());
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(
+      links.some(
+        (l) =>
+          l.direction === "write" &&
+          l.contract_id === "store::redux::/src/reducers.ts#INC",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not mint competing same-type creator candidates (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { redux: "^4" } }),
+      "src/a.ts": `
+        export const incA = () => ({ type: "INC" });
+      `,
+      "src/b.ts": `
+        export const incB = () => ({ type: "INC" });
+      `,
+      "src/reducers.ts": `
+        import { combineReducers } from "redux";
+        export function counter(state = 0, action) {
+          switch (action.type) {
+            case "INC": return state + 1;
+            default: return state;
+          }
+        }
+        export const rootReducer = combineReducers({ counter });
+      `,
+    });
+    const { contracts } = scanProject(root);
+    expect(
+      contracts.some((c) => String(c.id).endsWith("#INC")),
+    ).toBe(false);
+  });
+
+  it("emits no keyless read for getState() assignment destructuring (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Panel() {
+          let inc;
+          ({ inc } = useThemeStore.getState());
+          return () => inc();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(
+      links.filter((l) => l.direction === "read" && l.key == null),
+    ).toHaveLength(0);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(1);
+  });
 });
