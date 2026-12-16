@@ -86,6 +86,48 @@ export const TASKS: TaskDef[] = [
     verifyTimeoutMs: 300_000,
     maxIterations: 30,
   },
+  {
+    id: "settings-persist-fields",
+    title: "Per-model visibility and provider groups reset after redeploy",
+    sourceDir: "/Users/naputt/code/openchamber-btw-mobile",
+    // Parent of fix(settings) 93adc3272e (#1700).
+    seedCommit: "cc7788808235ff19d54388bf14c9bfe51f2e7076",
+    analysisEntry: "packages/ui/src",
+    extensions: ["@nexiq/store-extension"],
+    prompt:
+      "Users keep losing their model picker settings: models they hid come back, collapsed provider groups reopen, and the recent agents/efforts lists vanish — every redeploy or settings reload resets them. Favorites and recent models stick fine; it's the per-model visibility stuff that doesn't survive a reload.",
+    overlays: [
+      {
+        path: "packages/ui/src/lib/persistence.test.ts",
+        fromCommit: "93adc3272e9078ac8fa49f378b64730b11b88c29",
+      },
+    ],
+    verifyCommand: [BUN, "test", "src/lib/persistence.test.ts"],
+    verifyCwd: "packages/ui",
+    verifyTimeoutMs: 300_000,
+    maxIterations: 30,
+  },
+  {
+    id: "zone-placement-persistence",
+    title: "Windows trade zone placement after reload",
+    sourceDir: "/Users/naputt/code/openchamber-btw-mobile",
+    // Parent of fix(ui) d01605966c (#8411, closes #8410).
+    seedCommit: "a28ad76af77fd93929d767cf45a255a993dd2791",
+    analysisEntry: "packages/ui/src",
+    extensions: ["@nexiq/store-extension"],
+    prompt:
+      "On Windows, windows keep trading places: dock a chat window in one zone and a terminal in another, reload the app, and they come back swapped. Zone placement doesn't stick across restarts — where each window was docked gets mixed up.",
+    overlays: [
+      {
+        path: "packages/ui/src/components/layout/zoneSync.test.ts",
+        fromCommit: "d01605966cbf040953112ce1057e58ced12645a7",
+      },
+    ],
+    verifyCommand: [BUN, "test", "src/components/layout/zoneSync.test.ts"],
+    verifyCwd: "packages/ui",
+    verifyTimeoutMs: 300_000,
+    maxIterations: 30,
+  },
 ];
 
 export function getTask(id: string): TaskDef {

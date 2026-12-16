@@ -192,6 +192,27 @@ export function prepareTaskCopy(task: TaskDef): string {
     task.seedCommit,
   ]);
   symlinkNodeModules(task.sourceDir, copyDir);
+  if (task.extensions && task.extensions.length > 0) {
+    const cfgDir = task.analysisEntry ? path.join(copyDir, task.analysisEntry) : copyDir;
+    const cfgPath = path.join(cfgDir, "nexiq.config.json");
+    let cfg: { extensions?: string[] } = {};
+    try {
+      cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as { extensions?: string[] };
+    } catch {
+      // No (valid) config yet; start fresh.
+    }
+    cfg.extensions = [...new Set([...(cfg.extensions ?? []), ...task.extensions])];
+    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2) + "\n");
+    git(copyDir, ["add", cfgPath]);
+    git(copyDir, [
+      "-c", "user.email=bench@nexiq.local",
+      "-c", "user.name=nexiq-bench",
+      "commit", "-m", "bench: extension config",
+    ]);
+    const seed = git(copyDir, ["rev-parse", "HEAD"]).trim();
+    fs.mkdirSync(path.join(copyDir, ".nexiq"), { recursive: true });
+    fs.writeFileSync(path.join(copyDir, ".nexiq", "bench-seed"), seed + "\n");
+  }
   return copyDir;
 }
 
@@ -216,7 +237,14 @@ function isSkippablePath(relPath: string): boolean {
 
 /** Restore the seed state in place (keeps the built .nexiq cache valid). */
 export function resetTaskCopy(task: TaskDef, copyDir: string): void {
-  git(copyDir, ["reset", "--hard", task.seedCommit]);
+  let seed = task.seedCommit;
+  try {
+    const recorded = fs.readFileSync(path.join(copyDir, ".nexiq", "bench-seed"), "utf8").trim();
+    if (recorded) seed = recorded;
+  } catch {
+    // No effective-seed record; reset to the declared seed.
+  }
+  git(copyDir, ["reset", "--hard", seed]);
   const status = git(copyDir, ["status", "--porcelain"]);
   for (const line of status.split("\n")) {
     if (!line.startsWith("?? ")) continue;

@@ -31,6 +31,12 @@ export interface TaskDef {
    * (which can OOM the analyser workers). Cache lands in <entry>/.nexiq.
    */
   analysisEntry?: string;
+  /**
+   * Extension package names (e.g. "@nexiq/store-extension") to enable in
+   * the copy: written to <analysisEntry>/nexiq.config.json and committed
+   * as the copy's effective seed so trial resets preserve it.
+   */
+  extensions?: string[];
 }
 
 export interface TaskRunRecord {
