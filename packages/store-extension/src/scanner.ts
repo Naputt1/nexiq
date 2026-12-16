@@ -26,7 +26,7 @@ import type { RawStoreDef, RawStoreLink } from "./extract.js";
 import { extractRtkAndRedux } from "./rtk.js";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const STORE_FRAMEWORKS = ["zustand", "rtk", "jotai", "redux"] as const;
+
 const STORE_DEPENDENCIES = [
   "zustand",
   "@reduxjs/toolkit",
@@ -35,8 +35,7 @@ const STORE_DEPENDENCIES = [
   "jotai",
 ];
 
-const TEST_FILE_PATTERN =
-  /(^|\/)(__tests__|tests?|specs?)(\/|$)|\.(test|spec)\.[tj]sx?$/;
+const TEST_FILE_PATTERN = /(^|\/)__tests__(\/|$)|\.(test|spec)\.[tj]sx?$/;
 
 function isTestFilePath(projectPath: string): boolean {
   return TEST_FILE_PATTERN.test(projectPath);
@@ -94,18 +93,22 @@ export class StoreScanner implements RouteScanner {
       context.analysisPaths && context.analysisPaths.length > 0
         ? context.analysisPaths
         : [context.projectRoot];
-    let sawManifest = false;
+    let sawFalse = false;
     for (const root of roots) {
       const listed = hasManifestDependency(root, STORE_DEPENDENCIES);
       if (listed === true) {
         return true;
       }
-      if (listed === false) {
-        sawManifest = true;
+      if (listed === null) {
+        // No manifest evidence at this root: scan anyway (the
+        // react-router fallback) rather than letting another root
+        // without the dependency veto the whole scan.
+        return true;
       }
+      sawFalse = true;
     }
-    // No manifest anywhere: scan anyway (the react-router fallback).
-    return !sawManifest;
+    // Every root has a manifest and none lists a store dependency.
+    return !sawFalse;
   }
 
   scan(context: RouteScanContext): void {
@@ -174,9 +177,24 @@ export class StoreScanner implements RouteScanner {
     const contractByKey = new Map<string, StoreContract>();
     const defContractId = new Map<string, string>();
     for (const scan of scans) {
+      if (isTestFilePath(scan.projectPath)) {
+        // Test files consume stores; they don't define the contracts
+        // other files link to.
+        continue;
+      }
       for (const def of scan.defs) {
-        const id = buildStoreContractId(def.framework, def.qualifiedName);
-        defContractId.set(`${scan.absolute}:${def.localName}:${def.qualifiedName}`, id);
+        const key = `${scan.absolute}:${def.localName}:${def.qualifiedName}`;
+        if (defContractId.has(key)) {
+          continue;
+        }
+        // File-qualified canonical ids: same-named stores in
+        // different files are different contracts.
+        const id = buildStoreContractId(
+          def.framework,
+          def.qualifiedName,
+          scan.projectPath,
+        );
+        defContractId.set(key, id);
         if (contractByKey.has(id)) {
           continue;
         }
@@ -199,6 +217,10 @@ export class StoreScanner implements RouteScanner {
         if (def.actionKeys && def.actionKeys.length > 0) {
           data.actionKeys = def.actionKeys;
         }
+        // Definition-site local name: legacy action creators are
+        // referenced by variable name at connect() sites, while
+        // their contract name is the action type string.
+        data.localName = def.localName;
         const contract: StoreContract = {
           id,
           kind: def.kind,
@@ -206,7 +228,10 @@ export class StoreScanner implements RouteScanner {
           source: "code",
           confidence: def.confidence,
           name: def.qualifiedName,
-          symbolId: resolveComponentSymbol(db, tables, scan.fileId, def.localName),
+          symbolId:
+            def.kind === "action"
+              ? null
+              : resolveComponentSymbol(db, tables, scan.fileId, def.localName),
           filePath: scan.projectPath,
           line: def.line,
           column: def.column,
@@ -217,21 +242,38 @@ export class StoreScanner implements RouteScanner {
       }
     }
 
-    const contractByQualified = new Map<string, StoreContract>();
+    // Name index keeps every contract sharing a framework::name;
+    // ambiguous names resolve to nothing instead of first-wins.
+    const contractByQualified = new Map<string, StoreContract[]>();
+    const indexContract = (mapKey: string, contract: StoreContract): void => {
+      const bucket = contractByQualified.get(mapKey) ?? [];
+      bucket.push(contract);
+      contractByQualified.set(mapKey, bucket);
+    };
     for (const contract of contracts) {
-      contractByQualified.set(
-        `${contract.framework}::${contract.name ?? contract.id}`,
-        contract,
-      );
+      const name = contract.name ?? contract.id;
+      indexContract(`${contract.framework}::${name}`, contract);
+      const localName =
+        typeof contract.data?.localName === "string"
+          ? contract.data.localName
+          : null;
+      if (localName !== null && localName !== name) {
+        indexContract(`${contract.framework}::${localName}`, contract);
+      }
     }
+    const uniqueByName = (
+      framework: string,
+      name: string,
+    ): StoreContract | null => {
+      const bucket = contractByQualified.get(`${framework}::${name}`);
+      return bucket && bucket.length === 1 ? (bucket[0] as StoreContract) : null;
+    };
 
-    // Store-level index for legacy reads: state key / slice name ->
-    // the store contract mounting it (deterministic: sorted ids).
-    const storeByMountedKey = new Map<string, StoreContract>();
-    const sortedContracts = [...contracts].sort((a, b) =>
-      a.id.localeCompare(b.id),
-    );
-    for (const contract of sortedContracts) {
+    // Store-level index for legacy root-key reads: state key / slice
+    // name -> every store contract mounting it. Resolution requires
+    // exactly one owner; shared keys stay unresolved.
+    const storeByMountedKey = new Map<string, StoreContract[]>();
+    for (const contract of contracts) {
       if (contract.kind !== "store") {
         continue;
       }
@@ -242,11 +284,21 @@ export class StoreScanner implements RouteScanner {
       ];
       for (const key of keys) {
         const mapKey = `${contract.framework}::${key}`;
-        if (!storeByMountedKey.has(mapKey)) {
-          storeByMountedKey.set(mapKey, contract);
-        }
+        const bucket = storeByMountedKey.get(mapKey) ?? [];
+        bucket.push(contract);
+        storeByMountedKey.set(mapKey, bucket);
       }
     }
+    const uniqueMountedOwner = (
+      frameworks: readonly string[],
+      key: string,
+    ): StoreContract | null => {
+      const owners: StoreContract[] = [];
+      for (const framework of new Set(frameworks)) {
+        owners.push(...(storeByMountedKey.get(`${framework}::${key}`) ?? []));
+      }
+      return owners.length === 1 ? (owners[0] as StoreContract) : null;
+    };
 
     // `const counterActions = counterSlice.actions` — an exported
     // alias of a slice's actions object. Importers dispatch through
@@ -288,6 +340,22 @@ export class StoreScanner implements RouteScanner {
       return aliases.get(localName) ?? null;
     };
 
+    // A link's `subName` matches a def when it is the def's reducer
+    // name, or a thunk lifecycle step (`fetchUser.pending()` dispatches
+    // the thunk contract, whose reducers are its lifecycle names).
+    const defMatchesSub = (
+      def: RawStoreDef,
+      subName: string | undefined,
+    ): boolean => {
+      if (subName === undefined) {
+        return true;
+      }
+      return (
+        def.subName === subName ||
+        (def.lifecycle?.includes(subName) ?? false)
+      );
+    };
+
     const resolveDefInFile = (
       targetAbsolute: string,
       framework: string,
@@ -317,7 +385,7 @@ export class StoreScanner implements RouteScanner {
           candidate.framework === framework &&
           (candidate.localName === importedName ||
             candidate.qualifiedName === importedName) &&
-          (subName === undefined || candidate.subName === subName),
+          defMatchesSub(candidate, subName),
       );
       if (!def && subName !== undefined) {
         const aliasTarget = actionsAliasTarget(targetAbsolute, importedName);
@@ -326,7 +394,7 @@ export class StoreScanner implements RouteScanner {
             (candidate) =>
               candidate.framework === framework &&
               candidate.localName === aliasTarget &&
-              candidate.subName === subName,
+              defMatchesSub(candidate, subName),
           );
         }
       }
@@ -343,20 +411,12 @@ export class StoreScanner implements RouteScanner {
       scan: FileScan,
       link: RawStoreLink,
     ): StoreContract | null => {
-      if (link.targetQualifiedName) {
-        const direct = contractByQualified.get(
-          `${link.framework}::${link.targetQualifiedName}`,
-        );
-        if (direct) {
-          return direct;
-        }
-      }
       if (link.viaName) {
         const localDef = scan.defs.find(
           (def) =>
             def.framework === link.framework &&
             def.localName === link.viaName &&
-            (link.subName === undefined || def.subName === link.subName),
+            defMatchesSub(def, link.subName),
         );
         if (localDef) {
           const id = defContractId.get(
@@ -380,31 +440,40 @@ export class StoreScanner implements RouteScanner {
           }
         }
       }
-      const mountedKey =
-        link.key ?? link.targetQualifiedName ?? undefined;
-      if (mountedKey) {
-        const viaStore =
-          storeByMountedKey.get(`${link.framework}::${mountedKey}`) ??
-          storeByMountedKey.get(`redux::${mountedKey}`) ??
-          storeByMountedKey.get(`rtk::${mountedKey}`);
-        if (viaStore) {
-          return viaStore;
+      if (link.targetQualifiedName) {
+        // Exact contract name (legacy action creators, slice-qualified
+        // action names): unique contracts only — same-named contracts
+        // in several files must not collapse onto an arbitrary one.
+        // Legacy links may target contracts minted under rtk/redux.
+        const direct =
+          uniqueByName(link.framework, link.targetQualifiedName) ??
+          uniqueByName("redux", link.targetQualifiedName) ??
+          uniqueByName("rtk", link.targetQualifiedName);
+        if (direct) {
+          return direct;
+        }
+        // Root-key reads (`useSelector((s) => s.<root>...)`): resolve
+        // to the unique store mounting that root. Prop/key-named
+        // reads never use this path — they carry no root key.
+        if (link.framework === "redux" || link.framework === "rtk") {
+          const owner = uniqueMountedOwner(
+            [link.framework, "redux", "rtk"],
+            link.targetQualifiedName,
+          );
+          if (owner) {
+            return owner;
+          }
         }
       }
-      if (link.legacyStore) {
-        const stores = sortedContracts.filter(
-          (contract) =>
-            contract.kind === "store" &&
-            (contract.framework === "redux" || contract.framework === "rtk"),
-        );
-        return stores[0] ?? null;
-      }
+      // Unresolved links are dropped rather than guessed onto an
+      // arbitrary store (the old legacy first-store fallback).
       return null;
     };
 
-    // Pass 2b: materialize links, bucketed by contract framework so
-    // each scoped refresh deletes exactly its own rows.
-    const linksByFramework = new Map<string, StoreLink[]>();
+    // Pass 2b: materialize links. One unscoped refresh keeps
+    // contracts and links atomic — no window with new contracts
+    // missing their links (or vice versa).
+    const storeLinks: StoreLink[] = [];
     for (const scan of scans) {
       const testFile = isTestFilePath(scan.projectPath);
       for (const link of scan.links) {
@@ -432,40 +501,23 @@ export class StoreScanner implements RouteScanner {
           filePath: scan.projectPath,
           line: link.line,
           column: link.column,
-          data:
-            link.key !== undefined
-              ? { key: link.key, via: link.viaName || undefined }
-              : link.viaName
-                ? { via: link.viaName }
-                : undefined,
         };
-        const bucket = linksByFramework.get(contract.framework) ?? [];
-        bucket.push(storeLink);
-        linksByFramework.set(contract.framework, bucket);
+        const linkData: Record<string, string> = {};
+        if (link.key !== undefined) {
+          linkData.key = link.key;
+        }
+        if (link.viaName) {
+          linkData.via = link.viaName;
+        }
+        if (link.subName !== undefined) {
+          linkData.subName = link.subName;
+        }
+        storeLink.data =
+          Object.keys(linkData).length > 0 ? linkData : undefined;
+        storeLinks.push(storeLink);
       }
     }
 
-    const contractsByFramework = new Map<string, StoreContract[]>();
-    for (const contract of contracts) {
-      const bucket = contractsByFramework.get(contract.framework) ?? [];
-      bucket.push(contract);
-      contractsByFramework.set(contract.framework, bucket);
-    }
-    for (const framework of STORE_FRAMEWORKS) {
-      refreshStoreTables(
-        db,
-        contractsByFramework.get(framework) ?? [],
-        linksByFramework.get(framework) ?? [],
-        { framework },
-      );
-    }
-    // Adapters beyond the built-in four refresh under their own name.
-    for (const [framework, bucket] of contractsByFramework) {
-      if (!(STORE_FRAMEWORKS as readonly string[]).includes(framework)) {
-        refreshStoreTables(db, bucket, linksByFramework.get(framework) ?? [], {
-          framework,
-        });
-      }
-    }
+    refreshStoreTables(db, contracts, storeLinks);
   }
 }
