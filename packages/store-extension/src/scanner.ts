@@ -16,7 +16,7 @@ import {
   refreshStoreTables,
   resolveComponentSymbol,
   resolveEnclosingEntity,
-  resolveRelativeImport,
+  resolveImportToFile,
   toProjectPath,
   walkAst,
 } from "@nexiq/extension-sdk";
@@ -54,13 +54,14 @@ interface ImportBinding {
 function importBindings(
   ast: t.File,
   fromFile: string,
+  roots: string[],
 ): Map<string, ImportBinding> {
   const bindings = new Map<string, ImportBinding>();
   walkAst(ast, [], (node) => {
-    if (node.type !== "ImportDeclaration" || !node.source.value.startsWith(".")) {
+    if (node.type !== "ImportDeclaration") {
       return;
     }
-    const resolved = resolveRelativeImport(fromFile, node.source.value);
+    const resolved = resolveImportToFile(fromFile, node.source.value, roots);
     if (resolved === null) {
       return;
     }
@@ -176,7 +177,7 @@ export class StoreScanner implements RouteScanner {
           fileId: fileRow?.id ?? null,
           defs,
           links,
-          bindings: importBindings(ast, file),
+          bindings: importBindings(ast, file, roots),
           creatorCandidates: rtkRedux.creatorCandidates,
           literalCounts: rtkRedux.literalCounts,
           hasSignal: rtkRedux.hasSignal,

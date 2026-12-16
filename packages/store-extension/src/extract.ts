@@ -1348,7 +1348,11 @@ export function extractZustand(ast: t.File): RawStoreExtraction {
     // Only zustand / barrel-relative imports can be stores defined
     // elsewhere; any other import (react-redux hooks, utilities)
     // must not register as a candidate store.
-    if (!source.includes("zustand") && !source.startsWith(".")) {
+    if (
+      !source.includes("zustand") &&
+      !source.startsWith(".") &&
+      !source.startsWith("@/")
+    ) {
       continue;
     }
     for (const local of locals.keys()) {
