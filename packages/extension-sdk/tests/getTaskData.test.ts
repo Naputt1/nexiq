@@ -4,6 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { getTaskData, type TaskContext } from "../src/index.js";
+import {
+  buildStoreContractId,
+  initStoreTables,
+  refreshStoreTables,
+} from "../src/stores.js";
 
 // #263: getTaskData must read pre-v21 TEXT package DBs (and TEXT staging
 // copies) verbatim, and select relations.label / scopes.parent_ref when
@@ -221,6 +226,68 @@ describe("getTaskData legacy/interned schemas (#263)", () => {
     const relB = data.relations.find((r) => r.from_id === `${b}e1`);
     expect(relB?.to_id).toBe(`${b}sym1`);
     expect(relB?.label).toBe("lbl-b");
+  });
+
+  it("workspace store aggregation prefixes contract ids on both rows (#312)", () => {
+    const tmpDir = makeTmpDir();
+    const pkgPath = path.join(tmpDir, "a.db");
+    const pkgDb = openFileDb(pkgPath);
+    seedTextPkg(pkgDb);
+    initStoreTables(pkgDb);
+    const cid = buildStoreContractId(
+      "zustand",
+      "useThemeStore",
+      "/src/themeStore.ts",
+    );
+    refreshStoreTables(
+      pkgDb,
+      [
+        {
+          id: cid,
+          kind: "store",
+          framework: "zustand",
+          source: "code",
+          confidence: 0.9,
+          name: "useThemeStore",
+          filePath: "/src/themeStore.ts",
+        },
+      ],
+      [
+        {
+          contractId: cid,
+          direction: "read",
+          confidence: 0.85,
+          filePath: "/src/Panel.tsx",
+          line: 2,
+          column: 0,
+          data: { key: "theme" },
+        },
+      ],
+    );
+    pkgDb.close();
+    databases.splice(databases.indexOf(pkgDb), 1);
+
+    const indexDb = openMemoryDb();
+    indexDb.exec(
+      "CREATE TABLE workspace_packages (package_id TEXT, db_path TEXT, name TEXT, version TEXT, path TEXT)",
+    );
+    indexDb
+      .prepare("INSERT INTO workspace_packages VALUES (?, ?, ?, ?, ?)")
+      .run("pkg-a", pkgPath, "pkg-a", "1.0.0", "packages/a");
+
+    const context: TaskContext = {
+      db: indexDb,
+      projectRoot: tmpDir,
+      viewType: "component",
+    };
+    const data = getTaskData(context);
+    const contracts = data.store_contracts ?? [];
+    const links = data.store_links ?? [];
+    expect(contracts).toHaveLength(1);
+    expect(links).toHaveLength(1);
+    expect(contracts[0]?.id).toBe(`workspace:pkg-a:${cid}`);
+    // The join key must carry the same prefix or consumers see zero links.
+    expect(links[0]?.contract_id).toBe(contracts[0]?.id);
   });
 
   function makeSingleDb(withLabel: boolean): Database.Database {

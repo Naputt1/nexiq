@@ -9,6 +9,7 @@ import type {
 } from "./component.js";
 import type { RouteRow, RouteLinkRow } from "./types/routes.js";
 import type { EndpointRow } from "./types/endpoints.js";
+import type { StoreRow, StoreLinkRow } from "./types/stores.js";
 import { SqliteDB } from "./db/sqlite.js";
 
 export { SqliteDB };
@@ -270,6 +271,8 @@ export type DatabaseData = {
   routes?: RouteRow[] | undefined;
   route_links?: RouteLinkRow[] | undefined;
   endpoint_contracts?: EndpointRow[] | undefined;
+  store_contracts?: StoreRow[] | undefined;
+  store_links?: StoreLinkRow[] | undefined;
   analysis_runs?: AnalysisRunRow[] | undefined;
   file_run_status?: FileRunStatusRow[] | undefined;
   file_analysis_errors?: FileAnalysisErrorRow[] | undefined;

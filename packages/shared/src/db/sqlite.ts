@@ -68,6 +68,8 @@ import type {
   RouteRow,
   RouteLinkRow,
   EndpointRow,
+  StoreRow,
+  StoreLinkRow,
 } from "../index.js";
 
 export class SqliteDB {
@@ -257,6 +259,17 @@ export class SqliteDB {
           this.db.prepare("SELECT * FROM endpoint_contracts").all() as EndpointRow[]
         ).map((row) => this.demapRowIds(row, ["symbol_id"]))
       : undefined;
+    // Store contracts/links likewise exist only after a store scanner ran.
+    const store_contracts = this.tableExists("store_contracts")
+      ? (
+          this.db.prepare("SELECT * FROM store_contracts").all() as StoreRow[]
+        ).map((row) => this.demapRowIds(row, ["symbol_id"]))
+      : undefined;
+    const store_links = this.tableExists("store_links")
+      ? (
+          this.db.prepare("SELECT * FROM store_links").all() as StoreLinkRow[]
+        ).map((row) => this.demapRowIds(row, ["from_entity_id"]))
+      : undefined;
 
     return {
       packages,
@@ -271,6 +284,8 @@ export class SqliteDB {
       routes,
       route_links,
       endpoint_contracts,
+      store_contracts,
+      store_links,
       analysis_runs,
       file_run_status,
       file_analysis_errors,
