@@ -966,7 +966,7 @@ describe("ProjectManager.getChangeImpact", () => {
   function centralDbPath(root: string): string {
     const pathHash = crypto
       .createHash("sha256")
-      .update(root)
+      .update(fs.realpathSync(root))
       .digest("hex")
       .slice(0, 8);
     const safeBaseName = path

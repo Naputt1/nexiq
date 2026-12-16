@@ -178,6 +178,62 @@ export function readAnalysisTimeoutMs(): number {
 }
 
 /**
+ * Bound the per-project cache DB files in `.nexiq/cache/`: each file is a
+ * full copy of the project's DB, keyed by a hash of the analysis path, so
+ * path-spelling churn (symlinked worktree corpora, moved projects,
+ * abandoned subProject selections) otherwise leaves whole DBs behind
+ * forever (#307). Keeps the newest entries per basename group (default 2,
+ * tunable via NEXIQ_CACHE_KEEP) plus `preservePath` — the DB just opened,
+ * whose mtime may be older than its siblings on a warm-cache hit. Files
+ * that do not match the `<name>-<8hex>.sqlite` pattern (e.g.
+ * `central.sqlite`) and subdirectories (e.g. `commits/`) are untouched.
+ * Best-effort housekeeping only: never throws.
+ */
+export function pruneCacheDbs(
+  cacheDir: string,
+  preservePath?: string,
+): void {
+  try {
+    const requested = Number(process.env.NEXIQ_CACHE_KEEP);
+    const keep =
+      Number.isInteger(requested) && requested > 0 ? requested : 2;
+    const pattern = /^(.+)-[0-9a-f]{8}\.sqlite$/;
+    const groups = new Map<string, { name: string; mtime: number }[]>();
+    for (const name of fs.readdirSync(cacheDir)) {
+      const match = pattern.exec(name);
+      if (!match) continue;
+      const group = match[1]!;
+      const entry = {
+        name,
+        mtime: fs.statSync(path.join(cacheDir, name)).mtimeMs,
+      };
+      const entries = groups.get(group);
+      if (entries) entries.push(entry);
+      else groups.set(group, [entry]);
+    }
+    const preserveName = preservePath
+      ? path.basename(preservePath)
+      : undefined;
+    for (const entries of groups.values()) {
+      entries.sort((a, b) => b.mtime - a.mtime);
+      let kept = 0;
+      for (const entry of entries) {
+        if (entry.name === preserveName || kept < keep) {
+          kept += 1;
+          continue;
+        }
+        const base = path.join(cacheDir, entry.name);
+        for (const candidate of [base, `${base}-wal`, `${base}-shm`]) {
+          fs.rmSync(candidate, { force: true });
+        }
+      }
+    }
+  } catch {
+    // Housekeeping only: never fail an open for pruning.
+  }
+}
+
+/**
  * Import an extension module from a directory that contains the extension's
  * package.json. Returns null when the directory does not exist or the module
  * cannot be imported.
@@ -1466,6 +1522,10 @@ export class ProjectManager {
     } catch {
       // Not a workspace DB, use as-is
     }
+
+    // Housekeeping: bound cache DB files minted by past path spellings.
+    // The just-opened DB is preserved regardless of mtime (#307).
+    pruneCacheDbs(cacheDir, sqlitePath);
 
     // A cold run can store only the index tier (config `analysisTier`); the
     // package list lets a later query read the stored tier and deepen files.
@@ -6465,17 +6525,29 @@ export class ProjectManager {
     const cacheRoot = isMultiProject ? projectPath : analysisPath;
     const cacheDir = path.join(cacheRoot, ".nexiq", "cache");
 
-    // Create a stable hash of the selection
+    // Create a stable hash of the selection. Canonicalize first so the same
+    // corpus opened through different path spellings (symlinked worktree
+    // corpora, /var vs /private/var) shares one cache file instead of
+    // minting a full-size DB per spelling (#307).
+    let canonicalPath = analysisPath;
+    try {
+      const resolved = fs.realpathSync(analysisPath);
+      if (typeof resolved === "string" && resolved) {
+        canonicalPath = resolved;
+      }
+    } catch {
+      // Path does not exist (yet); fall back to the raw string.
+    }
     const pathHash = crypto
       .createHash("sha256")
-      .update(analysisPath)
+      .update(canonicalPath)
       .digest("hex")
       .slice(0, 8);
 
     // Ensure safe filename length
     let safeBaseName = "workspace";
     if (!isMultiProject) {
-      const base = path.basename(analysisPath);
+      const base = path.basename(canonicalPath);
       safeBaseName = base.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50);
     }
 
