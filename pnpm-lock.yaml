@@ -1864,6 +1864,9 @@ importers:
       '@nexiq/route-view-extension':
         specifier: workspace:*
         version: link:../route-view-extension
+      '@nexiq/store-extension':
+        specifier: workspace:*
+        version: link:../store-extension
       '@nexiq/tanstack-extension':
         specifier: workspace:*
         version: link:../tanstack-extension
