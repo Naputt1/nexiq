@@ -19,9 +19,20 @@ import type { MCPTool, MCPToolHandlerArgs } from "./index.js";
  * (`useState` / `useReducer`) is out of scope by design.
  */
 
-/** Canonical contract id for an external-store contract. */
-export function buildStoreContractId(framework: string, name: string): string {
-  return `store::${framework}::${name}`;
+/**
+ * Canonical contract id for an external-store contract. `filePath`
+ * (project-relative definition site) qualifies the id so same-named
+ * stores in different files — the normal case for `useStore` /
+ * `counter` slice names — stay distinct contracts.
+ */
+export function buildStoreContractId(
+  framework: string,
+  name: string,
+  filePath?: string,
+): string {
+  return filePath
+    ? `store::${framework}::${filePath}#${name}`
+    : `store::${framework}::${name}`;
 }
 
 /** Create the `store_contracts` / `store_links` tables if absent. Idempotent. */
@@ -69,6 +80,8 @@ function storeLinkOccurrenceId(link: StoreLink): string {
     link.direction,
     link.fromEntityId ?? "",
     link.data?.key ?? "",
+    link.data?.via ?? "",
+    typeof link.data?.subName === "string" ? link.data.subName : "",
   ];
   return `st:${parts.join(":")}`;
 }
@@ -163,7 +176,18 @@ export function refreshStoreTables(
       deleteLink.run(row.id);
     }
     db.prepare(`DELETE FROM store_contracts ${scopeWhere}`).run(...params);
-    for (const contract of contracts) {
+    // Only rows inside the refresh scope are inserted, and links must
+    // reference a contract being inserted — an orphan link (whose
+    // contract_id has no contract row) could never be reached by a
+    // later scoped delete, so it is dropped here instead.
+    const inScopeContracts = contracts.filter(
+      (contract) =>
+        (options.framework === undefined ||
+          contract.framework === options.framework) &&
+        (options.source === undefined || contract.source === options.source),
+    );
+    const contractIds = new Set(inScopeContracts.map((c) => c.id));
+    for (const contract of inScopeContracts) {
       const row = toStoreRow(contract);
       insertContract.run(
         row.id,
@@ -180,6 +204,9 @@ export function refreshStoreTables(
       );
     }
     for (const link of links) {
+      if (!contractIds.has(link.contractId)) {
+        continue;
+      }
       const row = toStoreLinkRow(link);
       insertLink.run(
         row.id,
@@ -316,9 +343,21 @@ export function createGetStoreFlowTool(description: string): MCPTool {
         }
         return true;
       });
-      const total = contractRows.length;
+      // A direction filter pages over contracts that actually have a
+      // matching link; otherwise limit slots are consumed by empty
+      // contracts and later contracts with writes are truncated away.
+      let totalRows = contractRows;
+      if (direction !== undefined) {
+        const withDirection = new Set(
+          (data.store_links ?? [])
+            .filter((row) => row.direction === direction)
+            .map((row) => row.contract_id),
+        );
+        totalRows = contractRows.filter((row) => withDirection.has(row.id));
+      }
+      const total = totalRows.length;
       const pageRows =
-        limit !== undefined ? contractRows.slice(0, limit) : contractRows;
+        limit !== undefined ? totalRows.slice(0, limit) : totalRows;
       const pageIds = new Set(pageRows.map((row) => row.id));
 
       const linksByContract = new Map<string, StoreLink[]>();

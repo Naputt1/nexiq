@@ -949,7 +949,10 @@ export function getTaskData(context: TaskContext): DatabaseData {
           aggregated.endpoint_contracts!.push(...endpointRows);
         }
 
-        // 11. Store contracts & links (canonical contract ids stay unprefixed)
+        // 11. Store contracts & links. Unlike endpoint rows there is
+        // no separate contract_id column — the contract row id IS the
+        // canonical id — so links' contract_id must be prefixed with
+        // the same prefix or the contract↔link join breaks.
         if (pkgTableExists("store_contracts")) {
           const storeRows = pkgDb
             .prepare(
@@ -969,7 +972,7 @@ export function getTaskData(context: TaskContext): DatabaseData {
             .prepare(
               `SELECT
                 '${pkgPrefix}' || id as id,
-                contract_id,
+                '${pkgPrefix}' || contract_id as contract_id,
                 CASE WHEN from_entity_id IS NOT NULL THEN '${pkgPrefix}' || from_entity_id ELSE NULL END as from_entity_id,
                 direction, file_path, line, "column", confidence, data_json
               FROM store_links`,
