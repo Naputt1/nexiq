@@ -511,22 +511,39 @@ function extractRtkDefs(
   return { defs, slices, stores };
 }
 
+/** Hand-written creator candidate; the scanner corroborates
+ * project-wide (type-string counts and dispatch sites span files
+ * in the canonical split-file legacy layout). */
+export interface LegacyCreatorCandidate {
+  localName: string;
+  type: string;
+  exported: boolean;
+  line: number;
+  column: number;
+}
+
 function extractLegacyDefs(
   ast: File,
   reduxCall: (callee: t.Node) => string | null,
-): { defs: RawStoreDef[]; stores: RtkStoreShape[] } {
+): {
+  defs: RawStoreDef[];
+  stores: RtkStoreShape[];
+  creatorCandidates: LegacyCreatorCandidate[];
+  literalCounts: ReadonlyMap<string, number>;
+  hasSignal: boolean;
+} {
   const defs: RawStoreDef[] = [];
   const stores: RtkStoreShape[] = [];
   // Hand-written creators (`const inc = () => ({ type: "INC" })`)
-  // only count as action contracts when the file also shows a
-  // redux signal (an exact `redux`/`@reduxjs/toolkit` import or a
-  // combineReducers/createAction call) AND the creator is
-  // corroborated (its type string referenced elsewhere in the
-  // file, or the creator dispatched in-file); otherwise every
-  // object-returning helper in a redux-importing file would mint
-  // a phantom contract.
+  // are collected as candidates here; the scanner mints contracts
+  // only when corroborated project-wide (a redux signal somewhere,
+  // and the type string referenced at least twice across files or
+  // the creator dispatched somewhere) — the canonical legacy layout
+  // splits creator/reducer/dispatch across files. Otherwise every
+  // object-returning helper would mint a phantom contract.
   let hasSignal = false;
-  const dispatchedNames = new Set<string>();
+  const exportedNames = new Set<string>();
+  const candidates: LegacyCreatorCandidate[] = [];
   const stringLiteralCounts = new Map<string, number>();
   walkAst(ast, [], (node) => {
     if (node.type === "ImportDeclaration") {
@@ -540,23 +557,30 @@ function extractLegacyDefs(
     if (node.type === "CallExpression" && reduxCall(node.callee) !== null) {
       hasSignal = true;
     }
-    if (node.type === "CallExpression") {
-      const calleeName =
-        node.callee.type === "Identifier"
-          ? node.callee.name
-          : node.callee.type === "MemberExpression"
-            ? memberKey(node.callee)
-            : null;
-      if (calleeName === "dispatch") {
-        const arg = node.arguments[0]
-          ? unwrapExpression(node.arguments[0])
-          : null;
-        if (arg && arg.type === "CallExpression") {
-          const inner = unwrapExpression(arg.callee);
-          if (inner && inner.type === "Identifier") {
-            dispatchedNames.add(inner.name);
+    if (node.type === "ExportNamedDeclaration") {
+      if (
+        node.declaration &&
+        node.declaration.type === "VariableDeclaration"
+      ) {
+        for (const declarator of node.declaration.declarations) {
+          if (declarator.id.type === "Identifier") {
+            exportedNames.add(declarator.id.name);
           }
         }
+      }
+      if (
+        node.declaration &&
+        node.declaration.type === "FunctionDeclaration" &&
+        node.declaration.id
+      ) {
+        exportedNames.add(node.declaration.id.name);
+      }
+      for (const specifier of node.specifiers) {
+        exportedNames.add(
+          specifier.exported.type === "Identifier"
+            ? specifier.exported.name
+            : specifier.exported.value,
+        );
       }
     }
     if (node.type === "StringLiteral") {
@@ -602,30 +626,20 @@ function extractLegacyDefs(
     }
     return null;
   };
-  const pushCreator = (localName: string, type: string, pos: { line: number; column: number }): void => {
-    const corroborated =
-      dispatchedNames.has(localName) ||
-      (stringLiteralCounts.get(type) ?? 0) >= 2;
-    if (!corroborated) {
-      return;
-    }
-    defs.push({
-      framework: "redux",
-      kind: "action",
+  const collectCandidate = (localName: string, type: string, pos: { line: number; column: number }): void => {
+    candidates.push({
       localName,
-      qualifiedName: type,
-      confidence: 0.85,
+      type,
+      exported: exportedNames.has(localName),
       line: pos.line,
       column: pos.column,
     });
   };
   walkAst(ast, [], (node) => {
     if (node.type === "FunctionDeclaration" && node.id) {
-      if (hasSignal) {
-        const type = creatorTypeOf(node);
-        if (type !== null) {
-          pushCreator(node.id.name, type, nodePosition(node.id));
-        }
+      const type = creatorTypeOf(node);
+      if (type !== null) {
+        collectCandidate(node.id.name, type, nodePosition(node.id));
       }
       return;
     }
@@ -640,11 +654,9 @@ function extractLegacyDefs(
       return;
     }
     if (init.type !== "CallExpression") {
-      if (hasSignal) {
-        const type = creatorTypeOf(init);
-        if (type !== null) {
-          pushCreator(node.id.name, type, nodePosition(node));
-        }
+      const type = creatorTypeOf(init);
+      if (type !== null) {
+        collectCandidate(node.id.name, type, nodePosition(node));
       }
       return;
     }
@@ -698,7 +710,7 @@ function extractLegacyDefs(
       stateKeys: keys,
     });
   });
-  return { defs, stores };
+  return { defs, stores, creatorCandidates: candidates, literalCounts: stringLiteralCounts, hasSignal };
 }
 
 /** Canonical factory name for a call: local alias binding, or a
@@ -749,6 +761,9 @@ function namespaceLocalsFor(ast: File, needle: string): Set<string> {
 export function extractRtkAndRedux(ast: File): {
   defs: RawStoreDef[];
   links: RawStoreLink[];
+  creatorCandidates: LegacyCreatorCandidate[];
+  literalCounts: ReadonlyMap<string, number>;
+  hasSignal: boolean;
 } {
   const bySource = importedLocalsBySource(ast);
   const rtkCanon = new Map<string, string>();
@@ -937,6 +952,13 @@ export function extractRtkAndRedux(ast: File): {
   registerAssignmentShadows(
     [dispatchScopes, actionsAliasScopes, destructuredActionsScopes],
     ast,
+    (rhs) => {
+      if (rhs.type !== "CallExpression") {
+        return false;
+      }
+      const c = unwrapExpression(rhs.callee);
+      return !!c && c.type === "Identifier" && useDispatchNames.has(c.name);
+    },
   );
   // `<slice>.actions.<reducer>(...)` dispatch and `<slice>.reducer`
   // references link writes against the action contract.
@@ -1088,8 +1110,11 @@ export function extractRtkAndRedux(ast: File): {
           });
           return;
         }
+        // Bare action-creator call: a legacy hand-written creator
+        // (redux framework, so it resolves to creator contracts;
+        // slice actions arrive via `.actions.`/alias shapes above).
         links.push({
-          framework: "rtk",
+          framework: "redux",
           viaName: arg.callee.name,
           direction: "write",
           enclosingName: from,
@@ -1177,5 +1202,11 @@ export function extractRtkAndRedux(ast: File): {
     }
   });
 
-  return { defs, links };
+  return {
+    defs,
+    links,
+    creatorCandidates: legacy.creatorCandidates,
+    literalCounts: legacy.literalCounts,
+    hasSignal: legacy.hasSignal,
+  };
 }

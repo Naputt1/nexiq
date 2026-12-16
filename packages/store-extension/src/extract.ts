@@ -440,34 +440,35 @@ export function registerShadowBindings(
 export function registerAssignmentShadows(
   tables: readonly ShadowTable[],
   ast: t.File,
+  isRecognizedBindingRhs?: (rhs: t.Node) => boolean,
 ): void {
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "AssignmentExpression" || node.operator !== "=") {
       return;
     }
-    if (!t.isIdentifier(node.left)) {
+    const names = patternNames(node.left);
+    if (names.length === 0) {
       return;
     }
     const rhs = unwrapExpression(node.right);
-    if (
-      rhs &&
-      (t.isCallExpression(rhs) ||
-        t.isOptionalCallExpression(rhs) ||
-        t.isNewExpression(rhs))
-    ) {
+    if (rhs && isRecognizedBindingRhs?.(rhs)) {
+      // Recognized store-binding RHS: the extractor's binding
+      // pre-pass registers the real binding for this assignment.
       return;
     }
-    for (let i = ancestors.length - 1; i >= 0; i--) {
-      const scopeNode = ancestors[i] as t.Node;
-      if (t.isFunction(scopeNode) || t.isBlockStatement(scopeNode) || i === 0) {
-        for (const table of tables) {
-          let scopeMap = table.get(scopeNode);
-          if (!scopeMap) {
-            scopeMap = new Map<string, unknown>();
-            table.set(scopeNode, scopeMap);
-          }
-          scopeMap.set(node.left.name, null);
+    for (const name of names) {
+      for (const table of tables) {
+        // Write to the binding's owning scope when known (an inner
+        // assignment to an outer binding mutates that binding);
+        // otherwise the innermost enclosing scope.
+        const owner = owningScopeNode(table, ancestors, name);
+        const target = owner ?? scopeNodeOf(ancestors);
+        let scopeMap = table.get(target);
+        if (!scopeMap) {
+          scopeMap = new Map<string, unknown>();
+          table.set(target, scopeMap);
         }
+        scopeMap.set(name, null);
       }
     }
   });
@@ -792,6 +793,86 @@ function extractZustandLinks(
   // that is only ever called (its write is emitted at the call site).
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
+      // Assignment-form bindings: `inc = useStore(s => s.inc)`,
+      // `({ inc } = useStore())`, `({ inc } = useStore.getState())`.
+      if (node.type === "AssignmentExpression" && node.operator === "=") {
+        const rhsA = unwrapExpression(node.right);
+        if (rhsA && t.isCallExpression(rhsA)) {
+          const calleeA = unwrapExpression(rhsA.callee);
+          if (rhsA.arguments.length === 0 && t.isObjectPattern(node.left)) {
+            let storeLocalA: string | null = null;
+            if (t.isIdentifier(calleeA) && stores.has(calleeA.name)) {
+              storeLocalA = calleeA.name;
+            } else if (
+              t.isMemberExpression(calleeA) &&
+              t.isIdentifier(calleeA.object) &&
+              stores.has(calleeA.object.name) &&
+              memberKey(calleeA) === "getState"
+            ) {
+              storeLocalA = calleeA.object.name;
+            }
+            if (storeLocalA !== null) {
+              const shapeA = stores.get(storeLocalA)!;
+              for (const property of node.left.properties) {
+                if (!t.isObjectProperty(property)) {
+                  continue;
+                }
+                const keyA = propertyName(property.key);
+                if (keyA === null || !t.isIdentifier(property.value)) {
+                  continue;
+                }
+                if (shapeA.actionKeys.includes(keyA) || !shapeA.actionsKnown) {
+                  scopedMapFor(actionScopes, ancestors).set(
+                    property.value.name,
+                    { storeLocal: storeLocalA, key: keyA },
+                  );
+                  scopedMapFor(calledScopes, ancestors).set(
+                    property.value.name,
+                    false,
+                  );
+                }
+              }
+            }
+          } else if (
+            rhsA.arguments.length > 0 &&
+            t.isIdentifier(calleeA) &&
+            stores.has(calleeA.name) &&
+            t.isIdentifier(node.left)
+          ) {
+            const shapeA = stores.get(calleeA.name)!;
+            const fnA = unwrapExpression(rhsA.arguments[0] as t.Node);
+            if (
+              fnA &&
+              t.isFunction(fnA) &&
+              t.isIdentifier(fnA.params[0]) &&
+              fnA.body.type !== "BlockStatement"
+            ) {
+              const bodyA = unwrapExpression(fnA.body);
+              if (
+                bodyA &&
+                t.isMemberExpression(bodyA) &&
+                t.isIdentifier(bodyA.object) &&
+                bodyA.object.name === fnA.params[0].name
+              ) {
+                const keyA = memberKey(bodyA);
+                if (
+                  keyA !== null &&
+                  (!shapeA.actionsKnown || shapeA.actionKeys.includes(keyA))
+                ) {
+                  scopedMapFor(actionScopes, ancestors).set(node.left.name, {
+                    storeLocal: calleeA.name,
+                    key: keyA,
+                  });
+                  scopedMapFor(calledScopes, ancestors).set(
+                    node.left.name,
+                    false,
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
       return;
     }
     const calleePre = unwrapExpression(node.callee);
@@ -978,7 +1059,21 @@ function extractZustandLinks(
     }
   };
 
-  registerAssignmentShadows([actionScopes, calledScopes], ast);
+  registerAssignmentShadows([actionScopes, calledScopes], ast, (rhs) => {
+    if (!t.isCallExpression(rhs)) {
+      return false;
+    }
+    const calleeR = unwrapExpression(rhs.callee);
+    if (t.isIdentifier(calleeR)) {
+      return stores.has(calleeR.name);
+    }
+    return (
+      t.isMemberExpression(calleeR) &&
+      t.isIdentifier(calleeR.object) &&
+      stores.has(calleeR.object.name) &&
+      memberKey(calleeR) === "getState"
+    );
+  });
 
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
@@ -1398,9 +1493,17 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
       return;
     }
     const parent = ancestors[ancestors.length - 1];
-    if (!parent || parent.type !== "VariableDeclarator") {
+    if (
+      !parent ||
+      (parent.type !== "VariableDeclarator" &&
+        parent.type !== "AssignmentExpression")
+    ) {
       return;
     }
+    // Declaration-form (`const set = useSetAtom(a)`) and
+    // assignment-form (`set = useSetAtom(a)`) both bind setters.
+    const targetId =
+      parent.type === "VariableDeclarator" ? parent.id : parent.left;
     const argNode = node.arguments[0]
       ? unwrapExpression(node.arguments[0])
       : null;
@@ -1417,18 +1520,23 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
     if (argName === null) {
       return;
     }
-    if (hook === "useSetAtom" && t.isIdentifier(parent.id)) {
-      scopedMapFor(setterScopes, ancestors).set(parent.id.name, argName);
+    if (hook === "useSetAtom" && t.isIdentifier(targetId)) {
+      scopedMapFor(setterScopes, ancestors).set(targetId.name, argName);
     }
-    if (hook === "useAtom" && t.isArrayPattern(parent.id)) {
-      const second = parent.id.elements[1];
+    if (hook === "useAtom" && t.isArrayPattern(targetId)) {
+      const second = targetId.elements[1];
       if (second && t.isIdentifier(second)) {
         scopedMapFor(setterScopes, ancestors).set(second.name, argName);
       }
     }
   });
 
-  registerAssignmentShadows([setterScopes], ast);
+  registerAssignmentShadows([setterScopes], ast, (rhs) =>
+    t.isCallExpression(rhs) &&
+    ["useSetAtom", "useAtom", "useAtomValue"].includes(
+      hookOf(unwrapExpression(rhs.callee)) ?? "",
+    ),
+  );
 
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {

@@ -23,7 +23,7 @@ import {
 import type * as t from "@babel/types";
 import { extractZustandAndJotai } from "./extract.js";
 import type { RawStoreDef, RawStoreLink } from "./extract.js";
-import { extractRtkAndRedux } from "./rtk.js";
+import { extractRtkAndRedux, type LegacyCreatorCandidate } from "./rtk.js";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -86,6 +86,9 @@ interface FileScan {
   defs: RawStoreDef[];
   links: RawStoreLink[];
   bindings: Map<string, ImportBinding>;
+  creatorCandidates?: LegacyCreatorCandidate[];
+  literalCounts?: ReadonlyMap<string, number>;
+  hasSignal?: boolean;
 }
 
 export class StoreScanner implements RouteScanner {
@@ -159,7 +162,11 @@ export class StoreScanner implements RouteScanner {
         const rtkRedux = extractRtkAndRedux(ast);
         const defs = [...zustandJotai.defs, ...rtkRedux.defs];
         const links = [...zustandJotai.links, ...rtkRedux.links];
-        if (defs.length === 0 && links.length === 0) {
+        if (
+          defs.length === 0 &&
+          links.length === 0 &&
+          (rtkRedux.creatorCandidates?.length ?? 0) === 0
+        ) {
           continue;
         }
         const fileRow = findFileRow(db, tables, [projectPathFor(file)]);
@@ -170,9 +177,61 @@ export class StoreScanner implements RouteScanner {
           defs,
           links,
           bindings: importBindings(ast, file),
+          creatorCandidates: rtkRedux.creatorCandidates,
+          literalCounts: rtkRedux.literalCounts,
+          hasSignal: rtkRedux.hasSignal,
         };
         scans.push(scan);
         byAbsolute.set(file, scan);
+      }
+    }
+
+    // Hand-written legacy creators: corroboration is project-wide.
+    // A candidate mints when some file shows a redux signal and
+    // either its type string is referenced at least twice across
+    // files (creator + reducer comparison) or the creator is
+    // dispatched somewhere; it must also be exported or dispatched.
+    const globalLiteralCounts = new Map<string, number>();
+    let globalSignal = false;
+    const dispatchedGlobal = new Set<string>();
+    for (const scan of scans) {
+      if (scan.hasSignal) {
+        globalSignal = true;
+      }
+      if (scan.literalCounts) {
+        for (const [lit, n] of scan.literalCounts) {
+          globalLiteralCounts.set(lit, (globalLiteralCounts.get(lit) ?? 0) + n);
+        }
+      }
+      for (const link of scan.links) {
+        if (link.direction === "write") {
+          dispatchedGlobal.add(link.viaName);
+          if (link.targetQualifiedName) {
+            dispatchedGlobal.add(link.targetQualifiedName);
+          }
+        }
+      }
+    }
+    if (globalSignal) {
+      for (const scan of scans) {
+        for (const cand of scan.creatorCandidates ?? []) {
+          const dispatched = dispatchedGlobal.has(cand.localName);
+          if (!cand.exported && !dispatched) {
+            continue;
+          }
+          if (!dispatched && (globalLiteralCounts.get(cand.type) ?? 0) < 2) {
+            continue;
+          }
+          scan.defs.push({
+            framework: "redux",
+            kind: "action",
+            localName: cand.localName,
+            qualifiedName: cand.type,
+            confidence: 0.85,
+            line: cand.line,
+            column: cand.column,
+          });
+        }
       }
     }
 

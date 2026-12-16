@@ -1062,4 +1062,145 @@ describe("StoreScanner review regressions", () => {
     const { links } = scanProject(root);
     expect(links.filter((l) => l.direction === "write")).toHaveLength(0);
   });
+
+  it("stops attribution on factory-call reassignment (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        function makeLocal() { return () => {}; }
+        export function Comp() {
+          let inc = useThemeStore((s) => s.inc);
+          function h() { inc = makeLocal(); }
+          h();
+          inc();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(0);
+  });
+
+  it("stops attribution on destructuring reassignment (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Comp() {
+          let inc = useThemeStore((s) => s.inc);
+          function h() { [inc] = [() => {}]; }
+          h();
+          inc();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(0);
+  });
+
+  it("attributes selector-reassignment writes to the new store (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/storeA.ts": `
+        import { create } from "zustand";
+        export const useAStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/storeB.ts": `
+        import { create } from "zustand";
+        export const useBStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useAStore } from "./storeA";
+        import { useBStore } from "./storeB";
+        export function Comp() {
+          let inc = useAStore((s) => s.inc);
+          function h() { inc = useBStore((s) => s.inc); inc(); }
+          h();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    const writes = links.filter((l) => l.direction === "write");
+    expect(
+      writes.filter(
+        (l) => l.contract_id === "store::zustand::/src/storeA.ts#useAStore",
+      ),
+    ).toHaveLength(0);
+    expect(
+      writes.filter(
+        (l) => l.contract_id === "store::zustand::/src/storeB.ts#useBStore",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("mints split-file legacy creators project-wide (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { redux: "^4", "react-redux": "^8" },
+      }),
+      "src/actions.js": `
+        export const increment = () => ({ type: "INC" });
+      `,
+      "src/reducers.js": `
+        import { combineReducers } from "redux";
+        export function counter(state = 0, action) {
+          switch (action.type) {
+            case "INC": return state + 1;
+            default: return state;
+          }
+        }
+        export const rootReducer = combineReducers({ counter });
+      `,
+      "src/ui.tsx": `
+        import { connect } from "react-redux";
+        import { increment } from "./actions";
+        function mapState(state) { return { count: state.counter }; }
+        export function Widget() { return null; }
+        export const Connected = connect(mapState, { increment })(Widget);
+      `,
+    });
+    const { contracts, links } = scanProject(root);
+    const creator = contracts.find(
+      (c) => c.id === "store::redux::/src/actions.js#INC",
+    );
+    expect(creator).toBeDefined();
+    expect(
+      links.some(
+        (l) =>
+          l.direction === "write" &&
+          l.contract_id === "store::redux::/src/actions.js#INC",
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves same-file legacy dispatch to the creator contract (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { "@reduxjs/toolkit": "^2" },
+      }),
+      "src/store.ts": `
+        import { configureStore } from "@reduxjs/toolkit";
+        export const increment = () => ({ type: "INC" });
+        export function counter(state = 0, action) { return action.type === "INC" ? state + 1 : state; }
+        export const store = configureStore({ reducer: counter });
+        store.dispatch(increment());
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(
+      links.some(
+        (l) =>
+          l.direction === "write" &&
+          l.contract_id === "store::redux::/src/store.ts#INC",
+      ),
+    ).toBe(true);
+  });
 });
