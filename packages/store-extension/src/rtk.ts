@@ -41,6 +41,7 @@ import {
   importedLocalsBySource,
   lookupScoped,
   memberKey,
+  registerAssignmentShadows,
   registerShadowBindings,
   scopedMapFor,
 } from "./extract.js";
@@ -520,11 +521,12 @@ function extractLegacyDefs(
   // only count as action contracts when the file also shows a
   // redux signal (an exact `redux`/`@reduxjs/toolkit` import or a
   // combineReducers/createAction call) AND the creator is
-  // corroborated (exported, or its type string referenced
-  // elsewhere); otherwise every object-returning helper in a
-  // redux-importing file would mint a phantom contract.
+  // corroborated (its type string referenced elsewhere in the
+  // file, or the creator dispatched in-file); otherwise every
+  // object-returning helper in a redux-importing file would mint
+  // a phantom contract.
   let hasSignal = false;
-  const exportedNames = new Set<string>();
+  const dispatchedNames = new Set<string>();
   const stringLiteralCounts = new Map<string, number>();
   walkAst(ast, [], (node) => {
     if (node.type === "ImportDeclaration") {
@@ -538,30 +540,23 @@ function extractLegacyDefs(
     if (node.type === "CallExpression" && reduxCall(node.callee) !== null) {
       hasSignal = true;
     }
-    if (node.type === "ExportNamedDeclaration") {
-      if (
-        node.declaration &&
-        node.declaration.type === "VariableDeclaration"
-      ) {
-        for (const declarator of node.declaration.declarations) {
-          if (declarator.id.type === "Identifier") {
-            exportedNames.add(declarator.id.name);
+    if (node.type === "CallExpression") {
+      const calleeName =
+        node.callee.type === "Identifier"
+          ? node.callee.name
+          : node.callee.type === "MemberExpression"
+            ? memberKey(node.callee)
+            : null;
+      if (calleeName === "dispatch") {
+        const arg = node.arguments[0]
+          ? unwrapExpression(node.arguments[0])
+          : null;
+        if (arg && arg.type === "CallExpression") {
+          const inner = unwrapExpression(arg.callee);
+          if (inner && inner.type === "Identifier") {
+            dispatchedNames.add(inner.name);
           }
         }
-      }
-      if (
-        node.declaration &&
-        node.declaration.type === "FunctionDeclaration" &&
-        node.declaration.id
-      ) {
-        exportedNames.add(node.declaration.id.name);
-      }
-      for (const specifier of node.specifiers) {
-        exportedNames.add(
-          specifier.exported.type === "Identifier"
-            ? specifier.exported.name
-            : specifier.exported.value,
-        );
       }
     }
     if (node.type === "StringLiteral") {
@@ -609,7 +604,7 @@ function extractLegacyDefs(
   };
   const pushCreator = (localName: string, type: string, pos: { line: number; column: number }): void => {
     const corroborated =
-      exportedNames.has(localName) ||
+      dispatchedNames.has(localName) ||
       (stringLiteralCounts.get(type) ?? 0) >= 2;
     if (!corroborated) {
       return;
@@ -939,6 +934,10 @@ export function extractRtkAndRedux(ast: File): {
       }
     }
   });
+  registerAssignmentShadows(
+    [dispatchScopes, actionsAliasScopes, destructuredActionsScopes],
+    ast,
+  );
   // `<slice>.actions.<reducer>(...)` dispatch and `<slice>.reducer`
   // references link writes against the action contract.
   walkAst(ast, [], (node, ancestors) => {

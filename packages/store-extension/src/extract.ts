@@ -332,6 +332,24 @@ export function hasShadowEntry<V>(
   return false;
 }
 
+/** Innermost scope node whose map binds `name`, if any. */
+export function owningScopeNode<V>(
+  scopes: ReadonlyMap<t.Node, ReadonlyMap<string, V | null>>,
+  ancestors: readonly t.Node[],
+  name: string,
+): t.Node | undefined {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const node = ancestors[i] as t.Node;
+    if (t.isFunction(node) || t.isBlockStatement(node) || i === 0) {
+      const scopeMap = scopes.get(node);
+      if (scopeMap && scopeMap.has(name)) {
+        return node;
+      }
+    }
+  }
+  return undefined;
+}
+
 type ShadowTable = Map<t.Node, Map<string, unknown>>;
 
 /**
@@ -342,6 +360,17 @@ type ShadowTable = Map<t.Node, Map<string, unknown>>;
  * binding pre-pass, which overwrites sentinels with real bindings
  * (legal code binds a name once per scope).
  */
+/** Nearest enclosing function node (or file) — the `var` binding scope. */
+export function functionScopeOf(ancestors: readonly t.Node[]): t.Node {
+  for (let i = ancestors.length - 1; i >= 0; i--) {
+    const node = ancestors[i] as t.Node;
+    if (t.isFunction(node) || i === 0) {
+      return node;
+    }
+  }
+  return ancestors[0] as t.Node;
+}
+
 export function registerShadowBindings(
   tables: readonly ShadowTable[],
   ast: t.File,
@@ -371,9 +400,75 @@ export function registerShadowBindings(
       for (const name of patternNames(node.id)) {
         mark(scope, name);
       }
+      const parent = ancestors[ancestors.length - 1];
+      if (
+        parent &&
+        parent.type === "VariableDeclaration" &&
+        parent.kind === "var"
+      ) {
+        // `var` binds in the nearest function/file scope, not the
+        // block: shadow there too, so a post-block call resolves to
+        // the var rather than falling through to an outer binding.
+        const fnScope = functionScopeOf(ancestors);
+        for (const name of patternNames(node.id)) {
+          mark(fnScope, name);
+        }
+      }
     }
     if (t.isFunctionDeclaration(node) && node.id) {
       mark(scopeNodeOf(ancestors), node.id.name);
+    }
+    if (t.isCatchClause(node)) {
+      // The catch param binds in the catch block's scope.
+      if (node.param) {
+        for (const name of patternNames(node.param)) {
+          mark(node.body, name);
+        }
+      }
+    }
+  });
+}
+
+/**
+ * Sentinel updates for plain reassignments (`inc = () => {}`) of a
+ * name bound to a store action: processed AFTER the binding
+ * pre-pass so the assignment wins. The sentinel is recorded in
+ * every enclosing scope, since an inner function assigning an
+ * outer binding mutates that outer binding. Call-result RHS
+ * (`inc = useStore(...)`) is left to the binding pre-pass.
+ */
+export function registerAssignmentShadows(
+  tables: readonly ShadowTable[],
+  ast: t.File,
+): void {
+  walkAst(ast, [], (node, ancestors) => {
+    if (node.type !== "AssignmentExpression" || node.operator !== "=") {
+      return;
+    }
+    if (!t.isIdentifier(node.left)) {
+      return;
+    }
+    const rhs = unwrapExpression(node.right);
+    if (
+      rhs &&
+      (t.isCallExpression(rhs) ||
+        t.isOptionalCallExpression(rhs) ||
+        t.isNewExpression(rhs))
+    ) {
+      return;
+    }
+    for (let i = ancestors.length - 1; i >= 0; i--) {
+      const scopeNode = ancestors[i] as t.Node;
+      if (t.isFunction(scopeNode) || t.isBlockStatement(scopeNode) || i === 0) {
+        for (const table of tables) {
+          let scopeMap = table.get(scopeNode);
+          if (!scopeMap) {
+            scopeMap = new Map<string, unknown>();
+            table.set(scopeNode, scopeMap);
+          }
+          scopeMap.set(node.left.name, null);
+        }
+      }
     }
   });
 }
@@ -703,8 +798,13 @@ function extractZustandLinks(
     if (t.isIdentifier(calleePre)) {
       // A shadowed name invoked here must not mark the outer
       // binding as called (that would suppress its destructure read).
+      // Record the mark in the binding's owning scope when known,
+      // so the destructure site outside this call's scope sees it.
       if (!hasShadowEntry(calledScopes, ancestors, calleePre.name)) {
-        scopedMapFor(calledScopes, ancestors).set(calleePre.name, true);
+        const owner = owningScopeNode(calledScopes, ancestors, calleePre.name);
+        const ownerMap = owner ? calledScopes.get(owner) : undefined;
+        const map = ownerMap ?? scopedMapFor(calledScopes, ancestors);
+        map.set(calleePre.name, true);
       }
     }
     const parentPre = ancestors[ancestors.length - 1];
@@ -744,6 +844,12 @@ function extractZustandLinks(
               property.value.name,
               { storeLocal, key },
             );
+            // Clear the shadow sentinel so call-marking can record
+            // this binding as called (suppresses its destructure read).
+            scopedMapFor(calledScopes, ancestors).set(
+              property.value.name,
+              false,
+            );
           }
         }
       }
@@ -782,6 +888,10 @@ function extractZustandLinks(
               storeLocal: calleePre.name,
               key,
             });
+            scopedMapFor(calledScopes, ancestors).set(
+              parentPre.id.name,
+              false,
+            );
           }
         }
       }
@@ -867,6 +977,8 @@ function extractZustandLinks(
       });
     }
   };
+
+  registerAssignmentShadows([actionScopes, calledScopes], ast);
 
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {
@@ -1315,6 +1427,8 @@ export function extractJotai(ast: t.File): RawStoreExtraction {
       }
     }
   });
+
+  registerAssignmentShadows([setterScopes], ast);
 
   walkAst(ast, [], (node, ancestors) => {
     if (node.type !== "CallExpression" && node.type !== "OptionalCallExpression") {

@@ -915,7 +915,7 @@ describe("StoreScanner review regressions", () => {
       "package.json": JSON.stringify({ dependencies: { redux: "^4" } }),
       "src/reducers.ts": `
         import { combineReducers } from "redux";
-        const trackClick = () => ({ type: "CLICK" });
+        export const trackClick = () => ({ type: "CLICK" });
         function counter(state = 0, action) {
           switch (action.type) {
             default: return state;
@@ -979,5 +979,87 @@ describe("StoreScanner review regressions", () => {
           l.direction === "write" && l.contract_id.includes("increment"),
       ),
     ).toHaveLength(1);
+  });
+
+  it("does not attribute catch-parameter calls to an outer store binding (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Comp() {
+          const inc = useThemeStore((s) => s.inc);
+          try { mayThrow(); } catch (inc) { inc(); }
+          return inc;
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(0);
+  });
+
+  it("treats var bindings as function-scoped shadows (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Comp() {
+          const inc = useThemeStore((s) => s.inc);
+          function h(flag) { if (flag) { var inc = () => {}; } inc(); }
+          return inc;
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(0);
+  });
+
+  it("suppresses the read for a called destructured action (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Panel() {
+          const { inc } = useThemeStore();
+          return () => inc();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    const incLinks = links.filter((l) => l.key === "inc");
+    expect(incLinks.filter((l) => l.direction === "write")).toHaveLength(1);
+    expect(incLinks.filter((l) => l.direction === "read")).toHaveLength(0);
+  });
+
+  it("stops attribution after reassignment to a non-store value (#320)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { zustand: "^5" } }),
+      "src/themeStore.ts": `
+        import { create } from "zustand";
+        export const useThemeStore = create<{ inc: () => void }>()(() => ({ inc: () => {} }));
+      `,
+      "src/Panel.tsx": `
+        import { useThemeStore } from "./themeStore";
+        export function Comp() {
+          let inc = useThemeStore((s) => s.inc);
+          function h() { inc = () => {}; }
+          h();
+          inc();
+        }
+      `,
+    });
+    const { links } = scanProject(root);
+    expect(links.filter((l) => l.direction === "write")).toHaveLength(0);
   });
 });
