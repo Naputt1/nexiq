@@ -27,6 +27,8 @@ import type {
   RouteRow,
   RouteLinkRow,
   EndpointRow,
+  StoreRow,
+  StoreLinkRow,
   Completeness,
 } from "@nexiq/shared";
 
@@ -46,6 +48,8 @@ export type {
   RouteRow,
   RouteLinkRow,
   EndpointRow,
+  StoreRow,
+  StoreLinkRow,
 };
 export type {
   RouteFramework,
@@ -56,6 +60,16 @@ export type {
 } from "@nexiq/shared";
 
 export type { Completeness, CompletenessFields } from "@nexiq/shared";
+
+export type {
+  StoreContract,
+  StoreLink,
+  StoreData,
+  StoreLinkData,
+  StoreFramework,
+  StoreKind,
+  StoreLinkDirection,
+} from "@nexiq/shared";
 
 /**
  * Result returned by an MCP tool. Graph query tools may carry the completeness
@@ -561,6 +575,8 @@ export function getTaskData(context: TaskContext): DatabaseData {
       routes: [],
       route_links: [],
       endpoint_contracts: [],
+      store_contracts: [],
+      store_links: [],
     };
     context.taskDataCache = empty;
     return empty;
@@ -599,6 +615,8 @@ export function getTaskData(context: TaskContext): DatabaseData {
       routes: [],
       route_links: [],
       endpoint_contracts: [],
+      store_contracts: [],
+      store_links: [],
     };
 
     filteredPackages.forEach((pkg, index) => {
@@ -930,6 +948,35 @@ export function getTaskData(context: TaskContext): DatabaseData {
             .all() as EndpointRow[];
           aggregated.endpoint_contracts!.push(...endpointRows);
         }
+
+        // 11. Store contracts & links (canonical contract ids stay unprefixed)
+        if (pkgTableExists("store_contracts")) {
+          const storeRows = pkgDb
+            .prepare(
+              `SELECT
+                '${pkgPrefix}' || id as id,
+                kind, framework, source, name,
+                CASE WHEN symbol_id IS NOT NULL THEN '${pkgPrefix}' || symbol_id ELSE NULL END as symbol_id,
+                file_path, line, "column", confidence, data_json
+              FROM store_contracts`,
+            )
+            .all() as StoreRow[];
+          aggregated.store_contracts!.push(...storeRows);
+        }
+
+        if (pkgTableExists("store_links")) {
+          const linkRows = pkgDb
+            .prepare(
+              `SELECT
+                '${pkgPrefix}' || id as id,
+                contract_id,
+                CASE WHEN from_entity_id IS NOT NULL THEN '${pkgPrefix}' || from_entity_id ELSE NULL END as from_entity_id,
+                direction, file_path, line, "column", confidence, data_json
+              FROM store_links`,
+            )
+            .all() as StoreLinkRow[];
+          aggregated.store_links!.push(...linkRows);
+        }
       } finally {
         pkgDb.close();
       }
@@ -949,6 +996,8 @@ export function getTaskData(context: TaskContext): DatabaseData {
   const hasRoutes = tableExists("routes");
   const hasRouteLinks = tableExists("route_links");
   const hasEndpoints = tableExists("endpoint_contracts");
+  const hasStores = tableExists("store_contracts");
+  const hasStoreLinks = tableExists("store_links");
 
   // relations.label landed in schema v22; select it only when present.
   const relationsLabelExprSingle =
@@ -1048,6 +1097,18 @@ export function getTaskData(context: TaskContext): DatabaseData {
       ? demapRows(
           db.prepare("SELECT * FROM endpoint_contracts").all() as EndpointRow[],
           ["symbol_id"],
+        )
+      : [],
+    store_contracts: hasStores
+      ? demapRows(
+          db.prepare("SELECT * FROM store_contracts").all() as StoreRow[],
+          ["symbol_id"],
+        )
+      : [],
+    store_links: hasStoreLinks
+      ? demapRows(
+          db.prepare("SELECT * FROM store_links").all() as StoreLinkRow[],
+          ["from_entity_id"],
         )
       : [],
     diff: context.snapshotData?.diff || context.taskDataCache?.diff,
@@ -1278,4 +1339,5 @@ export function initRouteTables(db: Database) {
 export type * from "./db.js";
 export * from "./scannerUtils.js";
 export * from "./endpoints.js";
+export * from "./stores.js";
 export * from "./httpConsumers.js";
