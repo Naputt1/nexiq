@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
   ProjectManager,
+  pruneCacheDbs,
   readAnalysisTimeoutMs,
   type ComponentHierarchyNode,
   type ProjectInfo,
@@ -4459,6 +4460,59 @@ describe("ProjectManager", () => {
       expect(removed).toContain(path.join(commitsDir, "e.sqlite-shm"));
       expect(removed).not.toContain(path.join(commitsDir, "a.sqlite"));
       expect(removed).not.toContain(path.join(commitsDir, "c.sqlite"));
+    });
+
+    it("prunes cache DBs beyond the newest entries per basename, preserving the open DB (#307)", () => {
+      const cacheDir = "/repo/.nexiq/cache";
+      const mtimes: Record<string, number> = {
+        "large-aaaaaaaa.sqlite": 500,
+        "large-bbbbbbbb.sqlite": 400,
+        "large-cccccccc.sqlite": 300,
+        "large-dddddddd.sqlite": 200,
+        // Oldest, but it is the DB being preserved: must survive.
+        "large-eeeeeeee.sqlite": 100,
+        "mid-11111111.sqlite": 600,
+        "mid-22222222.sqlite": 50,
+        "central.sqlite": 1000,
+      };
+      vi.mocked(fs.readdirSync).mockImplementation((() => [
+        ...Object.keys(mtimes),
+        "notes.txt",
+      ]) as never);
+      vi.mocked(fs.statSync).mockImplementation(
+        ((p: string) => ({
+          mtimeMs: mtimes[path.basename(p)] ?? 0,
+        })) as never,
+      );
+      vi.mocked(fs.rmSync).mockClear();
+
+      pruneCacheDbs(cacheDir, path.join(cacheDir, "large-eeeeeeee.sqlite"));
+
+      const removed = vi
+        .mocked(fs.rmSync)
+        .mock.calls.map(([target]) => String(target));
+      // large group keeps newest 2 (aaaaaaaa, bbbbbbbb) + preserved eeeeeeee.
+      expect(removed).toContain(path.join(cacheDir, "large-cccccccc.sqlite"));
+      expect(removed).toContain(
+        path.join(cacheDir, "large-cccccccc.sqlite-wal"),
+      );
+      expect(removed).toContain(path.join(cacheDir, "large-dddddddd.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "large-aaaaaaaa.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "large-bbbbbbbb.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "large-eeeeeeee.sqlite"));
+      // Other basename group unaffected (both within keep=2).
+      expect(removed).not.toContain(path.join(cacheDir, "mid-11111111.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "mid-22222222.sqlite"));
+      // Non-matching names are never touched.
+      expect(removed).not.toContain(path.join(cacheDir, "central.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "notes.txt"));
+    });
+
+    it("pruneCacheDbs never throws on an unreadable cache dir (#307)", () => {
+      vi.mocked(fs.readdirSync).mockImplementation((() => {
+        throw new Error("boom");
+      }) as never);
+      expect(() => pruneCacheDbs("/repo/.nexiq/cache")).not.toThrow();
     });
 
     it("scopes a subproject commit analysis to its subdirectory", async () => {
