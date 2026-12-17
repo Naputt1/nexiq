@@ -12,18 +12,23 @@ import {
   hasManifestDependency,
   initStoreTables,
   listTables,
+  nodePosition,
   parseSource,
   refreshStoreTables,
   resolveComponentSymbol,
   resolveEnclosingEntity,
-  resolveRelativeImport,
+  resolveImportToFile,
   toProjectPath,
   walkAst,
 } from "@nexiq/extension-sdk";
 import type * as t from "@babel/types";
 import { extractZustandAndJotai } from "./extract.js";
 import type { RawStoreDef, RawStoreLink } from "./extract.js";
-import { extractRtkAndRedux, type LegacyCreatorCandidate } from "./rtk.js";
+import {
+  extractRtkAndRedux,
+  type LegacyCreatorCandidate,
+  type WrapperInfo,
+} from "./rtk.js";
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
@@ -54,13 +59,14 @@ interface ImportBinding {
 function importBindings(
   ast: t.File,
   fromFile: string,
+  roots: string[],
 ): Map<string, ImportBinding> {
   const bindings = new Map<string, ImportBinding>();
   walkAst(ast, [], (node) => {
-    if (node.type !== "ImportDeclaration" || !node.source.value.startsWith(".")) {
+    if (node.type !== "ImportDeclaration") {
       return;
     }
-    const resolved = resolveRelativeImport(fromFile, node.source.value);
+    const resolved = resolveImportToFile(fromFile, node.source.value, roots);
     if (resolved === null) {
       return;
     }
@@ -89,6 +95,17 @@ interface FileScan {
   creatorCandidates?: LegacyCreatorCandidate[];
   literalCounts?: ReadonlyMap<string, number>;
   hasSignal?: boolean;
+  wrappers?: ReadonlyMap<string, WrapperInfo>;
+  factoryCalls?: FactoryCall[];
+}
+
+/** `const store = someFactory(...)` call site (wrapper resolution
+ * happens in pass 2a; most collected calls resolve to nothing). */
+interface FactoryCall {
+  localName: string;
+  calleeLocal: string;
+  line: number;
+  column: number;
 }
 
 export class StoreScanner implements RouteScanner {
@@ -162,10 +179,48 @@ export class StoreScanner implements RouteScanner {
         const rtkRedux = extractRtkAndRedux(ast);
         const defs = [...zustandJotai.defs, ...rtkRedux.defs];
         const links = [...zustandJotai.links, ...rtkRedux.links];
+        // Wrapper-factory call sites: declarator calls whose callee
+        // may be a store-building wrapper function (local or imported).
+        // Calls inside a wrapper's own body are its implementation,
+        // not store definitions.
+        const factoryCalls: FactoryCall[] = [];
+        walkAst(ast, [], (node, ancestors) => {
+          if (
+            node.type !== "VariableDeclarator" ||
+            node.id.type !== "Identifier" ||
+            !node.init ||
+            node.init.type !== "CallExpression" ||
+            node.init.callee.type !== "Identifier"
+          ) {
+            return;
+          }
+          const insideWrapper = ancestors.some(
+            (a) =>
+              (a.type === "FunctionDeclaration" &&
+                a.id != null &&
+                a.id.type === "Identifier" &&
+                rtkRedux.wrappers.has(a.id.name)) ||
+              (a.type === "VariableDeclarator" &&
+                a.id.type === "Identifier" &&
+                rtkRedux.wrappers.has(a.id.name)),
+          );
+          if (insideWrapper) {
+            return;
+          }
+          const pos = nodePosition(node);
+          factoryCalls.push({
+            localName: node.id.name,
+            calleeLocal: node.init.callee.name,
+            line: pos.line,
+            column: pos.column,
+          });
+        });
         if (
           defs.length === 0 &&
           links.length === 0 &&
-          (rtkRedux.creatorCandidates?.length ?? 0) === 0
+          (rtkRedux.creatorCandidates?.length ?? 0) === 0 &&
+          factoryCalls.length === 0 &&
+          rtkRedux.wrappers.size === 0
         ) {
           continue;
         }
@@ -176,10 +231,12 @@ export class StoreScanner implements RouteScanner {
           fileId: fileRow?.id ?? null,
           defs,
           links,
-          bindings: importBindings(ast, file),
+          bindings: importBindings(ast, file, roots),
           creatorCandidates: rtkRedux.creatorCandidates,
           literalCounts: rtkRedux.literalCounts,
           hasSignal: rtkRedux.hasSignal,
+          wrappers: rtkRedux.wrappers,
+          factoryCalls,
         };
         scans.push(scan);
         byAbsolute.set(file, scan);
@@ -300,6 +357,9 @@ export class StoreScanner implements RouteScanner {
         if (def.actionKeys && def.actionKeys.length > 0) {
           data.actionKeys = def.actionKeys;
         }
+        if (def.reducersMap === true) {
+          data.reducersMap = true;
+        }
         // Definition-site local name: legacy action creators are
         // referenced by variable name at connect() sites, while
         // their contract name is the action type string.
@@ -322,6 +382,110 @@ export class StoreScanner implements RouteScanner {
         };
         contractByKey.set(id, contract);
         contracts.push(contract);
+      }
+    }
+
+    // Wrapper-factory stores: call sites of functions that build a
+    // store internally. Keys come from the wrapper's reducer map
+    // when resolvable; a consumed map leaves the mounted-key index
+    // so the factory store is the unique owner of its keys.
+    const consumedMapIds = new Set<string>();
+    const findReducersMap = (scan: FileScan): StoreContract | null =>
+      contracts.find(
+        (c) =>
+          c.filePath === scan.projectPath &&
+          c.data?.reducersMap === true,
+      ) ?? null;
+    for (const scan of scans) {
+      if (isTestFilePath(scan.projectPath)) {
+        continue;
+      }
+      for (const fc of scan.factoryCalls ?? []) {
+        let wrapper: WrapperInfo | null = null;
+        let wrapperScan: FileScan = scan;
+        const local = scan.wrappers?.get(fc.calleeLocal);
+        if (local) {
+          wrapper = local;
+        } else {
+          const binding = scan.bindings.get(fc.calleeLocal);
+          const importedName = binding?.importedName;
+          const target = binding ? byAbsolute.get(binding.file) : undefined;
+          if (target && importedName !== undefined) {
+            wrapper =
+              [...(target.wrappers?.values() ?? [])].find(
+                (w) => w.exportedName === importedName,
+              ) ?? null;
+            if (wrapper) {
+              wrapperScan = target;
+            }
+          }
+        }
+        if (!wrapper) {
+          continue;
+        }
+        let keys = wrapper.stateKeys;
+        if (wrapper.mapLocal) {
+          const sameFileStore = contracts.find(
+            (c) =>
+              c.filePath === wrapperScan.projectPath &&
+              c.kind === "store" &&
+              c.data?.reducersMap !== true &&
+              c.data?.localName === wrapper.mapLocal,
+          );
+          if (sameFileStore) {
+            // The wrapped contract already owns the mounted keys.
+            continue;
+          }
+          const mapBinding = wrapperScan.bindings.get(wrapper.mapLocal);
+          const mapScan = mapBinding
+            ? byAbsolute.get(mapBinding.file)
+            : undefined;
+          const map = mapScan ? findReducersMap(mapScan) : null;
+          if (map) {
+            const mk = map.data?.stateKeys;
+            if (Array.isArray(mk) && mk.length > 0) {
+              keys = mk as string[];
+            }
+            consumedMapIds.add(map.id);
+          }
+        }
+        const id = buildStoreContractId("redux", fc.localName, scan.projectPath);
+        if (contractByKey.has(id)) {
+          continue;
+        }
+        const data: StoreData = { localName: fc.localName };
+        if (keys.length > 0) {
+          data.stateKeys = keys;
+        }
+        const contract: StoreContract = {
+          id,
+          kind: "store",
+          framework: "redux",
+          source: "code",
+          confidence: 0.85,
+          name: fc.localName,
+          symbolId: resolveComponentSymbol(
+            db,
+            tables,
+            scan.fileId,
+            fc.localName,
+          ),
+          filePath: scan.projectPath,
+          line: fc.line,
+          column: fc.column,
+          data,
+        };
+        contractByKey.set(id, contract);
+        contracts.push(contract);
+      }
+    }
+    // Consumed reducer maps are represented by their factory store;
+    // drop the map contracts so they don't double-count as defs.
+    for (let i = contracts.length - 1; i >= 0; i--) {
+      const c = contracts[i] as StoreContract;
+      if (consumedMapIds.has(c.id)) {
+        contractByKey.delete(c.id);
+        contracts.splice(i, 1);
       }
     }
 
@@ -358,6 +522,9 @@ export class StoreScanner implements RouteScanner {
     const storeByMountedKey = new Map<string, StoreContract[]>();
     for (const contract of contracts) {
       if (contract.kind !== "store") {
+        continue;
+      }
+      if (consumedMapIds.has(contract.id)) {
         continue;
       }
       const data = contract.data;

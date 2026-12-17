@@ -40,11 +40,7 @@ const RESOLVABLE_EXTENSIONS = [
  * while the source on disk is `.ts`/`.tsx`, so a suffixed specifier is
  * also retried with the suffix stripped. Returns null when nothing exists.
  */
-export function resolveRelativeImport(
-  fromFile: string,
-  source: string,
-): string | null {
-  const base = path.resolve(path.dirname(fromFile), source);
+function resolveFromBase(base: string): string | null {
   const stripped = base.replace(/\.(js|mjs|cjs)$/, "");
   const bases = stripped === base ? [base] : [base, stripped];
   const seen = new Set<string>();
@@ -67,6 +63,57 @@ export function resolveRelativeImport(
         }
       } catch {
         // keep trying
+      }
+    }
+  }
+  return null;
+}
+
+export function resolveRelativeImport(
+  fromFile: string,
+  source: string,
+): string | null {
+  return resolveFromBase(path.resolve(path.dirname(fromFile), source));
+}
+
+/**
+ * Resolve an import specifier to a file: relative specifiers via
+ * `resolveRelativeImport`, the ubiquitous `@/` alias (Vite/tsconfig
+ * convention) via `<root>/src/<rest>` then `<root>/<rest>`, and bare
+ * specifiers via the webpack `resolve.modules` convention (`src/` then
+ * root) — mattermost-style apps import `reducers` / `store` bare.
+ * Returns null when nothing exists (e.g. real package specifiers).
+ */
+export function resolveImportToFile(
+  fromFile: string,
+  source: string,
+  roots: string[],
+): string | null {
+  if (source.startsWith(".")) {
+    return resolveRelativeImport(fromFile, source);
+  }
+  if (source.startsWith("@/")) {
+    const rest = source.slice(2);
+    for (const root of roots) {
+      const hit =
+        resolveFromBase(path.join(root, "src", rest)) ??
+        resolveFromBase(path.join(root, rest));
+      if (hit !== null) {
+        return hit;
+      }
+    }
+    return null;
+  }
+  if (!source.startsWith("@")) {
+    // Bare specifier (including `pkg/sub`): resolved against src/ then
+    // root; file existence gates, so real packages in node_modules
+    // (not under src/) simply miss.
+    for (const root of roots) {
+      const hit =
+        resolveFromBase(path.join(root, "src", source)) ??
+        resolveFromBase(path.join(root, source));
+      if (hit !== null) {
+        return hit;
       }
     }
   }

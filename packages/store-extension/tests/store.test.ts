@@ -1412,4 +1412,81 @@ describe("StoreScanner review regressions", () => {
       ),
     ).toBe(true);
   });
+
+  it("mints wrapper-factory stores with keys from the consumed reducer map (#322)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { redux: "^5", "react-redux": "^9" },
+      }),
+      "src/reducers/index.ts": [
+        'import views from "./views";',
+        'import storage from "./storage";',
+        "export default { views, storage };",
+        "",
+      ].join("\n"),
+      "src/reducers/views.ts":
+        "export default function views(s = {}) { return s; }\n",
+      "src/reducers/storage.ts":
+        "export default function storage(s = {}) { return s; }\n",
+      "src/store/index.ts": [
+        'import { createStore } from "redux";',
+        'import appReducers from "../reducers";',
+        "export default function configureStore() {",
+        "  const store = createStore(appReducers);",
+        "  return store;",
+        "}",
+        "",
+      ].join("\n"),
+      "src/main.ts": [
+        'import configureStore from "./store";',
+        "const store = configureStore();",
+        "export default store;",
+        "",
+      ].join("\n"),
+      "src/Panel.tsx": [
+        'import { connect } from "react-redux";',
+        "const mapState = (s: any) => ({ n: s.views.count });",
+        "export const Panel = connect(mapState)(() => null);",
+        "",
+      ].join("\n"),
+    });
+    const { contracts, links } = scanProject(root);
+    const factory = contracts.find(
+      (c) => c.id === "store::redux::/src/main.ts#store",
+    );
+    expect(factory).toBeDefined();
+    const data = JSON.parse(factory?.data_json ?? "{}") as Record<
+      string,
+      unknown
+    >;
+    expect(data.stateKeys).toEqual(["views", "storage"]);
+    // The factory store is the unique mounted-key owner: the
+    // connect read resolves onto it, not the consumed map.
+    expect(
+      links.some(
+        (l) =>
+          l.direction === "read" &&
+          l.contract_id === "store::redux::/src/main.ts#store",
+      ),
+    ).toBe(true);
+  });
+
+  it("does not mint a factory store when the wrapper wraps a same-file combineReducers (#322)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { redux: "^5" },
+      }),
+      "src/store.ts": [
+        'import { combineReducers, createStore } from "redux";',
+        "function counter(s = 0) { return s; }",
+        "const root = combineReducers({ counter });",
+        "function makeStore() { return createStore(root); }",
+        "export const store = makeStore();",
+        "",
+      ].join("\n"),
+    });
+    const { contracts } = scanProject(root);
+    const stores = contracts.filter((c) => c.kind === "store");
+    expect(stores.map((c) => c.name)).toEqual(["root"]);
+  });
 });

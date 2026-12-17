@@ -1,0 +1,200 @@
+{
+  "timestamp": "2026-12-16T20:38:07.721Z",
+  "testModel": "muse-ember-1.1",
+  "toolProfile": "full",
+  "trials": 3,
+  "records": [
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "nexiq",
+      "trial": 1,
+      "verified": true,
+      "localTokens": 122893,
+      "apiPromptTokens": 2415765,
+      "apiCompletionTokens": 21563,
+      "apiTotalTokens": 2437328,
+      "toolCalls": 36,
+      "turns": 30,
+      "schemaTokensPerTurn": 4504,
+      "toolResultTokens": 117159,
+      "finishReason": "done",
+      "wallMs": 221437,
+      "finalText": "Fixed windows endlessly trading zone placement (upstream #8411/#8410, not in this checkout).\n\n**Cause — `components/layout/zoneSync.ts`:** On a cross-window `storage` event, each window adopted the placement from the event's `newValue`, then wrote it back via `moveContextSurfaceToZone`/`setContextRailDock`/`setState` → persisted save → `storage` event in the other window. Two windows that had saved conflicting moves (e.g. chat→left, terminal→bottom) each re-saved the other's stale copy, ping-ponging forever, so the last writer on reload was effectively random — placements appeared swapped after restart.\n\n**Fix:**\n- `zoneSync.ts`: follow the newest *stored* save (`getSafeStorage().getItem('ui-store')`) rather than the possibly-stale event copy; no-op if placement is unchanged (so unrelated `ui-store` writes don't churn); adopt inside `adoptWithoutSaving(...)`, only changing the rail dock when it actually differs, and only `setState` wholesale if moves didn't already result in the incoming placement.\n- `stores/ui/persistence.ts`: new `adoptWithoutSaving()` depth counter + `skippingAdoptions()` wrapper around the deferred storage — adoption writes are dropped (unless that window already had a pending save, which then goes out carrying the adopted state, not its stale one). Detached panel windows keep their own storage, unaffected.\n- `stores/utils/safeStorage.ts`: expose `hasPendingWrite()` / `DeferredPersistStorage` type needed by the wrapper.\n- `stores/ui/workspaceActions.ts`: `moveContextSurfaceToZone`/`setContextRailDock` return early (no `set` at all) when already in the target zone/dock, so adoption can't trigger a save by itself.\n- Tests/docs updated: `zoneSync.test.ts` now writes through shared storage before dispatching, asserts no re-trigger/no-write on unchanged placement, and adds a two-store-window test proving conflicting saves settle on the latest without writing back; both `DOCUMENTATION.md` notes updated.\n\nVerified: `zoneSync` + `zones` tests (14 pass),",
+      "changedFiles": [
+        "packages/ui/src/components/layout/DOCUMENTATION.md",
+        "packages/ui/src/components/layout/zoneSync.test.ts",
+        "packages/ui/src/components/layout/zoneSync.ts",
+        "packages/ui/src/stores/ui/DOCUMENTATION.md",
+        "packages/ui/src/stores/ui/persistence.ts",
+        "packages/ui/src/stores/ui/workspaceActions.ts",
+        "packages/ui/src/stores/utils/safeStorage.ts"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "bun test v1.4.4-canary.1 (6bb5dc195)\n\n 6 pass\n 0 fail\n 23 expect() calls\nRan 6 tests across 1 file. [104.00ms]\n"
+    },
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "nexiq",
+      "trial": 2,
+      "verified": true,
+      "localTokens": 134387,
+      "apiPromptTokens": 2587329,
+      "apiCompletionTokens": 8882,
+      "apiTotalTokens": 2596211,
+      "toolCalls": 40,
+      "turns": 30,
+      "schemaTokensPerTurn": 4504,
+      "toolResultTokens": 128547,
+      "finishReason": "max-iterations",
+      "wallMs": 233377,
+      "finalText": "",
+      "changedFiles": [
+        "packages/ui/src/components/layout/DOCUMENTATION.md",
+        "packages/ui/src/components/layout/zoneSync.test.ts",
+        "packages/ui/src/components/layout/zoneSync.ts",
+        "packages/ui/src/stores/ui/DOCUMENTATION.md",
+        "packages/ui/src/stores/ui/persistence.ts",
+        "packages/ui/src/stores/ui/workspaceActions.ts",
+        "packages/ui/src/stores/utils/safeStorage.ts"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "bun test v1.4.4-canary.1 (6bb5dc195)\n\n 6 pass\n 0 fail\n 23 expect() calls\nRan 6 tests across 1 file. [279.00ms]\n"
+    },
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "nexiq",
+      "trial": 3,
+      "verified": true,
+      "localTokens": 129902,
+      "apiPromptTokens": 2575913,
+      "apiCompletionTokens": 19237,
+      "apiTotalTokens": 2595150,
+      "toolCalls": 39,
+      "turns": 30,
+      "schemaTokensPerTurn": 4504,
+      "toolResultTokens": 123836,
+      "finishReason": "max-iterations",
+      "wallMs": 207682,
+      "finalText": "",
+      "changedFiles": [
+        "packages/ui/src/components/layout/DOCUMENTATION.md",
+        "packages/ui/src/components/layout/zoneSync.test.ts",
+        "packages/ui/src/components/layout/zoneSync.ts",
+        "packages/ui/src/stores/ui/DOCUMENTATION.md",
+        "packages/ui/src/stores/ui/persistence.ts",
+        "packages/ui/src/stores/ui/workspaceActions.ts",
+        "packages/ui/src/stores/utils/safeStorage.ts"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "bun test v1.4.4-canary.1 (6bb5dc195)\n\n 6 pass\n 0 fail\n 23 expect() calls\nRan 6 tests across 1 file. [165.00ms]\n"
+    },
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "grep",
+      "trial": 1,
+      "verified": false,
+      "localTokens": 125705,
+      "apiPromptTokens": 2345305,
+      "apiCompletionTokens": 11267,
+      "apiTotalTokens": 2356572,
+      "toolCalls": 35,
+      "turns": 30,
+      "schemaTokensPerTurn": 592,
+      "toolResultTokens": 119770,
+      "finishReason": "max-iterations",
+      "wallMs": 125852,
+      "finalText": "",
+      "changedFiles": [
+        "packages/ui/src/stores/utils/safeStorage.ts"
+      ],
+      "verifyExitCode": 1,
+      "verifyOutputTail": "bun test v1.4.4-canary.1 (6bb5dc195)\n\nsrc/components/layout/zoneSync.test.ts:\n93 |         key: 'ui-store',\n94 |         newValue: saved({ contextSurfaceZones: { terminal: 'bottom' }, theme: 'light' }),\n95 |       }));\n96 |       flushDeferredStorage();\n97 |       const uiStoreWrites = setItemSpy.mock.calls.filter(([key]) => key === 'ui-store').length;\n98 |       expect(notifications).toBe(0);\n                                 ^\nerror: expect(received).toBe(expected)\n\nExpected: 0\nReceived: 1\n\n      at <anonymous> (/private/var/folders/1k/403936s17bscbczvrbq46n900000gn/T/nexiq-task-zone-placement-persistence-6BADTE/packages/ui/src/components/layout/zoneSync.test.ts:98:29)\n(fail) zone placement across windows > unrelated ui-store writes with unchanged placement do not re-trigger state updates or storage writes [3.09ms]\n134 |     try {\n135 |       storeA.getState().moveContextSurfaceToZone('git', 'left');\n136 |       storeB.getState().moveContextSurfaceToZone('git', 'bottom');\n137 |       flushDeferredStorage();\n138 |       const initialSaves = setItemSpy.mock.calls.filter(([key]) => key === 'ui-store').map(([, value]) => value);\n139 |       expect(initialSaves).toHaveLength(2);\n                                 ^\nerror: expect(received).toHaveLength(expected)\n\nExpected length: 2\nReceived length: 1\n\n      at <anonymous> (/private/var/folders/1k/403936s17bscbczvrbq46n900000gn/T/nexiq-task-zone-placement-persistence-6BADTE/packages/ui/src/components/layout/zoneSync.test.ts:139:28)\n(fail) zone placement across windows > two windows that saved conflicting moves settle on the latest save without writing back [2.68ms]\n\n 4 pass\n 2 fail\n 15 expect() calls\nRan 6 tests across 1 file. [331.00ms]\n"
+    },
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "grep",
+      "trial": 2,
+      "verified": true,
+      "localTokens": 120372,
+      "apiPromptTokens": 1799228,
+      "apiCompletionTokens": 7398,
+      "apiTotalTokens": 1806626,
+      "toolCalls": 26,
+      "turns": 26,
+      "schemaTokensPerTurn": 592,
+      "toolResultTokens": 115598,
+      "finishReason": "done",
+      "wallMs": 229871,
+      "finalText": "**Bug:** Windows traded zone placement through `localStorage`. When one window saved a placement (e.g. chat→left, terminal→bottom), the other window's `storage` handler adopted it via `moveContextSurfaceToZone`/`setContextRailDock`/`setState`, which are persisted — so it re-saved its adopted (stale, if the event arrived out of order) placement, flipping the first window in return. Placement oscillated/swapped and didn't stick across restarts. Unrelated saves with unchanged placement also triggered writes.\n\n**Fix:**\n- `zoneSync.ts`: On a `ui-store` storage event, re-read the newest stored placement from `localStorage` (not `event.newValue`), bail early if placement is unchanged (`sameZonePlacement`), and adopt it inside `adoptWithoutSaving` — settling on the later save instead of trading forever.\n- `persistence.ts` / `safeStorage.ts`: Added `adoptWithoutSaving()` + `hasPendingWrite`; adopted state is not saved back (a pre-existing pending save still flushes, carrying the adopted placement).\n- `workspaceActions.ts`: `moveContextSurfaceToZone`/`setContextRailDock` no-op early when already in the target zone, avoiding spurious writes.\n- Tests/docs updated in `zoneSync.test.ts` and DOCUMENTATION files.\n\n**Verification:** `zoneSync`, `zones`, `contextWindow/storage`, and `useUIStore.contextPanel` tests pass (120 pass). `tsc -b` shows only a pre-existing unrelated error in `lib/opencode/events.ts` (present on clean HEAD).",
+      "changedFiles": [
+        "packages/ui/src/components/layout/DOCUMENTATION.md",
+        "packages/ui/src/components/layout/zoneSync.test.ts",
+        "packages/ui/src/components/layout/zoneSync.ts",
+        "packages/ui/src/stores/ui/DOCUMENTATION.md",
+        "packages/ui/src/stores/ui/persistence.ts",
+        "packages/ui/src/stores/ui/workspaceActions.ts",
+        "packages/ui/src/stores/utils/safeStorage.ts"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "bun test v1.4.4-canary.1 (6bb5dc195)\n\n 6 pass\n 0 fail\n 23 expect() calls\nRan 6 tests across 1 file. [125.00ms]\n"
+    },
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "grep",
+      "trial": 3,
+      "verified": true,
+      "localTokens": 148738,
+      "apiPromptTokens": 2836219,
+      "apiCompletionTokens": 14408,
+      "apiTotalTokens": 2850627,
+      "toolCalls": 34,
+      "turns": 30,
+      "schemaTokensPerTurn": 592,
+      "toolResultTokens": 142609,
+      "finishReason": "max-iterations",
+      "wallMs": 287475,
+      "finalText": "",
+      "changedFiles": [
+        "packages/ui/src/components/layout/DOCUMENTATION.md",
+        "packages/ui/src/components/layout/zoneSync.test.ts",
+        "packages/ui/src/components/layout/zoneSync.ts",
+        "packages/ui/src/stores/ui/DOCUMENTATION.md",
+        "packages/ui/src/stores/ui/persistence.ts",
+        "packages/ui/src/stores/ui/workspaceActions.ts",
+        "packages/ui/src/stores/utils/safeStorage.ts"
+      ],
+      "verifyExitCode": 0,
+      "verifyOutputTail": "bun test v1.4.4-canary.1 (6bb5dc195)\n\n 6 pass\n 0 fail\n 23 expect() calls\nRan 6 tests across 1 file. [280.00ms]\n"
+    }
+  ],
+  "aggregates": [
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "nexiq",
+      "trials": 3,
+      "verified": 3,
+      "meanApiTotalTokens": 2542896,
+      "meanLocalTokens": 129061,
+      "meanToolCalls": 38,
+      "meanTurns": 30
+    },
+    {
+      "taskId": "zone-placement-persistence",
+      "arm": "grep",
+      "trials": 3,
+      "verified": 2,
+      "meanApiTotalTokens": 2337942,
+      "meanLocalTokens": 131605,
+      "meanToolCalls": 32,
+      "meanTurns": 29
+    }
+  ],
+  "savings": [
+    {
+      "taskId": "zone-placement-persistence",
+      "apiPct": -8.8,
+      "localPct": 1.9,
+      "callsPct": -18.7
+    }
+  ]
+}

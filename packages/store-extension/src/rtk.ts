@@ -57,6 +57,137 @@ const REDUX_CANONICALS = new Set(["combineReducers", "createAction", "createStor
 const REDUX_CONNECT_NAMES = new Set(["connect"]);
 const REACT_REDUX_SOURCES = new Set(["react-redux", "react-redux/*"]);
 
+/**
+ * A local function that builds a Redux store: its body calls
+ * `createStore`/`configureStore` (or any factory) with a reducer
+ * argument — an object with a reducer-ish key (`{appReducers}`), a
+ * reducer-map identifier, or an inline `combineReducers({...})`.
+ * The scanner mints a store contract at call sites of wrappers,
+ * enriching keys from `mapLocal`'s contract when resolvable.
+ */
+export interface WrapperInfo {
+  /** Exported name ("default" for default exports), or null if local. */
+  exportedName: string | null;
+  /** Identifier naming the reducer map passed to the inner creator. */
+  mapLocal: string | null;
+  /** Mounted keys when the inner creator got an inline reducer map. */
+  stateKeys: string[];
+}
+
+const REDUCERISH_KEY = /reducers?/i;
+
+function reducerMapValueLocal(
+  arg: t.Node | null | undefined,
+): string | null {
+  const unwrapped = arg ? unwrapExpression(arg) : null;
+  if (!unwrapped || unwrapped.type !== "ObjectExpression") {
+    return null;
+  }
+  for (const prop of unwrapped.properties) {
+    if (prop.type !== "ObjectProperty" || prop.computed) {
+      continue;
+    }
+    const key = propertyName(prop.key);
+    if (!key || !REDUCERISH_KEY.test(key)) {
+      continue;
+    }
+    const value = unwrapExpression(prop.value);
+    return value && value.type === "Identifier" ? value.name : null;
+  }
+  return null;
+}
+
+function collectWrapperFactories(
+  ast: File,
+  reduxCall: (callee: t.Node) => string | null,
+): ReadonlyMap<string, WrapperInfo> {
+  const wrappers = new Map<string, WrapperInfo>();
+  const aliasByLocal = new Map<string, string>();
+  walkAst(ast, [], (node) => {
+    if (node.type === "ExportNamedDeclaration") {
+      for (const specifier of node.specifiers) {
+        if (
+          specifier.type === "ExportSpecifier" &&
+          specifier.local.type === "Identifier"
+        ) {
+          aliasByLocal.set(
+            specifier.local.name,
+            specifier.exported.type === "Identifier"
+              ? specifier.exported.name
+              : specifier.exported.value,
+          );
+        }
+      }
+    }
+  });
+  const consider = (
+    localName: string,
+    fn: t.Node,
+    exportedName: string | null,
+  ): void => {
+    let info: WrapperInfo | null = null;
+    walkAst(fn, [], (inner) => {
+      if (info !== null || inner.type !== "CallExpression") {
+        return;
+      }
+      const canonical = reduxCall(inner.callee);
+      if (canonical === "createStore" || canonical === "configureStore") {
+        const arg0 = inner.arguments[0];
+        const unwrapped = arg0 ? unwrapExpression(arg0) : null;
+        let mapLocal: string | null = null;
+        let stateKeys: string[] = [];
+        if (unwrapped && unwrapped.type === "Identifier") {
+          mapLocal = unwrapped.name;
+        } else if (
+          unwrapped &&
+          unwrapped.type === "CallExpression" &&
+          reduxCall(unwrapped.callee) === "combineReducers"
+        ) {
+          stateKeys = objectKeysOf(unwrapped.arguments[0]);
+        } else {
+          mapLocal = reducerMapValueLocal(arg0);
+        }
+        info = { exportedName, mapLocal, stateKeys };
+        return;
+      }
+      const mapLocal = reducerMapValueLocal(inner.arguments[0]);
+      if (mapLocal !== null) {
+        info = { exportedName, mapLocal, stateKeys: [] };
+      }
+    });
+    if (info !== null && !wrappers.has(localName)) {
+      wrappers.set(localName, info);
+    }
+  };
+  walkAst(ast, [], (node, ancestors) => {
+    const exportedOf = (localName: string): string | null => {
+      if (
+        ancestors.some((a) => a.type === "ExportDefaultDeclaration")
+      ) {
+        return "default";
+      }
+      if (ancestors.some((a) => a.type === "ExportNamedDeclaration")) {
+        return localName;
+      }
+      return aliasByLocal.get(localName) ?? null;
+    };
+    if (node.type === "FunctionDeclaration" && node.id) {
+      consider(node.id.name, node, exportedOf(node.id.name));
+      return;
+    }
+    if (
+      node.type === "VariableDeclarator" &&
+      node.id.type === "Identifier" &&
+      node.init &&
+      (node.init.type === "ArrowFunctionExpression" ||
+        node.init.type === "FunctionExpression")
+    ) {
+      consider(node.id.name, node.init, exportedOf(node.id.name));
+    }
+  });
+  return wrappers;
+}
+
 export interface RtkStoreShape {
   localName: string;
   via: string;
@@ -531,6 +662,7 @@ function extractLegacyDefs(
   creatorCandidates: LegacyCreatorCandidate[];
   literalCounts: ReadonlyMap<string, number>;
   hasSignal: boolean;
+  wrappers: ReadonlyMap<string, WrapperInfo>;
 } {
   const defs: RawStoreDef[] = [];
   const stores: RtkStoreShape[] = [];
@@ -545,6 +677,7 @@ function extractLegacyDefs(
   const exportedNames = new Set<string>();
   const candidates: LegacyCreatorCandidate[] = [];
   const stringLiteralCounts = new Map<string, number>();
+  const localObjects = new Map<string, t.ObjectExpression>();
   walkAst(ast, [], (node) => {
     if (node.type === "ImportDeclaration") {
       if (
@@ -589,6 +722,16 @@ function extractLegacyDefs(
         (stringLiteralCounts.get(node.value) ?? 0) + 1,
       );
     }
+    if (
+      node.type === "VariableDeclarator" &&
+      node.id.type === "Identifier" &&
+      node.init
+    ) {
+      const init = unwrapExpression(node.init);
+      if (init && init.type === "ObjectExpression") {
+        localObjects.set(node.id.name, init);
+      }
+    }
   });
   const creatorTypeOf = (fn: t.Node): string | null => {
     if (
@@ -627,6 +770,11 @@ function extractLegacyDefs(
     return null;
   };
   const collectCandidate = (localName: string, type: string, pos: { line: number; column: number }): void => {
+    // Single-character "types" are object fields (Team.type "O"),
+    // not action types; never corroborate them into contracts.
+    if (type.length < 2) {
+      return;
+    }
     candidates.push({
       localName,
       type,
@@ -636,6 +784,49 @@ function extractLegacyDefs(
     });
   };
   walkAst(ast, [], (node) => {
+    if (node.type === "ExportDefaultDeclaration") {
+      // Reducer-map export (`export default { views, plugins, … }`):
+      // every value an identifier (imported reducer module) — a root
+      // map candidate a wrapper factory can consume for its keys.
+      const decl = unwrapExpression(node.declaration);
+      const obj =
+        decl && decl.type === "ObjectExpression"
+          ? decl
+          : decl && decl.type === "Identifier"
+            ? (localObjects.get(decl.name) ?? null)
+            : null;
+      if (obj) {
+        const keys: string[] = [];
+        let allIdentifiers = true;
+        for (const prop of obj.properties) {
+          if (prop.type !== "ObjectProperty" || prop.computed) {
+            allIdentifiers = false;
+            break;
+          }
+          const key = propertyName(prop.key);
+          const value = unwrapExpression(prop.value);
+          if (!key || !value || value.type !== "Identifier") {
+            allIdentifiers = false;
+            break;
+          }
+          keys.push(key);
+        }
+        if (allIdentifiers && keys.length > 0) {
+          const pos = nodePosition(node.declaration);
+          defs.push({
+            framework: "redux",
+            kind: "store",
+            localName: "default",
+            qualifiedName: "default",
+            confidence: 0.85,
+            line: pos.line,
+            column: pos.column,
+            stateKeys: keys,
+            reducersMap: true,
+          });
+        }
+      }
+    }
     if (node.type === "FunctionDeclaration" && node.id) {
       const type = creatorTypeOf(node);
       if (type !== null) {
@@ -772,7 +963,14 @@ function extractLegacyDefs(
       stateKeys: keys,
     });
   });
-  return { defs, stores, creatorCandidates: candidates, literalCounts: stringLiteralCounts, hasSignal };
+  return {
+    defs,
+    stores,
+    creatorCandidates: candidates,
+    literalCounts: stringLiteralCounts,
+    hasSignal,
+    wrappers: collectWrapperFactories(ast, reduxCall),
+  };
 }
 
 /** Canonical factory name for a call: local alias binding, or a
@@ -826,6 +1024,7 @@ export function extractRtkAndRedux(ast: File): {
   creatorCandidates: LegacyCreatorCandidate[];
   literalCounts: ReadonlyMap<string, number>;
   hasSignal: boolean;
+  wrappers: ReadonlyMap<string, WrapperInfo>;
 } {
   const bySource = importedLocalsBySource(ast);
   const rtkCanon = new Map<string, string>();
@@ -1275,5 +1474,6 @@ export function extractRtkAndRedux(ast: File): {
     creatorCandidates: legacy.creatorCandidates,
     literalCounts: legacy.literalCounts,
     hasSignal: legacy.hasSignal,
+    wrappers: legacy.wrappers,
   };
 }

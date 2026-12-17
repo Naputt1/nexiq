@@ -32,6 +32,9 @@ export interface RawStoreDef {
   derived?: boolean;
   /** Function-valued keys (Zustand actions) usable as write targets. */
   actionKeys?: string[];
+  /** Legacy reducer-map export (`export default { views, … }`):
+   *  a root-map candidate a wrapper factory may consume. */
+  reducersMap?: boolean;
 }
 
 export interface RawStoreLink {
@@ -1348,7 +1351,11 @@ export function extractZustand(ast: t.File): RawStoreExtraction {
     // Only zustand / barrel-relative imports can be stores defined
     // elsewhere; any other import (react-redux hooks, utilities)
     // must not register as a candidate store.
-    if (!source.includes("zustand") && !source.startsWith(".")) {
+    if (
+      !source.includes("zustand") &&
+      !source.startsWith(".") &&
+      !source.startsWith("@/")
+    ) {
       continue;
     }
     for (const local of locals.keys()) {
