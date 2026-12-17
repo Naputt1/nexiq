@@ -32,6 +32,9 @@ export interface RawStoreDef {
   derived?: boolean;
   /** Function-valued keys (Zustand actions) usable as write targets. */
   actionKeys?: string[];
+  /** Legacy reducer-map export (`export default { views, … }`):
+   *  a root-map candidate a wrapper factory may consume. */
+  reducersMap?: boolean;
 }
 
 export interface RawStoreLink {
