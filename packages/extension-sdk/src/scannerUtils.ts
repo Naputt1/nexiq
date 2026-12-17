@@ -78,9 +78,11 @@ export function resolveRelativeImport(
 
 /**
  * Resolve an import specifier to a file: relative specifiers via
- * `resolveRelativeImport`, and the ubiquitous `@/` alias (Vite/tsconfig
- * convention) via `<root>/src/<rest>` then `<root>/<rest>` for each root.
- * Returns null when nothing exists (e.g. bare package specifiers).
+ * `resolveRelativeImport`, the ubiquitous `@/` alias (Vite/tsconfig
+ * convention) via `<root>/src/<rest>` then `<root>/<rest>`, and bare
+ * specifiers via the webpack `resolve.modules` convention (`src/` then
+ * root) — mattermost-style apps import `reducers` / `store` bare.
+ * Returns null when nothing exists (e.g. real package specifiers).
  */
 export function resolveImportToFile(
   fromFile: string,
@@ -96,6 +98,20 @@ export function resolveImportToFile(
       const hit =
         resolveFromBase(path.join(root, "src", rest)) ??
         resolveFromBase(path.join(root, rest));
+      if (hit !== null) {
+        return hit;
+      }
+    }
+    return null;
+  }
+  if (!source.startsWith("@")) {
+    // Bare specifier (including `pkg/sub`): resolved against src/ then
+    // root; file existence gates, so real packages in node_modules
+    // (not under src/) simply miss.
+    for (const root of roots) {
+      const hit =
+        resolveFromBase(path.join(root, "src", source)) ??
+        resolveFromBase(path.join(root, source));
       if (hit !== null) {
         return hit;
       }
