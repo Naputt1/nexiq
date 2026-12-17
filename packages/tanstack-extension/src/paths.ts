@@ -124,7 +124,13 @@ export function parseRouteFileName(fileName: string): ParsedRouteFile | null {
       (part) =>
         !(part.startsWith("(") && part.endsWith(")") && part.length > 2),
     )
-    .map((part) => (part.startsWith("$") ? `:${part.slice(1)}` : part))
+    .map((part) =>
+      part.startsWith("$")
+        ? part.length > 1
+          ? `:${part.slice(1)}`
+          : "*"
+        : part,
+    )
     .filter((part) => part.length > 0 && part !== ":");
   if (kind === "leaf" && segments.length === 0) {
     return null;
@@ -186,7 +192,8 @@ export function dirUrlSegment(name: string): string | null {
   }
   if (name.startsWith("$")) {
     const param = name.slice(1);
-    return param.length > 0 ? `:${param}` : name;
+    // A bare `$` directory is the catch-all splat segment.
+    return param.length > 0 ? `:${param}` : "*";
   }
   return name;
 }

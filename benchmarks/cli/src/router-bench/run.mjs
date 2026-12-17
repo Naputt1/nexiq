@@ -242,30 +242,41 @@ function metrics(actual, truth) {
 async function benchCorpus(client, cfg) {
   const t0 = Date.now();
   const cfgPath = path.join(cfg.root, "nexiq.config.json");
-  fs.writeFileSync(cfgPath, JSON.stringify({ extensions: [cfg.pkg] }));
-  const open = await client.callTool({ name: "find_entity", arguments: { projectPath: cfg.root, query: cfg.query, limit: 1 } });
-  const openMs = Date.now() - t0;
-  const tools = (await client.listTools()).tools.map((t) => t.name);
-  const toolName = `${cfg.extId}_get_routes`;
-  if (!tools.includes(toolName)) {
-    return { name: cfg.name, error: `tool ${toolName} not registered; available: ${tools.filter((t) => t.includes("routes")).join(",")}` };
+  // The corpus may be a real checkout with its own nexiq.config.json:
+  // back it up and restore it verbatim instead of clobbering/deleting it.
+  let priorConfig = null;
+  try { priorConfig = fs.readFileSync(cfgPath, "utf8"); } catch {}
+  const bar = cfg.bar ?? 0.95;
+  try {
+    fs.writeFileSync(cfgPath, JSON.stringify({ extensions: [cfg.pkg] }));
+    const open = await client.callTool({ name: "find_entity", arguments: { projectPath: cfg.root, query: cfg.query, limit: 1 } });
+    const openMs = Date.now() - t0;
+    const tools = (await client.listTools()).tools.map((t) => t.name);
+    const toolName = `${cfg.extId}_get_routes`;
+    if (!tools.includes(toolName)) {
+      return { name: cfg.name, bar, error: `tool ${toolName} not registered; available: ${tools.filter((t) => t.includes("routes")).join(",")}` };
+    }
+    const res = await client.callTool({ name: toolName, arguments: { projectPath: cfg.root } });
+    const data = res.structuredContent ?? JSON.parse(res.content?.[0]?.text ?? "{}");
+    const rows = data.routes ?? [];
+    if (rows.length && !cfg.dumped) {
+      console.log(`[dump ${cfg.name}] first row keys: ${Object.keys(rows[0]).join(",")}`);
+      console.log(`[dump ${cfg.name}] first row: ${JSON.stringify(rows[0]).slice(0, 400)}`);
+      cfg.dumped = true;
+    }
+    const actual = rows.map((r) => r.path_pattern ?? r.pathPattern ?? r.path ?? r.pattern).filter(Boolean);
+    const truth = cfg.truth === "gen" ? truthTanStackGen(cfg.root)
+      : cfg.truth === "code" ? truthTanStackCode(cfg.root)
+      : truthReactRouter(cfg.root);
+    if (!truth) return { name: cfg.name, bar, error: "no truth extracted", actual: actual.length, openMs, links: data.link_total };
+    const m = metrics(actual, truth);
+    return { name: cfg.name, bar, openMs, links: data.link_total ?? null, actualPaths: [...new Set(actual)].sort(), ...m };
+  } finally {
+    try {
+      if (priorConfig === null) fs.unlinkSync(cfgPath);
+      else fs.writeFileSync(cfgPath, priorConfig);
+    } catch {}
   }
-  const res = await client.callTool({ name: toolName, arguments: { projectPath: cfg.root } });
-  const data = res.structuredContent ?? JSON.parse(res.content?.[0]?.text ?? "{}");
-  const rows = data.routes ?? [];
-  if (rows.length && !cfg.dumped) {
-    console.log(`[dump ${cfg.name}] first row keys: ${Object.keys(rows[0]).join(",")}`);
-    console.log(`[dump ${cfg.name}] first row: ${JSON.stringify(rows[0]).slice(0, 400)}`);
-    cfg.dumped = true;
-  }
-  const actual = rows.map((r) => r.path_pattern ?? r.pathPattern ?? r.path ?? r.pattern).filter(Boolean);
-  const truth = cfg.truth === "gen" ? truthTanStackGen(cfg.root)
-    : cfg.truth === "code" ? truthTanStackCode(cfg.root)
-    : truthReactRouter(cfg.root);
-  try { fs.unlinkSync(cfgPath); } catch {}
-  if (!truth) return { name: cfg.name, error: "no truth extracted", actual: actual.length, openMs, links: data.link_total };
-  const m = metrics(actual, truth);
-  return { name: cfg.name, openMs, links: data.link_total ?? null, actualPaths: [...new Set(actual)].sort(), ...m };
 }
 
 async function main() {
@@ -289,7 +300,7 @@ async function main() {
 
   const corpora = [
     { name: "nexiq-ui (RR v7 JSX)", root: "/Users/naputt/code/nexiq/nexiq-ui", extId: "react-router-extension", pkg: "@nexiq/react-router-extension", query: "App", truth: "rr" },
-    { name: "mattermost (RR v5 Switch)", root: path.join(repoRoot, "benchmarks/projects/large"), extId: "react-router-extension", pkg: "@nexiq/react-router-extension", query: "PostList", truth: "rr" },
+    { name: "mattermost (RR v5 Switch)", root: path.join(repoRoot, "benchmarks/projects/large"), extId: "react-router-extension", pkg: "@nexiq/react-router-extension", query: "PostList", truth: "rr", bar: 0.9 },
     { name: "tanstack basic-file-based", root: path.join(repoRoot, "benchmarks/projects/tanstack-router/examples/react/basic-file-based"), extId: "tanstack-extension", pkg: "@nexiq/tanstack-extension", query: "App", truth: "gen" },
     { name: "tanstack kitchen-sink-file-based", root: path.join(repoRoot, "benchmarks/projects/tanstack-router/examples/react/kitchen-sink-file-based"), extId: "tanstack-extension", pkg: "@nexiq/tanstack-extension", query: "App", truth: "gen" },
     { name: "tanstack basic (code-based)", root: path.join(repoRoot, "benchmarks/projects/tanstack-router/examples/react/basic"), extId: "tanstack-extension", pkg: "@nexiq/tanstack-extension", query: "App", truth: "code" },
@@ -333,7 +344,18 @@ async function main() {
   fs.writeFileSync(out, JSON.stringify(results, null, 2));
   console.log("\nWrote", out);
   await client.close().catch(() => {});
-  process.exit(0);
+  const failures = results.filter(
+    (r) =>
+      r.error ||
+      (r.recall ?? 0) < (r.bar ?? 0.95) ||
+      (r.precision ?? 0) < (r.bar ?? 0.95),
+  );
+  for (const f of failures) {
+    console.log(
+      `FAIL ${f.name}: ${f.error ?? `recall=${(f.recall ?? 0).toFixed(2)} precision=${(f.precision ?? 0).toFixed(2)} bar=${f.bar ?? 0.95}`}`,
+    );
+  }
+  process.exit(failures.length > 0 ? 1 : 0);
 }
 
 main().catch((e) => {

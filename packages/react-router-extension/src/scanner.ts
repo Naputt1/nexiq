@@ -3,11 +3,13 @@ import path from "node:path";
 import type { RouteScanner, RouteScanContext } from "@nexiq/extension-sdk";
 import {
   collectSourceFiles,
+  exportedLocalNames,
   findConfigFile,
   findFileRow,
   getDefaultExportStringProps,
   initRouteTables,
   listTables,
+  parseSource,
   refreshRouteTables,
   resolveComponentSymbol,
   resolveEnclosingEntity,
@@ -121,9 +123,9 @@ export class ReactRouterScanner implements RouteScanner {
   /**
    * Routes declared by a framework-mode `routes.ts` under the app
    * directory, when one exists. File references resolve relative to the
-   * app directory; component symbols stay unresolved (the helpers name
-   * files, not symbols) but the row's `filePath` points at the component
-   * file.
+   * app directory. The component symbol resolves through the referenced
+   * file's default export when it can be identified; otherwise the row
+   * stays file-referenced only.
    */
   private frameworkRoutesForRoot(
     db: RouteScanContext["db"],
@@ -156,6 +158,25 @@ export class ReactRouterScanner implements RouteScanner {
         ]),
       ];
       const fileRow = findFileRow(db, tables, candidates);
+      let componentSymbolId: string | null = null;
+      if (fileRow?.id != null) {
+        try {
+          const ast = parseSource(fs.readFileSync(absoluteFile, "utf8"));
+          const localName = ast
+            ? exportedLocalNames(ast).get("default")
+            : undefined;
+          if (localName !== undefined) {
+            componentSymbolId = resolveComponentSymbol(
+              db,
+              tables,
+              fileRow.id,
+              localName,
+            );
+          }
+        } catch {
+          componentSymbolId = null;
+        }
+      }
       return {
         pathPattern: route.pathPattern,
         routeType: route.routeType,
@@ -166,7 +187,7 @@ export class ReactRouterScanner implements RouteScanner {
         priority: route.priority,
         id: `rrf:${routesFilePath}#${index}`,
         filePath: fileRow?.path ?? candidates[0] ?? route.fileRef,
-        componentSymbolId: null,
+        componentSymbolId,
         params:
           route.data.dynamicParams.length > 0
             ? JSON.stringify(route.data.dynamicParams)
@@ -198,15 +219,30 @@ export class ReactRouterScanner implements RouteScanner {
     return !foundManifest;
   }
 
+  /**
+   * Roots that actually declare React Router (or have no manifest, the
+   * scan-anyway fallback). In a multi-root workspace the sibling packages
+   * without the dependency must not contribute routes merely because
+   * another root declared the router.
+   */
+  private routerRoots(roots: readonly string[]): string[] {
+    const kept = roots.filter((root) => {
+      const manifest = readManifest(path.join(root, "package.json"));
+      return manifest === null || declaresRouter(manifest);
+    });
+    return kept.length > 0 ? [...kept] : [...roots];
+  }
+
   scan(context: RouteScanContext): void {
     const { db, projectRoot } = context;
     initRouteTables(db);
 
     const tables = listTables(db);
-    const roots =
+    const roots = this.routerRoots(
       context.analysisPaths && context.analysisPaths.length > 0
         ? context.analysisPaths
-        : [projectRoot];
+        : [projectRoot],
+    );
     const files = [...new Set(roots.flatMap(collectSourceFiles))].sort(
       (a, b) => a.localeCompare(b),
     );

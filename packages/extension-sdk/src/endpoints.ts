@@ -50,6 +50,13 @@ export function normalizeHttpPath(rawPath: string): NormalizedHttpPath {
     path = path.replace(/^\/?\$\{[^}]+\}/, "");
   }
 
+  // Query strings and fragments are not part of the route identity:
+  // `fetch("/users?active=${x}")` must pair with provider `GET /users`.
+  const queryCut = path.search(/[?#]/);
+  if (queryCut >= 0) {
+    path = path.slice(0, queryCut);
+  }
+
   const paramNames: string[] = [];
   let wildcard = false;
   path = path.replace(PARAM_PATTERN, (...groups: unknown[]) => {
@@ -382,43 +389,52 @@ export function applyMountFacts(
   if (facts.length === 0) {
     return [...contracts];
   }
-  return contracts.map((contract) => {
-    if (contract.kind !== "http" || contract.path === undefined) {
-      return contract;
+  const out: EndpointContract[] = [];
+  for (const contract of contracts) {
+    if (
+      contract.kind !== "http" ||
+      contract.path === undefined ||
+      contract.data?.mountPrefix !== undefined
+    ) {
+      out.push(contract);
+      continue;
     }
-    if (contract.data?.mountPrefix !== undefined) {
-      return contract;
-    }
-    const fact = facts.find(
+    // One receiver mounted at several prefixes yields one contract row
+    // per distinct prefix (`app.use("/v1", r); app.use("/v2", r)`).
+    const matching = facts.filter(
       (f) =>
         f.targetFile === contract.filePath &&
         f.receiver === contract.data?.router,
     );
-    if (fact === undefined) {
-      return contract;
+    const prefixes = [...new Set(matching.map((f) => f.prefix))];
+    if (prefixes.length === 0) {
+      out.push(contract);
+      continue;
     }
-    const prefix =
-      fact.prefix.length > 1 ? fact.prefix.replace(/\/+$/, "") : fact.prefix;
-    const joinedRaw =
-      prefix === "/"
-        ? contract.path
-        : prefix +
-          (contract.path.startsWith("/") ? contract.path : `/${contract.path}`);
-    // Renormalize so prefix params take the earliest positional slots,
-    // matching how a consumer path for the same wire route normalizes.
-    const joined = normalizeHttpPath(joinedRaw);
-    return {
-      ...contract,
-      id: buildHttpContractId(contract.method ?? "GET", joined.path),
-      path: joined.path,
-      data: {
-        ...(contract.data ?? {}),
-        originalPath: contract.data?.originalPath ?? contract.path,
-        pathParamNames: joined.paramNames,
-        mountPrefix: fact.prefix,
-      },
-    };
-  });
+    for (const rawPrefix of prefixes) {
+      const prefix = rawPrefix.length > 1 ? rawPrefix.replace(/\/+$/, "") : rawPrefix;
+      const joinedRaw =
+        prefix === "/"
+          ? contract.path
+          : prefix +
+            (contract.path.startsWith("/") ? contract.path : `/${contract.path}`);
+      // Renormalize so prefix params take the earliest positional slots,
+      // matching how a consumer path for the same wire route normalizes.
+      const joined = normalizeHttpPath(joinedRaw);
+      out.push({
+        ...contract,
+        id: buildHttpContractId(contract.method ?? "GET", joined.path),
+        path: joined.path,
+        data: {
+          ...(contract.data ?? {}),
+          originalPath: contract.data?.originalPath ?? contract.path,
+          pathParamNames: joined.paramNames,
+          mountPrefix: rawPrefix,
+        },
+      });
+    }
+  }
+  return out;
 }
 
 interface ProjectManagerLike {
@@ -553,15 +569,22 @@ export function createGetEndpointsTool(description: string): MCPTool {
           data: parsed,
         };
       });
+      // Pair only within the returned window: matched entries must
+      // never reference contracts the limit sliced away.
+      const visible =
+        limit !== undefined ? contracts.slice(0, limit) : contracts;
       const { matched, orphanProviders, orphanConsumers } =
-        matchEndpoints(contracts);
+        matchEndpoints(visible);
       return {
-        contracts: limit !== undefined ? contracts.slice(0, limit) : contracts,
+        contracts: visible,
         total: contracts.length,
+        truncated: visible.length < contracts.length,
         matched: matched.map((m) => ({
           contract_id: m.contractId,
           provider: m.provider.id,
           consumer: m.consumer.id,
+          provider_framework: m.provider.framework,
+          consumer_framework: m.consumer.framework,
         })),
         matched_total: matched.length,
         orphan_providers: orphanProviders,

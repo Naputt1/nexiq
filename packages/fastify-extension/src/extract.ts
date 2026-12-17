@@ -250,8 +250,12 @@ export function extractFastifyRoutes(ast: t.File): {
           }
         }
       }
-      if (methods.length === 0) {
+      if (methodNode === undefined) {
+        // Fastify's route() defaults to GET when `method` is absent;
+        // a present-but-unresolvable method must not invent one.
         methods.push("GET");
+      } else if (methods.length === 0) {
+        return;
       }
       for (const method of methods) {
         pushRoute(method, rawPath, receiver, handlerArg, pos);

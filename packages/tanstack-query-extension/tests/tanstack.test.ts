@@ -310,3 +310,21 @@ describe("TanStackQueryScanner", () => {
     expect(scanner.supported?.(ctx(noManifest))).toBe(true);
   });
 });
+
+describe("aliased imports (review fixes)", () => {
+  it("extracts aliased hooks via their canonical imported name", () => {
+    const calls = extractTanStackCalls(
+      parseOrThrow(`
+        import { useQuery as uq } from "@tanstack/react-query";
+        function Page() {
+          return uq({ queryKey: ["u"], queryFn: () => fetch("/users") });
+        }
+      `),
+    );
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      hook: "useQuery",
+      tanstackKind: "query",
+    });
+  });
+});

@@ -135,7 +135,7 @@ export class OpenApiScanner implements RouteScanner {
             role: "provider",
             framework: FRAMEWORK,
             source: "openapi",
-            confidence: spec.format === "yaml" ? 0.95 : 0.9,
+            confidence: 0.9,
             method: operation.method,
             path: operation.path,
             filePath,

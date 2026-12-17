@@ -170,6 +170,67 @@ describe("ExpressScanner", () => {
     expect(byId.get("http::GET::/users")).toBeUndefined();
   });
 
+  it("joins the prefix for default-imported routers via the target-file receiver", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { express: "^4.19.0" },
+      }),
+      "src/users.ts": `
+        import { Router } from "express";
+        const usersRouter = Router();
+        export function getUserList(req, res) { res.json([]); }
+        usersRouter.get("/users", getUserList);
+        export default usersRouter;
+      `,
+      "src/app.ts": `
+        import express from "express";
+        import usersRouter from "./users";
+        const app = express();
+        app.use("/api", usersRouter);
+      `,
+    });
+    const byId = new Map(scanProject(root).map((r) => [r.contract_id, r]));
+    expect(byId.get("http::GET::/api/users")).toMatchObject({
+      path_pattern: "/api/users",
+      role: "provider",
+      framework: "express",
+    });
+    expect(byId.get("http::GET::/users")).toBeUndefined();
+  });
+
+  it("emits one row per prefix when a receiver is mounted twice", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { express: "^4.19.0" },
+      }),
+      "src/app.ts": `
+        import express from "express";
+        const app = express();
+        const r = express.Router();
+        r.get("/thing", (req, res) => res.json({}));
+        app.use("/v1", r);
+        app.use("/v2", r);
+      `,
+    });
+    const ids = scanProject(root).map((r) => r.contract_id);
+    expect(ids).toContain("http::GET::/v1/thing");
+    expect(ids).toContain("http::GET::/v2/thing");
+  });
+
+  it("accumulates nested route() chain prefixes into mounted paths (#297)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { express: "4" } }),
+      "src/app.ts": `
+        import express from "express";
+        const app = express();
+        function listUsers(req, res) { res.json([]); }
+        app.route("/api").route("/v1").get(listUsers);
+      `,
+    });
+    const ids = scanProject(root).map((r) => r.contract_id);
+    expect(ids).toContain("http::GET::/api/v1");
+  });
+
   it("only supports projects whose manifest lists express (or none)", () => {
     const scanner = new ExpressScanner();
     const withExpress = makeProject({

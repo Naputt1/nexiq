@@ -1,11 +1,12 @@
 import fs from "node:fs";
-import path from "node:path";
+
 import type * as t from "@babel/types";
 import type { EndpointContract } from "@nexiq/shared";
 import {
   buildTrpcContractId,
   collectSourceFiles,
   createGetEndpointsTool,
+  exportedLocalNames,
   findFileRow,
   hasManifestDependency,
   initEndpointTables,
@@ -13,6 +14,7 @@ import {
   parseSource,
   refreshEndpointTables,
   resolveEnclosingEntity,
+  resolveRelativeImport,
   resolveEndpointSymbol,
   toProjectPath,
   type RouteScanContext,
@@ -32,40 +34,8 @@ export const FRAMEWORK = "trpc";
 
 const TRPC_DEPENDENCIES = ["@trpc/server", "@trpc/client", "@trpc/react-query"];
 
-const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts"];
-
 /** Maximum cross-file router composition hops. */
 const MAX_COMPOSE_DEPTH = 3;
-
-/** Cached parse of a file on disk. */
-function parseFile(absolutePath: string): t.File | null {
-  try {
-    return parseSource(fs.readFileSync(absolutePath, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-/** Resolve a relative import specifier to a file on disk, or null. */
-function resolveRelativeImport(
-  fromFile: string,
-  source: string,
-): string | null {
-  if (!source.startsWith(".")) {
-    return null;
-  }
-  const base = path.resolve(path.dirname(fromFile), source);
-  const candidates = [
-    ...RESOLVE_EXTENSIONS.map((ext) => base + ext),
-    ...RESOLVE_EXTENSIONS.map((ext) => path.join(base, "index" + ext)),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-      return candidate;
-    }
-  }
-  return null;
-}
 
 interface ProviderRecord {
   hit: TrpcProviderHit;
@@ -94,12 +64,29 @@ export class TrpcScanner implements RouteScanner {
   readonly id = "trpc";
   readonly framework = FRAMEWORK;
 
+  /** Per-scan parse cache; cross-file composition re-reads target files. */
+  private parseCache = new Map<string, t.File | null>();
+
+  private parseFileCached(absolutePath: string): t.File | null {
+    if (!this.parseCache.has(absolutePath)) {
+      let parsed: t.File | null;
+      try {
+        parsed = parseSource(fs.readFileSync(absolutePath, "utf8"));
+      } catch {
+        parsed = null;
+      }
+      this.parseCache.set(absolutePath, parsed);
+    }
+    return this.parseCache.get(absolutePath) ?? null;
+  }
+
   supported(context: RouteScanContext): boolean {
     return isTrpcManifest(context.projectRoot);
   }
 
   scan(context: RouteScanContext): void {
     const { db, projectRoot } = context;
+    this.parseCache.clear();
     initEndpointTables(db);
     const tables = listTables(db);
     const contracts: EndpointContract[] = [];
@@ -107,7 +94,7 @@ export class TrpcScanner implements RouteScanner {
     const pending: PendingRef[] = [];
 
     for (const absolutePath of collectSourceFiles(projectRoot)) {
-      const ast = parseFile(absolutePath);
+      const ast = this.parseFileCached(absolutePath);
       if (ast === null) {
         continue;
       }
@@ -191,16 +178,23 @@ export class TrpcScanner implements RouteScanner {
       if (target === null) {
         continue;
       }
-      const targetAst = parseFile(target);
+      const targetAst = this.parseFileCached(target);
       if (targetAst === null) {
         continue;
       }
       const original = importedNames(item.fromAst).get(item.ref.name) ?? item.ref.name;
       const extraction = extractTrpcProviders(targetAst);
-      const matching = extraction.providers.filter(
-        (hit) => hit.rootVar === original,
+      // Resolve the exported name to the target file's local router
+      // variable. Composing every provider in the file (the old
+      // fallback) mints procedures under the wrong mount when a file
+      // exports several routers.
+      const targetLocal = exportedLocalNames(targetAst).get(original);
+      if (targetLocal === undefined) {
+        continue;
+      }
+      const chosen = extraction.providers.filter(
+        (hit) => hit.rootVar === targetLocal,
       );
-      const chosen = matching.length > 0 ? matching : extraction.providers;
       for (const hit of chosen) {
         if (hit.rootVar !== null) {
           composedRoots.add(`${target}:${hit.rootVar}`);

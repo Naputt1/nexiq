@@ -11,6 +11,7 @@ import {
   createGetRoutesTool,
   enclosingEntityName,
   findFileRow,
+  getVitePluginOptions,
   initRouteTables,
   joinRoutePath,
   listTables,
@@ -597,5 +598,50 @@ describe("createGetRoutesTool", () => {
         }),
       ),
     ).rejects.toThrow("project not open");
+  });
+});
+
+describe("findFileRow candidate priority (#302)", () => {
+  it("returns the row for the first candidate that exists", () => {
+    const db = createDb();
+    db.exec("CREATE TABLE files (id INTEGER PRIMARY KEY, path TEXT)");
+    db.prepare("INSERT INTO files (id, path) VALUES (?, ?)").run(1, "/b.ts");
+    db.prepare("INSERT INTO files (id, path) VALUES (?, ?)").run(2, "/a.ts");
+    const tables = new Set(["files"]);
+    expect(findFileRow(db, tables, ["/b.ts", "/a.ts"])).toEqual({
+      id: 1,
+      path: "/b.ts",
+    });
+    expect(findFileRow(db, tables, ["/a.ts", "/b.ts"])).toEqual({
+      id: 2,
+      path: "/a.ts",
+    });
+    expect(findFileRow(db, tables, ["/missing.ts"])).toBeNull();
+  });
+});
+
+describe("getVitePluginOptions merging (#302)", () => {
+  it("merges string props across matching plugin calls, later winning", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-vite-opts-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "vite.config.ts"),
+        [
+          'import { tanstackRouter } from "@tanstack/router-plugin/vite";',
+          'import { defineConfig } from "vite";',
+          "export default defineConfig({ plugins: [",
+          '  tanstackRouter({ routesDirectory: "./src/routes", target: "react" }),',
+          '  tanstackRouter({ target: "vue" }),',
+          "]});",
+        ].join("\n"),
+      );
+      expect(getVitePluginOptions(dir, ["tanstackRouter"])).toEqual({
+        routesDirectory: "./src/routes",
+        target: "vue",
+      });
+      expect(getVitePluginOptions(dir, ["someOtherPlugin"])).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

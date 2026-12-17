@@ -119,12 +119,21 @@ const HTTP_VERBS = new Set([
  */
 function exportedHttpVerbs(
   node: t.ExportNamedDeclaration,
-): Array<{ name: string; line: number; column: number }> {
-  const found: Array<{ name: string; line: number; column: number }> = [];
-  const consider = (name: string | null, at: t.Node): void => {
+): Array<{ name: string; localName: string; line: number; column: number }> {
+  const found: Array<{
+    name: string;
+    localName: string;
+    line: number;
+    column: number;
+  }> = [];
+  const consider = (
+    name: string | null,
+    localName: string | null,
+    at: t.Node,
+  ): void => {
     if (name !== null && HTTP_VERBS.has(name)) {
       const pos = nodePosition(at);
-      found.push({ name, line: pos.line, column: pos.column });
+      found.push({ name, localName: localName ?? name, line: pos.line, column: pos.column });
     }
   };
   const declaration = node.declaration;
@@ -133,18 +142,25 @@ function exportedHttpVerbs(
       declaration.type === "FunctionDeclaration" ||
       declaration.type === "ClassDeclaration"
     ) {
-      consider(declaration.id?.name ?? null, declaration);
+      consider(declaration.id?.name ?? null, declaration.id?.name ?? null, declaration);
     } else if (declaration.type === "VariableDeclaration") {
       for (const declarator of declaration.declarations) {
         if (declarator.id.type === "Identifier") {
-          consider(declarator.id.name, declarator.id);
+          consider(declarator.id.name, declarator.id.name, declarator.id);
         }
       }
     }
   }
   for (const specifier of node.specifiers) {
-    if (specifier.exported.type === "Identifier") {
-      consider(specifier.exported.name, specifier);
+    if (
+      specifier.type === "ExportSpecifier" &&
+      specifier.exported.type === "Identifier"
+    ) {
+      // `export { handler as GET }`: the verb is the exported name, but
+      // the symbol to resolve is the local binding.
+      const localName =
+        specifier.local.type === "Identifier" ? specifier.local.name : null;
+      consider(specifier.exported.name, localName, specifier);
     }
   }
   return found;
@@ -395,7 +411,7 @@ export class NextjsScanner implements RouteScanner {
           scope.db,
           scope.tables,
           fileId,
-          verb.name,
+          verb.localName,
         );
         contracts.push({
           id: buildHttpContractId(verb.name, pathPattern),

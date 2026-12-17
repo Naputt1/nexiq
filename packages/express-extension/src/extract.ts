@@ -62,10 +62,20 @@ function receiverOf(
       memberPropertyName(callee) === "route"
     ) {
       const base = receiverOf(callee.object);
+      if (base === null) {
+        return null;
+      }
       const firstArg = unwrapped.arguments[0];
-      const basePath =
+      const argPath =
         firstArg !== undefined ? literalString(firstArg) : null;
-      return base !== null ? { receiver: base.receiver, basePath } : null;
+      // Nested route() chains accumulate by concatenation:
+      // `app.route("/a").route("/b")` is "/a/b" — joinRoutePath would
+      // treat "/b" as absolute and drop "/a".
+      const basePath =
+        base.basePath !== null && argPath !== null
+          ? `${base.basePath.replace(/\/+$/, "")}/${argPath.replace(/^\/+/, "")}`
+          : (argPath ?? base.basePath);
+      return { receiver: base.receiver, basePath };
     }
   }
   return null;

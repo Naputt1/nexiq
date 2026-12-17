@@ -564,6 +564,110 @@ export default [route("/custom", "routes/custom.tsx")];
     }
   });
 
+  it("reads framework children past an options object, skips dynamic paths, resolves default-export symbols (#293)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-framework2-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ dependencies: { "react-router-dom": "^7.0.0" } }),
+      );
+      const write = (relative: string, content: string): void => {
+        const file = path.join(dir, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content);
+      };
+      write(
+        "app/routes.ts",
+        [
+          'import { index, layout, route } from "@react-router/dev/routes";',
+          "export default [",
+          '  layout("routes/auth/layout.tsx", [route("/login", "routes/auth/login.tsx")]),',
+          '  route("dashboard", "routes/dashboard.tsx", { id: "dash" }, [',
+          '    index("routes/dashboard/index.tsx"),',
+          '    route("settings", "routes/dashboard/settings.tsx"),',
+          "  ]),",
+          '  route(somePath, "routes/dynamic.tsx"),',
+          '  index("routes/home.tsx"),',
+          "] satisfies RouteConfig;",
+        ].join("\n"),
+      );
+      for (const relative of [
+        "routes/auth/layout.tsx",
+        "routes/auth/login.tsx",
+        "routes/dashboard.tsx",
+        "routes/dashboard/index.tsx",
+        "routes/dashboard/settings.tsx",
+        "routes/dynamic.tsx",
+        "routes/home.tsx",
+      ]) {
+        write(`app/${relative}`, "export default function Page() { return null; }\n");
+      }
+
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      db.prepare("INSERT INTO files (id, path) VALUES (901, '/app/routes/home.tsx')").run();
+      db.prepare("INSERT INTO scopes (id, file_id, kind) VALUES ('scope:Page', 901, 'module')").run();
+      db.prepare(
+        `INSERT INTO entities (id, scope_id, kind, name, type, line, "column", end_line)
+         VALUES ('entity:Page', 'scope:Page', 'component', 'Page', 'function', 1, 0, 1)`,
+      ).run();
+      db.prepare(
+        "INSERT INTO symbols (id, entity_id, scope_id, name) VALUES ('symbol:Page', 'entity:Page', 'scope:Page', 'Page')",
+      ).run();
+
+      new ReactRouterScanner().scan(context(db, dir));
+      const routes = readRoutes(db).filter((route) => route.id.startsWith("rrf:"));
+      const byFile = (pattern: string): RouteRecord | undefined =>
+        routes.find((route) => route.file_path === pattern);
+
+      expect(byFile("/app/routes/auth/layout.tsx")?.route_type).toBe("layout");
+      expect(byFile("/app/routes/dashboard/index.tsx")?.path_pattern).toBe("/dashboard");
+      expect(byFile("/app/routes/dashboard/settings.tsx")?.path_pattern).toBe("/dashboard/settings");
+      expect(byFile("/app/routes/dynamic.tsx")).toBeUndefined();
+      expect(byFile("/app/routes/home.tsx")?.component_symbol_id).toBe("symbol:Page");
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not invent a duplicate row for a dynamic data-router parent (#294)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "nexiq-datarouter-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ dependencies: { "react-router-dom": "^7.0.0" } }),
+      );
+      const file = path.join(dir, "src", "router.tsx");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(
+        file,
+        [
+          'import { createBrowserRouter } from "react-router-dom";',
+          "export const router = createBrowserRouter([",
+          "  {",
+          "    path: someVar,",
+          "    children: [",
+          '      { path: "child", element: <div /> },',
+          '      { path: "other", element: <div /> },',
+          "    ],",
+          "  },",
+          "]);",
+        ].join("\n"),
+      );
+      const db = new Database(":memory:");
+      seedAnalyserTables(db);
+      new ReactRouterScanner().scan(context(db, dir));
+      const paths = readRoutes(db).map((route) => route.path_pattern);
+      expect(paths).toContain("/child");
+      expect(paths).toContain("/other");
+      expect(paths.filter((pattern) => pattern === "/")).toHaveLength(0);
+      db.close();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("records links with types, route targets and enclosing entities", () => {
     const db = new Database(":memory:");
     seedAnalyserTables(db);

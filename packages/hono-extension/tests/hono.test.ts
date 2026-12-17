@@ -114,6 +114,20 @@ describe("HonoScanner", () => {
     expect(byId.get("http::GET::/v1/users")).toBeUndefined();
   });
 
+  it("accumulates nested route() chain prefixes into mounted paths (#297)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({ dependencies: { hono: "^4.0.0" } }),
+      "src/app.ts": `
+        import { Hono } from "hono";
+        const app = new Hono();
+        function listUsers(c) { return c.json([]); }
+        app.route("/api").route("/v1").get("/users", listUsers);
+      `,
+    });
+    const ids = scanProject(root).map((r) => r.contract_id);
+    expect(ids).toContain("http::GET::/api/v1/users");
+  });
+
   it("only supports projects whose manifest lists hono (or none)", () => {
     const withDep = makeProject({
       "package.json": JSON.stringify({ dependencies: { hono: "^4.0.0" } }),

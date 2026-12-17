@@ -256,10 +256,30 @@ export function extractTanStackCalls(ast: t.File): TanStackCall[] {
   const bindings = importBindings(ast);
   const queryLocals = new Set<string>();
   const factoryLocals = new Set<string>();
+  // Local alias -> canonical imported name (`uq` -> `useQuery`), so
+  // aliased imports still resolve hook kinds and factories.
+  const canonicalByLocal = new Map<string, string>();
+  walkAst(ast, [], (node) => {
+    if (
+      node.type !== "ImportDeclaration" ||
+      !isQuerySource(node.source.value)
+    ) {
+      return;
+    }
+    for (const specifier of node.specifiers) {
+      if (
+        specifier.type === "ImportSpecifier" &&
+        specifier.imported.type === "Identifier"
+      ) {
+        canonicalByLocal.set(specifier.local.name, specifier.imported.name);
+      }
+    }
+  });
   for (const [local, source] of bindings) {
     if (isQuerySource(source)) {
       queryLocals.add(local);
-      if (FACTORY_NAMES.has(local)) {
+      const canonical = canonicalByLocal.get(local) ?? local;
+      if (FACTORY_NAMES.has(canonical)) {
         factoryLocals.add(local);
       }
     }
@@ -274,7 +294,8 @@ export function extractTanStackCalls(ast: t.File): TanStackCall[] {
     const callee = unwrapExpression(node.callee) ?? node.callee;
 
     if (callee.type === "Identifier" && queryLocals.has(callee.name)) {
-      const kind = HOOK_KINDS[callee.name];
+      const canonical = canonicalByLocal.get(callee.name) ?? callee.name;
+      const kind = HOOK_KINDS[canonical];
       if (kind === undefined) {
         return;
       }
@@ -286,7 +307,7 @@ export function extractTanStackCalls(ast: t.File): TanStackCall[] {
         if (factoryNode !== null && kind !== "queries") {
           calls.push(
             callFromFactoryCall(
-              callee.name,
+              canonical,
               kind,
               factoryNode,
               nodePosition(node),
@@ -304,7 +325,7 @@ export function extractTanStackCalls(ast: t.File): TanStackCall[] {
             if (item?.type === "ObjectExpression") {
               calls.push(
                 callFromObject(
-                  callee.name,
+                  canonical,
                   "query",
                   item,
                   nodePosition(item),
@@ -314,7 +335,7 @@ export function extractTanStackCalls(ast: t.File): TanStackCall[] {
             } else if (item?.type === "CallExpression") {
               calls.push(
                 callFromFactoryCall(
-                  callee.name,
+                  canonical,
                   "query",
                   item,
                   nodePosition(item),
@@ -327,7 +348,7 @@ export function extractTanStackCalls(ast: t.File): TanStackCall[] {
         return;
       }
       calls.push(
-        callFromObject(callee.name, kind, options, nodePosition(node), enclosingName),
+        callFromObject(canonical, kind, options, nodePosition(node), enclosingName),
       );
       return;
     }
