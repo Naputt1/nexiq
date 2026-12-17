@@ -177,21 +177,39 @@ export function readAnalysisTimeoutMs(): number {
   return seconds * 1000;
 }
 
+/** A `-wal` file touched within this window marks a DB as possibly live. */
+const WAL_ACTIVE_WINDOW_MS = 60_000;
+
+function hasRecentWal(basePath: string, now: number): boolean {
+  try {
+    return (
+      now - fs.statSync(`${basePath}-wal`).mtimeMs <= WAL_ACTIVE_WINDOW_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Bound the per-project cache DB files in `.nexiq/cache/`: each file is a
  * full copy of the project's DB, keyed by a hash of the analysis path, so
  * path-spelling churn (symlinked worktree corpora, moved projects,
  * abandoned subProject selections) otherwise leaves whole DBs behind
- * forever (#307). Keeps the newest entries per basename group (default 2,
- * tunable via NEXIQ_CACHE_KEEP) plus `preservePath` — the DB just opened,
- * whose mtime may be older than its siblings on a warm-cache hit. Files
- * that do not match the `<name>-<8hex>.sqlite` pattern (e.g.
- * `central.sqlite`) and subdirectories (e.g. `commits/`) are untouched.
- * Best-effort housekeeping only: never throws.
+ * forever (#307). Keeps the newest non-preserved entries per basename group
+ * (default 2, tunable via NEXIQ_CACHE_KEEP) plus `preservePath` (the DB
+ * just opened, whose mtime may be older than its siblings on a warm-cache
+ * hit) and any `additionalPreservePaths` (other live in-process projects).
+ * Preserved entries do not consume a keep slot. Entries with a recently
+ * written `-wal` are skipped as possibly held by another process (#309),
+ * and failures on one entry never abort the rest of the sweep. Files that
+ * do not match the `<name>-<8hex>.sqlite` pattern (e.g. `central.sqlite`)
+ * and subdirectories (e.g. `commits/`) are untouched. Best-effort
+ * housekeeping only: never throws.
  */
 export function pruneCacheDbs(
   cacheDir: string,
   preservePath?: string,
+  additionalPreservePaths: Iterable<string> = [],
 ): void {
   try {
     const requested = Number(process.env.NEXIQ_CACHE_KEEP);
@@ -203,28 +221,42 @@ export function pruneCacheDbs(
       const match = pattern.exec(name);
       if (!match) continue;
       const group = match[1]!;
-      const entry = {
-        name,
-        mtime: fs.statSync(path.join(cacheDir, name)).mtimeMs,
-      };
-      const entries = groups.get(group);
-      if (entries) entries.push(entry);
-      else groups.set(group, [entry]);
+      try {
+        const entry = {
+          name,
+          mtime: fs.statSync(path.join(cacheDir, name)).mtimeMs,
+        };
+        const entries = groups.get(group);
+        if (entries) entries.push(entry);
+        else groups.set(group, [entry]);
+      } catch {
+        // Entry vanished or is unreadable between readdir and stat; skip
+        // it without aborting the rest of the sweep.
+      }
     }
-    const preserveName = preservePath
-      ? path.basename(preservePath)
-      : undefined;
+    const preserved = new Set<string>();
+    if (preservePath) preserved.add(path.basename(preservePath));
+    for (const preserve of additionalPreservePaths) {
+      preserved.add(path.basename(preserve));
+    }
+    const now = Date.now();
     for (const entries of groups.values()) {
       entries.sort((a, b) => b.mtime - a.mtime);
       let kept = 0;
       for (const entry of entries) {
-        if (entry.name === preserveName || kept < keep) {
+        if (preserved.has(entry.name)) continue;
+        if (kept < keep) {
           kept += 1;
           continue;
         }
         const base = path.join(cacheDir, entry.name);
+        if (hasRecentWal(base, now)) continue;
         for (const candidate of [base, `${base}-wal`, `${base}-shm`]) {
-          fs.rmSync(candidate, { force: true });
+          try {
+            fs.rmSync(candidate, { force: true });
+          } catch {
+            // Per-file best-effort: keep sweeping remaining entries.
+          }
         }
       }
     }
@@ -1524,8 +1556,14 @@ export class ProjectManager {
     }
 
     // Housekeeping: bound cache DB files minted by past path spellings.
-    // The just-opened DB is preserved regardless of mtime (#307).
-    pruneCacheDbs(cacheDir, sqlitePath);
+    // The just-opened DB (#307) and other live in-process projects' DBs
+    // (#309) are preserved regardless of mtime.
+    const liveDbPaths = new Set<string>([sqlitePath]);
+    for (const open of this.projects.values()) {
+      liveDbPaths.add(open.sqlitePath);
+      if (open.workspaceDbPath) liveDbPaths.add(open.workspaceDbPath);
+    }
+    pruneCacheDbs(cacheDir, sqlitePath, liveDbPaths);
 
     // A cold run can store only the index tier (config `analysisTier`); the
     // package list lets a later query read the stored tier and deepen files.

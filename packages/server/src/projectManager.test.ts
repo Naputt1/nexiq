@@ -4515,6 +4515,122 @@ describe("ProjectManager", () => {
       expect(() => pruneCacheDbs("/repo/.nexiq/cache")).not.toThrow();
     });
 
+    it("keeps preserved entries outside the keep budget including additional live DBs (#309)", () => {
+      const cacheDir = "/repo/.nexiq/cache";
+      const mtimes: Record<string, number> = {
+        "large-aaaaaaaa.sqlite": 500, // preserved, among newest
+        "large-bbbbbbbb.sqlite": 400,
+        "large-cccccccc.sqlite": 300,
+        "large-dddddddd.sqlite": 200,
+        "large-eeeeeeee.sqlite": 100, // preserved via additional paths
+      };
+      vi.mocked(fs.readdirSync).mockImplementation((() => [
+        ...Object.keys(mtimes),
+      ]) as never);
+      vi.mocked(fs.statSync).mockImplementation(
+        ((p: string) => ({
+          mtimeMs: mtimes[path.basename(p)] ?? 0,
+        })) as never,
+      );
+      vi.mocked(fs.rmSync).mockClear();
+
+      pruneCacheDbs(cacheDir, path.join(cacheDir, "large-aaaaaaaa.sqlite"), [
+        path.join("/other/cache/large-eeeeeeee.sqlite"),
+      ]);
+
+      const removed = vi
+        .mocked(fs.rmSync)
+        .mock.calls.map(([target]) => String(target));
+      // Preserved entries do not consume keep slots: newest 2 non-preserved
+      // (bbbbbbbb, cccccccc) plus both preserved entries survive.
+      expect(removed).toContain(path.join(cacheDir, "large-dddddddd.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "large-aaaaaaaa.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "large-bbbbbbbb.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "large-cccccccc.sqlite"));
+      expect(removed).not.toContain(path.join(cacheDir, "large-eeeeeeee.sqlite"));
+    });
+
+    it("skips eviction when a candidate has a recent -wal, and evicts on an old one (#309)", () => {
+      const cacheDir = "/repo/.nexiq/cache";
+      const now = Date.now();
+      const mtimes: Record<string, number> = {
+        "large-aaaaaaaa.sqlite": 500,
+        "large-bbbbbbbb.sqlite": 400,
+        "large-cccccccc.sqlite": 300,
+        "large-dddddddd.sqlite": 200,
+        "large-eeeeeeee.sqlite": 100,
+        "large-cccccccc.sqlite-wal": now,
+        "large-dddddddd.sqlite-wal": now - 120_000,
+      };
+      vi.mocked(fs.readdirSync).mockImplementation((() => [
+        ...Object.keys(mtimes).filter((name) => !name.endsWith("-wal")),
+      ]) as never);
+      vi.mocked(fs.statSync).mockImplementation(
+        ((p: string) => {
+          const name = path.basename(p);
+          if (name === "large-eeeeeeee.sqlite-wal") {
+            throw new Error("ENOENT");
+          }
+          return { mtimeMs: mtimes[name] ?? 0 };
+        }) as never,
+      );
+      vi.mocked(fs.rmSync).mockClear();
+
+      pruneCacheDbs(cacheDir);
+
+      const removed = vi
+        .mocked(fs.rmSync)
+        .mock.calls.map(([target]) => String(target));
+      // Recent WAL looks live: cccccccc survives despite being beyond keep.
+      expect(removed).not.toContain(path.join(cacheDir, "large-cccccccc.sqlite"));
+      // Old WAL does not block eviction.
+      expect(removed).toContain(path.join(cacheDir, "large-dddddddd.sqlite"));
+      // Missing WAL is treated as inactive.
+      expect(removed).toContain(path.join(cacheDir, "large-eeeeeeee.sqlite"));
+    });
+
+    it("skips entries whose stat fails and continues sweeping after an rm failure (#309)", () => {
+      const cacheDir = "/repo/.nexiq/cache";
+      const mtimes: Record<string, number> = {
+        "large-aaaaaaaa.sqlite": 500,
+        "large-bbbbbbbb.sqlite": 400,
+        "large-cccccccc.sqlite": 300,
+        "large-dddddddd.sqlite": 200,
+      };
+      vi.mocked(fs.readdirSync).mockImplementation((() => [
+        "bad-11111111.sqlite",
+        ...Object.keys(mtimes),
+      ]) as never);
+      vi.mocked(fs.statSync).mockImplementation(
+        ((p: string) => {
+          if (path.basename(p) === "bad-11111111.sqlite") {
+            throw new Error("EACCES");
+          }
+          return { mtimeMs: mtimes[path.basename(p)] ?? 0 };
+        }) as never,
+      );
+      vi.mocked(fs.rmSync).mockClear();
+      vi.mocked(fs.rmSync).mockImplementation(((target: string) => {
+        if (String(target).includes("large-cccccccc.sqlite")) {
+          throw new Error("EISDIR");
+        }
+      }) as never);
+      try {
+        expect(() => pruneCacheDbs(cacheDir)).not.toThrow();
+        const removed = vi
+          .mocked(fs.rmSync)
+          .mock.calls.map(([target]) => String(target));
+        expect(removed).not.toContain(path.join(cacheDir, "bad-11111111.sqlite"));
+        expect(removed).toContain(path.join(cacheDir, "large-cccccccc.sqlite"));
+        // Sweep continues to later entries after the cccccccc rm failure.
+        expect(removed).toContain(path.join(cacheDir, "large-dddddddd.sqlite"));
+        expect(removed).not.toContain(path.join(cacheDir, "large-aaaaaaaa.sqlite"));
+        expect(removed).not.toContain(path.join(cacheDir, "large-bbbbbbbb.sqlite"));
+      } finally {
+        vi.mocked(fs.rmSync).mockReset();
+      }
+    });
+
     it("scopes a subproject commit analysis to its subdirectory", async () => {
       mockGit.revparse.mockResolvedValue("abc123");
       const removeCallback = vi.fn();

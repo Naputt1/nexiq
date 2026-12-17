@@ -23,7 +23,6 @@
 
 import path from "node:path";
 import fs from "node:fs";
-import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { ProjectManager } from "../../../packages/server/dist/index.js";
 
@@ -108,17 +107,6 @@ function percentile(sorted: number[], p: number): number {
 	if (sorted.length === 0) return 0;
 	const idx = Math.max(0, Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1));
 	return sorted[idx]!;
-}
-
-/**
- * Replicates getProjectStoragePaths for a non-multi, non-subProject open
- * (same logic as searchEntities.test.ts) so the bench can open read-only
- * mirror connections to exactly the DBs searchEntities fans out over.
- */
-function centralWorkspaceDbPath(root: string): string {
-	const pathHash = crypto.createHash("sha256").update(root).digest("hex").slice(0, 8);
-	const safeBaseName = path.basename(root).replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 50);
-	return path.join(root, ".nexiq", "cache", `${safeBaseName}-${pathHash}.sqlite`);
 }
 
 /** Replicates the root package DB redirect path from _openProjectInternal. */
