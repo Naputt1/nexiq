@@ -11,7 +11,7 @@ Exit 1 while any corpus misses its bar.
 | Corpus | Shape | Defs R/P | Links R/P | Bar |
 |---|---|---|---|---|
 | nexiq-ui | zustand (8 stores, 229 links) | 1.00 / 1.00 | 0.98 / 0.78 raw | defs ≥0.90 ✓ |
-| mattermost-webapp (`large`) | legacy redux | 1.00 / 0.80 | 232 links, read coverage 156/591 (26%) | defs ≥0.90 ✗ (one extra, see below) |
+| mattermost-webapp (`large`) | legacy redux | 1.00 / 0.80 | 98 links, direct-read coverage 86/119 (72%) | defs ≥0.90 ✗ (one extra, see below) |
 | synthetic fixture | mixed zustand/rtk/jotai | 1.00 / 1.00 | 1.00 / 1.00 | exact ✓ |
 
 ### Adjudication
@@ -31,20 +31,39 @@ Exit 1 while any corpus misses its bar.
   wrapper call sites with keys enriched from the consumed map. Defs
   recall is now 1.00 (`store` found); precision 0.80 has one extra —
   an unconsumed sub-reducer `default` map contract (legitimate map
-  shape the simple truth doesn't count). Read coverage 156/591 files:
-  the remainder select keys mounted by mattermost-redux's internal
-  reducers (`entities`, `websocket`, …), which no app-level contract
-  owns — an honest extraction ceiling for this shape, not dropped
-  links. The earlier inert `O` phantom (Team.type `"O"` corroborating
+  shape the simple truth doesn't count). Read coverage, measured honestly
+  (#324): of 546 `useSelector` calls in the corpus only ~46 are direct
+  `state => state.<root>` chains — the rest route through selector
+  functions/factories (`makeGetPost()`, named selectors), which no static
+  root-key attribution can honestly resolve. The bench now reports
+  coverage on the direct-chain denominator: 86/119 files (72%). The earlier inert `O` phantom (Team.type `"O"` corroborating
   as a creator candidate) is fixed by ignoring sub-2-char candidate
   type strings. (An earlier 1072-link figure for this corpus was
   first-store-fallback misattribution from before the review loop;
   unique-only resolution correctly drops those.)
+- **Creator-collection maps** (`actions/*.ts` default exports whose values
+  are local functions) no longer mint as reducer-map store contracts
+  (#324): they previously absorbed 134 dispatch links via mounted-key
+  uniqueness (link total 232 → 98, contracts 10 → 6). Honest drops now.
 - **Alias imports** (`@/...` specifiers) resolved via the new SDK
   `resolveImportToFile` (#321) — without it, consumer links in aliased
   codebases dropped silently (nexiq-ui link total 86 → 229).
 
 ## Agent A/B (Layer 2, tasks harness)
+
+Finish-discipline rerun (steering strengthened, #325; `muse-ember-1.1`,
+alt-1 quota after alt-2 exhausted; 3 trials/arm/task):
+
+| Task | nexiq | grep | API (nexiq vs grep) |
+|---|---|---|---|
+| settings-persist-fields | 0/3 | 1/3 | −6.1% |
+| zone-placement-persistence | 2/3 | 2/3 | −29.7% |
+
+No measurable finish-discipline win at n=3 (first `done` finishes appear
+on zone, settings regressed to 0/3 for the nexiq arm); ratios are
+control-dominated. Guidance kept (principled, harmless), no claim made.
+
+Original Layer-2 run (pre-#325 steering, 2026-12-16):
 
 Two store-shaped fix tasks harvested from real OpenChamber sessions
 (`settings-persist-fields` #1700, `zone-placement-persistence` #8411),

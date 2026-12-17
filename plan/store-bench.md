@@ -15,6 +15,8 @@ Status: Layer 1 + Layer 2 done (2026-12-17). Results in
   alt-1 Go key after alt-2 quota exhausted (429).
 
 Next: #322 fixed (wrapper factories + reducer maps; mattermost defs
-R1.00/P0.80, read coverage 26% — remainder is mattermost-redux internal
-keys no app contract owns). Finish-discipline hints are the known cost
-lever (both arms).
+R1.00/P0.80, direct-read coverage 72% on the honest denominator — the
+rest are selector-factory reads, static drops). Creator-collection maps
+no longer mint as stores (#324). Finish discipline (#325): steering
+strengthened in tasks harness + skill; Layer-2 rerun showed no
+measurable effect at n=3 (see RESULTS.md).
