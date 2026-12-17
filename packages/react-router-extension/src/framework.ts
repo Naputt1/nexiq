@@ -121,11 +121,8 @@ function addFrameworkRoute(
   const fullPath = joinRoutePath(parentPath, isIndex ? null : rawPath);
   const analyzed = analyzePath(fullPath);
   const isRoot = parentIndex === null && fullPath === "/";
-  const routeType: RouteType = isRoot
-    ? "root"
-    : kind === "layout"
-      ? "layout"
-      : "route";
+  const routeType: RouteType =
+    kind === "layout" ? "layout" : isRoot ? "root" : "route";
   const depth = analyzed.segmentNames.length + analyzed.dynamicParams.length;
   const data: RouteData = {
     fullPath,
