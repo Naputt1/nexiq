@@ -14,5 +14,7 @@ Status: Layer 1 + Layer 2 done (2026-12-17). Results in
   `muse-ember-1.1` after upstream deprecation (410); zone task rerun on
   alt-1 Go key after alt-2 quota exhausted (429).
 
-Next: fix #322 (wrapper-factory legacy stores) if mattermost-class legacy
-apps matter; finish-discipline hints are the known cost lever (both arms).
+Next: #322 fixed (wrapper factories + reducer maps; mattermost defs
+R1.00/P0.80, read coverage 26% — remainder is mattermost-redux internal
+keys no app contract owns). Finish-discipline hints are the known cost
+lever (both arms).

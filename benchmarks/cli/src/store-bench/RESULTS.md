@@ -11,7 +11,7 @@ Exit 1 while any corpus misses its bar.
 | Corpus | Shape | Defs R/P | Links R/P | Bar |
 |---|---|---|---|---|
 | nexiq-ui | zustand (8 stores, 229 links) | 1.00 / 1.00 | 0.98 / 0.78 raw | defs ≥0.90 ✓ |
-| mattermost-webapp (`large`) | legacy redux | 0.75 / 0.75 | 0 links (see below) | defs ≥0.90 ✗ |
+| mattermost-webapp (`large`) | legacy redux | 1.00 / 0.80 | 232 links, read coverage 156/591 (26%) | defs ≥0.90 ✗ (one extra, see below) |
 | synthetic fixture | mixed zustand/rtk/jotai | 1.00 / 1.00 | 1.00 / 1.00 | exact ✓ |
 
 ### Adjudication
@@ -25,12 +25,21 @@ Exit 1 while any corpus misses its bar.
   action keys the simple truth extractor cannot classify; the product
   classifies them from the resolved initializer.
 - **mattermost**: the legacy store is built by a wrapper factory
-  (`configureServiceStore({...})` over a plain-object reducer map), which
-  the scanner does not model — 0 links, and the truth's `store` def is
-  missed while an inert `O` action contract is minted. Filed as #322.
-  (An earlier 1072-link figure for this corpus was first-store-fallback
-  misattribution from before the review loop; unique-only resolution
-  correctly drops those.)
+  (`configureServiceStore({...})` over a plain-object reducer map).
+  Modeled since #322: `WrapperInfo` records for store-building
+  functions, reducer-map export contracts, factory-store minting at
+  wrapper call sites with keys enriched from the consumed map. Defs
+  recall is now 1.00 (`store` found); precision 0.80 has one extra —
+  an unconsumed sub-reducer `default` map contract (legitimate map
+  shape the simple truth doesn't count). Read coverage 156/591 files:
+  the remainder select keys mounted by mattermost-redux's internal
+  reducers (`entities`, `websocket`, …), which no app-level contract
+  owns — an honest extraction ceiling for this shape, not dropped
+  links. The earlier inert `O` phantom (Team.type `"O"` corroborating
+  as a creator candidate) is fixed by ignoring sub-2-char candidate
+  type strings. (An earlier 1072-link figure for this corpus was
+  first-store-fallback misattribution from before the review loop;
+  unique-only resolution correctly drops those.)
 - **Alias imports** (`@/...` specifiers) resolved via the new SDK
   `resolveImportToFile` (#321) — without it, consumer links in aliased
   codebases dropped silently (nexiq-ui link total 86 → 229).
