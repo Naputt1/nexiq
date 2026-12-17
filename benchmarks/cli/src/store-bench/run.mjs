@@ -258,12 +258,54 @@ function truthZustand(root) {
 function truthLegacy(root) {
   const defs = new Set();
   const readFiles = new Set();
+  // Files with a direct-chain read: a useSelector/connect argument (or a
+  // same-file named mapState/selector function it references) whose body
+  // accesses `param.<root>...` on its first parameter. Selector-factory
+  // and named-selector indirection (the large majority of useSelector
+  // calls in real apps) is honestly out of static reach — reported
+  // separately as directReadFiles so coverage measures resolution, not
+  // indirection.
+  const directReadFiles = new Set();
   const DEFS = new Set(["configureStore", "createStore", "combineReducers"]);
+  const hasDirectAccess = (fnNode, relFile) => {
+    const param = fnNode.params?.[0];
+    if (!param || param.type !== "Identifier") return false;
+    let found = false;
+    walkNode(fnNode.body ?? fnNode, (n) => {
+      if (
+        n.type === "MemberExpression" &&
+        n.object?.type === "Identifier" &&
+        n.object.name === param.name &&
+        !n.computed
+      ) {
+        found = true;
+      }
+    });
+    if (found) directReadFiles.add(relFile);
+    return found;
+  };
   for (const file of walkFiles(root)) {
     const relFile = rel(root, file);
     if (TEST_RE.test(relFile)) continue;
     const ast = parseFile(file);
     if (!ast) continue;
+    const namedFns = new Map();
+    walkNode(ast.program, (node) => {
+      if (
+        node.type === "FunctionDeclaration" &&
+        node.id?.type === "Identifier"
+      ) {
+        namedFns.set(node.id.name, node);
+      }
+      if (
+        node.type === "VariableDeclarator" &&
+        node.id?.type === "Identifier" &&
+        (node.init?.type === "ArrowFunctionExpression" ||
+          node.init?.type === "FunctionExpression")
+      ) {
+        namedFns.set(node.id.name, node.init);
+      }
+    });
     walkNode(ast.program, (node) => {
       if (
         node.type === "VariableDeclarator" &&
@@ -275,11 +317,25 @@ function truthLegacy(root) {
       }
       if (node.type === "CallExpression") {
         const name = calleeRootName(node.callee);
-        if (name === "connect" || name === "useSelector") readFiles.add(relFile);
+        if (name === "connect" || name === "useSelector") {
+          readFiles.add(relFile);
+          for (const arg of node.arguments ?? []) {
+            const target =
+              arg?.type === "Identifier" ? namedFns.get(arg.name) : arg;
+            if (
+              target &&
+              (target.type === "ArrowFunctionExpression" ||
+                target.type === "FunctionExpression" ||
+                target.type === "FunctionDeclaration")
+            ) {
+              hasDirectAccess(target, relFile);
+            }
+          }
+        }
       }
     });
   }
-  return { defs, readFiles };
+  return { defs, readFiles, directReadFiles };
 }
 
 function prs(actual, truth) {
@@ -358,11 +414,19 @@ async function benchCorpus(client, cfg) {
     } else if (cfg.truth === "legacy") {
       const t = truthLegacy(cfg.root);
       const covered = [...t.readFiles].filter((f) => linkFiles.has(f)).length;
+      const directCovered = [...t.directReadFiles].filter((f) =>
+        linkFiles.has(f),
+      ).length;
       out.defs = prs(actualNames, t.defs);
       out.readCoverage = {
         files: t.readFiles.size,
         covered,
         coverage: t.readFiles.size ? covered / t.readFiles.size : 0,
+        directFiles: t.directReadFiles.size,
+        directCovered,
+        directCoverage: t.directReadFiles.size
+          ? directCovered / t.directReadFiles.size
+          : 0,
       };
     } else if (cfg.truth === "hand") {
       out.defs = prs(actualNames, cfg.truthDefs);

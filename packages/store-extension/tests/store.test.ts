@@ -1489,4 +1489,35 @@ describe("StoreScanner review regressions", () => {
     const stores = contracts.filter((c) => c.kind === "store");
     expect(stores.map((c) => c.name)).toEqual(["root"]);
   });
+
+  it("does not mint a store for a default-exported creator collection (#324)", () => {
+    const root = makeProject({
+      "package.json": JSON.stringify({
+        dependencies: { redux: "^5" },
+      }),
+      "src/actions.ts": [
+        "export function getChannel() { return { type: 'GET_CHANNEL' }; }",
+        "const fetchUsers = () => ({ type: 'FETCH_USERS' });",
+        "export default { getChannel, fetchUsers };",
+        "",
+      ].join("\n"),
+      "src/reducers.ts": [
+        'import { viewsReducer } from "./views";',
+        'import { pluginsReducer } from "./plugins";',
+        "export default { views: viewsReducer, plugins: pluginsReducer };",
+        "",
+      ].join("\n"),
+      "src/views.ts": "export function viewsReducer(s = {}) { return s; }\n",
+      "src/plugins.ts": "export function pluginsReducer(s = {}) { return s; }\n",
+    });
+    const { contracts } = scanProject(root);
+    const stores = contracts.filter((c) => c.kind === "store");
+    // Only the imported-reducer map mints; the creator collection does not.
+    expect(stores.map((c) => c.id)).toEqual([
+      expect.stringContaining("/src/reducers.ts#default"),
+    ]);
+    const map = stores[0] as (typeof stores)[number];
+    const data = JSON.parse(map?.data_json ?? "{}") as Record<string, unknown>;
+    expect(data.stateKeys).toEqual(["views", "plugins"]);
+  });
 });

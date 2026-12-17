@@ -678,6 +678,11 @@ function extractLegacyDefs(
   const candidates: LegacyCreatorCandidate[] = [];
   const stringLiteralCounts = new Map<string, number>();
   const localObjects = new Map<string, t.ObjectExpression>();
+  // Locally-defined functions: a default-exported object whose values
+  // are these is a creator collection (actions/*.ts style), not a
+  // reducer map — minting it as a store contract absorbs links via
+  // the mounted-key index (its keys are function names).
+  const localFunctions = new Set<string>();
   walkAst(ast, [], (node) => {
     if (node.type === "ImportDeclaration") {
       if (
@@ -731,6 +736,16 @@ function extractLegacyDefs(
       if (init && init.type === "ObjectExpression") {
         localObjects.set(node.id.name, init);
       }
+      if (
+        init &&
+        (init.type === "ArrowFunctionExpression" ||
+          init.type === "FunctionExpression")
+      ) {
+        localFunctions.add(node.id.name);
+      }
+    }
+    if (node.type === "FunctionDeclaration" && node.id) {
+      localFunctions.add(node.id.name);
     }
   });
   const creatorTypeOf = (fn: t.Node): string | null => {
@@ -797,6 +812,7 @@ function extractLegacyDefs(
             : null;
       if (obj) {
         const keys: string[] = [];
+        const valueNames: string[] = [];
         let allIdentifiers = true;
         for (const prop of obj.properties) {
           if (prop.type !== "ObjectProperty" || prop.computed) {
@@ -810,8 +826,12 @@ function extractLegacyDefs(
             break;
           }
           keys.push(key);
+          valueNames.push(value.name);
         }
-        if (allIdentifiers && keys.length > 0) {
+        const isCreatorCollection = valueNames.some((name) =>
+          localFunctions.has(name),
+        );
+        if (allIdentifiers && keys.length > 0 && !isCreatorCollection) {
           const pos = nodePosition(node.declaration);
           defs.push({
             framework: "redux",
