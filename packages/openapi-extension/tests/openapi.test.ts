@@ -212,7 +212,7 @@ describe("OpenApiScanner", () => {
       schemaSource: "extracted",
     });
     const listPets = rows.find((r) => r.contract_id === "http::GET::/pets");
-    expect(listPets?.confidence).toBe(0.95);
+    expect(listPets?.confidence).toBe(0.9);
     db.close();
   });
 
