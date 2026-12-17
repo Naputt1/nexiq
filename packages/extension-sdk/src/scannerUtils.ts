@@ -121,6 +121,12 @@ export function exportedLocalNames(ast: t.File): Map<string, string> {
       const decl = stmt.declaration;
       if (decl.type === "Identifier") {
         names.set("default", decl.name);
+      } else if (
+        (decl.type === "FunctionDeclaration" ||
+          decl.type === "ClassDeclaration") &&
+        decl.id
+      ) {
+        names.set("default", decl.id.name);
       }
     }
   }
