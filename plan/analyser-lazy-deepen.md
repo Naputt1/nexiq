@@ -219,5 +219,25 @@ the walker vs 28,168 ms with `@babel/traverse` (~8% slower, near-identical
 cache sizes). Handler work plus shim overhead eats the traverse-machinery
 saving, so the ≥30% adoption bar fails decisively.
 
-**Not adopted.** Production keeps `@babel/traverse` at every tier; this PR
-ships only the bench script (with fixed dispatch) and this record.
+**Not adopted.** Production keeps `@babel/traverse` at every tier; the
+bench script (with fixed dispatch) and this record are the durable output.
+
+Follow-up spike (2026-12-13): `traverse` with `noScope: true` at the index
+tier was implemented behind `NEXIQ_DISABLE_NOSCOPE=1` as an escape hatch —
+index handlers were made scope-null-safe (`enclosingScopeBlock` ancestry
+fallback preferring the real scope when present, binding lookups guarded,
+`resolveType` climbing parents from the anchor path instead of
+`scope.path`). Equivalence held: corpus gate zero-diff over 8,322 files
+(deepen-from-noScope-index == full run). But the saving is small because
+scope crawling is only ~0.9 s of the stage once handlers actually run:
+full-corpus stage 15,314 ms (noScope) vs 16,191 ms (scoped index traverse),
+and a paired end-to-end A/B measured 33,098 ms vs 35,078 ms (~5%, inside
+load noise; earlier index builds on this corpus ranged 28–45 s). Below the
+~10% bar for permanent handler complexity plus index-tier fidelity drift
+(bare-block scope approximation; spread-state/dynamic-loader bindings
+degrade until deepened). **Not adopted** either; implementation reverted,
+numbers recorded here. Remaining levers if cold-index latency matters
+again: profile e2e phases first (stage sum ~19.5 s serial vs ~28 s e2e
+parallel leaves SQLite/resolve/IPC overhead unaccounted), then handler
+diet (`propExtractor`) or worker task batching, whichever the profile
+indicts.
