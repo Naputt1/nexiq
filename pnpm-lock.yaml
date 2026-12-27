@@ -284,8 +284,8 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1
       react-reconciler:
-        specifier: ^0.33.0
-        version: 0.33.0(react@19.3.1)
+        specifier: ^0.34.0
+        version: 0.34.0(react@19.3.1)
       tiktoken:
         specifier: ^1.0.22
         version: 1.0.22
@@ -582,7 +582,7 @@ importers:
     dependencies:
       react:
         specifier: ^18.0.0 || ^19.0.0
-        version: 18.3.1
+        version: 19.3.1
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -625,7 +625,7 @@ importers:
     dependencies:
       react:
         specifier: ^18.0.0 || ^19.0.0
-        version: 18.3.1
+        version: 19.3.1
     devDependencies:
       '@babel/parser':
         specifier: ^8.1.7
@@ -711,7 +711,7 @@ importers:
     dependencies:
       react:
         specifier: ^18.0.0 || ^19.0.0
-        version: 18.3.1
+        version: 19.3.1
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -876,7 +876,7 @@ importers:
         version: 8.1.8
       react:
         specifier: ^18.0.0 || ^19.0.0
-        version: 18.3.1
+        version: 19.3.1
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -1994,10 +1994,10 @@ importers:
         version: 8.1.8
       '@tanstack/react-router':
         specifier: ^1.0.0
-        version: 1.171.0(@types/react@19.3.4)(react-dom@19.3.1(react@18.3.1))(react@18.3.1)
+        version: 1.171.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react:
         specifier: ^18.0.0 || ^19.0.0
-        version: 18.3.1
+        version: 19.3.1
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -6230,12 +6230,6 @@ packages:
   react-is@16.13.1:
     resolution: {integrity: sha512-24e6ynE2H+OKt4kqsOvNd8kBpV65zoxbA4BVsEOB3ARVWQki/DHzaUoC5KuON/BiccDaCCTZBuOcfZs70kR8bQ==}
 
-  react-reconciler@0.33.0:
-    resolution: {integrity: sha512-KetWRytFv1epdpJc3J4G75I4WrplZE5jOL7Yq0p34+OVOKF4Se7WrdIdVC45XsSSmUTlht2FM/fM1FZb1mfQeA==}
-    engines: {node: '>=0.10.0'}
-    peerDependencies:
-      react: ^19.2.0
-
   react-reconciler@0.34.0:
     resolution: {integrity: sha512-eVibvB1fc9j5Qf1KRkiM3GzRPBdjg2P6G6QV2f3P6Eb3OGMxRBhdg2rrUwjbV5JrQaJj8nOa8uajmmJA5tJWjQ==}
     engines: {node: '>=0.10.0'}
@@ -6395,9 +6389,6 @@ packages:
 
   scheduler@0.23.2:
     resolution: {integrity: sha512-UOShsPwz7NrMUqhR6t0hWjFduvOzbtv7toDH1/hIrfRNIDBnnBWd0CwJTGvTpngVlmwGCdP9/Zl/tVrDqcuYzQ==}
-
-  scheduler@0.27.0:
-    resolution: {integrity: sha512-eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q==}
 
   scheduler@0.28.0:
     resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
@@ -8786,17 +8777,6 @@ snapshots:
 
   '@tanstack/history@1.162.5': {}
 
-  '@tanstack/react-router@1.171.0(@types/react@19.3.4)(react-dom@19.3.1(react@18.3.1))(react@18.3.1)':
-    dependencies:
-      '@tanstack/history': 1.162.5
-      '@tanstack/react-store': 0.11.4(@types/react@19.3.4)(react-dom@19.3.1(react@18.3.1))(react@18.3.1)
-      '@tanstack/router-core': 1.172.0
-      isbot: 5.2.6
-      react: 18.3.1
-      react-dom: 19.3.1(react@18.3.1)
-    transitivePeerDependencies:
-      - '@types/react'
-
   '@tanstack/react-router@1.171.0(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@tanstack/history': 1.162.5
@@ -8807,15 +8787,6 @@ snapshots:
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
       - '@types/react'
-
-  '@tanstack/react-store@0.11.4(@types/react@19.3.4)(react-dom@19.3.1(react@18.3.1))(react@18.3.1)':
-    dependencies:
-      '@tanstack/store': 0.11.3
-      react: 18.3.1
-      react-dom: 19.3.1(react@18.3.1)
-      use-sync-external-store: 1.7.0(react@18.3.1)
-    optionalDependencies:
-      '@types/react': 19.3.4
 
   '@tanstack/react-store@0.11.4(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
@@ -10989,22 +10960,12 @@ snapshots:
       react: 18.3.1
       scheduler: 0.23.2
 
-  react-dom@19.3.1(react@18.3.1):
-    dependencies:
-      react: 18.3.1
-      scheduler: 0.28.0
-
   react-dom@19.3.1(react@19.3.1):
     dependencies:
       react: 19.3.1
       scheduler: 0.28.0
 
   react-is@16.13.1: {}
-
-  react-reconciler@0.33.0(react@19.3.1):
-    dependencies:
-      react: 19.3.1
-      scheduler: 0.27.0
 
   react-reconciler@0.34.0(react@19.3.1):
     dependencies:
@@ -11224,8 +11185,6 @@ snapshots:
   scheduler@0.23.2:
     dependencies:
       loose-envify: 1.4.0
-
-  scheduler@0.27.0: {}
 
   scheduler@0.28.0: {}
 
@@ -11695,10 +11654,6 @@ snapshots:
   uri-js@4.4.1:
     dependencies:
       punycode: 2.3.1
-
-  use-sync-external-store@1.7.0(react@18.3.1):
-    dependencies:
-      react: 18.3.1
 
   use-sync-external-store@1.7.0(react@19.3.1):
     dependencies:
