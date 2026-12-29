@@ -38,7 +38,7 @@
     "open": "^11.0.4",
     "openai": "^7.74.0",
     "react": "^19.3.1",
-    "react-reconciler": "^0.33.0",
+    "react-reconciler": "^0.34.0",
     "tiktoken": "^1.0.22",
     "zod": "^4.6.7"
   },
